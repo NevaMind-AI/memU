@@ -1,0 +1,57 @@
+# TEMPORARY: removed before this pull request is merged.
+# pr-title.yml runs on pull_request_target, so a pull request runs main's copy
+# of it; this job runs the same steps on `checker` for the task branch only, to
+# show the moved job passing on its new runner before merge.
+name: pr-title-checker-verify
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: pr-title-checker-verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate PR title (checker verification)
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/ci-checker-runners'
+    runs-on: [checker]
+    timeout-minutes: 5
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          headerPattern: '^([\w ]*)(?:\(([\w$.\-*/ ]*)\))?: (.*)$'
+          headerPatternCorrespondence: type, scope, subject
+          types: |
+            build
+            chore
+            ci
+            docs
+            feat
+            fix
+            memory base
+            perf
+            refactor
+            revert
+            style
+            test
+      - name: Disallow trailing ellipsis
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ "$PR_TITLE" == *... ]]; then
+            echo "::error title=Invalid PR title::PR title must not end with an ellipsis (...)"
+            exit 1
+          fi
