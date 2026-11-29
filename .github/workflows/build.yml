@@ -77,13 +77,21 @@ jobs:
           python-version: "3.13"
 
       # Same build + smoke test the publish workflow runs, so a broken wheel is
-      # caught before merge rather than at release time.
+      # caught before merge rather than at release time. The output goes to a
+      # fresh directory under RUNNER_TEMP, not the checkout's dist/: self-hosted
+      # runners keep their workspace, and the publish jobs upload dist/.
       - name: Build wheel and sdist
-        run: uv build --out-dir dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/memu-package-check"
+          rm -rf "$out_dir"
+          uv build --out-dir "$out_dir"
+          echo "PACKAGE_OUT_DIR=$out_dir" >> "$GITHUB_ENV"
 
       - name: Smoke test wheel
         shell: bash
-        run: uvx --isolated --from ./dist/memu_cli-*.whl memu --help
+        run: uvx --isolated --from "$PACKAGE_OUT_DIR"/memu_cli-*.whl memu --help
 
       # The self-hosted runners have no preinstalled Node.js (the hosted image does).
       - uses: actions/setup-node@v6
