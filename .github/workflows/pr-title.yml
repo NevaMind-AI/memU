@@ -19,10 +19,10 @@ concurrency:
 jobs:
   validate:
     name: Validate PR title
-    # Non-production check -> staging-access. Safe for fork PRs: this runs on
-    # pull_request_target (the workflow definition comes from main) and never
-    # checks out or executes pull request code.
-    runs-on: [staging-access]
+    # A check -> checker (on the staging-access and prod-access hosts). Safe for
+    # fork PRs: this runs on pull_request_target (the workflow definition comes
+    # from main) and never checks out or executes pull request code.
+    runs-on: [checker]
     timeout-minutes: 5
     steps:
       - uses: amannn/action-semantic-pull-request@v6

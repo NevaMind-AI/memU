@@ -5,7 +5,9 @@ name: build
 #
 # Runner selection
 #   - Code from this repository (branch pushes, main) runs on the self-hosted
-#     `staging-access` runners: CI is a non-production target.
+#     `checker` runners: these jobs are checks that need only the checkout, the
+#     public internet and GITHUB_TOKEN. The label is on both the staging-access
+#     and prod-access runner hosts, so checks spread over all of them.
 #   - Pull requests from forks run on GitHub-hosted runners. This repository is
 #     public, so fork code is untrusted and must never execute on a runner that
 #     can reach internal networks.
@@ -26,7 +28,7 @@ jobs:
     # Same-repo branches are covered by the push event; pull_request only adds
     # coverage for forks.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'staging-access' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'checker' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -62,7 +64,7 @@ jobs:
   package:
     name: package
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'staging-access' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'checker' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -75,13 +77,21 @@ jobs:
           python-version: "3.13"
 
       # Same build + smoke test the publish workflow runs, so a broken wheel is
-      # caught before merge rather than at release time.
+      # caught before merge rather than at release time. The output goes to a
+      # fresh directory under RUNNER_TEMP, not the checkout's dist/: self-hosted
+      # runners keep their workspace, and the publish jobs upload dist/.
       - name: Build wheel and sdist
-        run: uv build --out-dir dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/memu-package-check"
+          rm -rf "$out_dir"
+          uv build --out-dir "$out_dir"
+          echo "PACKAGE_OUT_DIR=$out_dir" >> "$GITHUB_ENV"
 
       - name: Smoke test wheel
         shell: bash
-        run: uvx --isolated --from ./dist/memu_cli-*.whl memu --help
+        run: uvx --isolated --from "$PACKAGE_OUT_DIR"/memu_cli-*.whl memu --help
 
       # The self-hosted runners have no preinstalled Node.js (the hosted image does).
       - uses: actions/setup-node@v6
@@ -94,7 +104,7 @@ jobs:
   actionlint:
     name: actionlint
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'staging-access' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'checker' }}
     timeout-minutes: 5
     env:
       ACTIONLINT_VERSION: "1.7.12"
@@ -120,6 +130,6 @@ jobs:
           tar -xzf "$archive" actionlint
           echo "$install_dir" >> "$GITHUB_PATH"
 
-      # Runner labels (staging-access / prod-access) are declared in .github/actionlint.yaml
+      # Self-hosted runner labels (checker / staging-access / prod-access) are declared in .github/actionlint.yaml
       - name: Lint GitHub Actions workflows
         run: actionlint -no-color
