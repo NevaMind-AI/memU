@@ -81,6 +81,22 @@ def test_wrapper_keeps_prompt_off_the_command_line(tmp_path: Path) -> None:
     assert "$env:Path = 'C:\\bin;C:\\memu;' + $env:Path" in text
 
 
+def test_wrapper_lets_the_agent_write_to_stderr(tmp_path: Path) -> None:
+    text = windows.wrapper_script(
+        "C:\\bin\\pi.exe", "pi -p {prompt}", tmp_path / "bridge-prompt.txt", tmp_path / "bridge.log", []
+    )
+    lines = text.splitlines()
+    agent_call = next(i for i, line in enumerate(lines) if line.startswith("& "))
+    preference = [line for line in lines[:agent_call] if line.startswith("$ErrorActionPreference")]
+    # Setup failures (a missing prompt file) still stop the run. But in Windows
+    # PowerShell 5.1, under 'Stop', redirecting a native command's stderr turns
+    # its first stderr line into a terminating error: an agent that reports
+    # progress on stderr would end the run before its reply reaches the log.
+    assert preference[0] == "$ErrorActionPreference = 'Stop'"
+    assert preference[-1] == "$ErrorActionPreference = 'Continue'"
+    assert lines.index(preference[-1]) > next(i for i, line in enumerate(lines) if "Get-Content" in line)
+
+
 def test_install_invokes_path_resolvable_command_for_npm_cmd_shim(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

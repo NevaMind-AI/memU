@@ -121,6 +121,12 @@ def wrapper_script(
         f"$env:{BRIDGING_RUN_ENV} = '1'",
         f"$env:Path = {_ps_quote(path_prefix + ';')} + $env:Path",
         f"$prompt = Get-Content -Raw -Encoding UTF8 -LiteralPath {_ps_quote(str(prompt_file))}",
+        # Windows PowerShell 5.1 turns each line a native command writes to a
+        # redirected stderr into an error record, and under 'Stop' the first one
+        # ends the script: an agent that logs progress on stderr would be cut off
+        # before its reply reaches the log. Its exit code still comes through
+        # $LASTEXITCODE below.
+        "$ErrorActionPreference = 'Continue'",
         f"{powershell_invocation(agent_path, schedule_command)} *>> {_ps_quote(str(log_file))}",
         "exit $LASTEXITCODE",
         "",
