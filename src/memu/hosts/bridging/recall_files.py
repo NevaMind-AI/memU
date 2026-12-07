@@ -8,6 +8,7 @@ agent left behind.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import tempfile
@@ -69,7 +70,7 @@ def write_recall_file(base_dir: Path, subdir: str, recall_file: dict[str, Any]) 
     return out_path
 
 
-def read_recall_file(path: Path, track: str) -> dict[str, Any]:
+def read_recall_file(path: Path, track: str, *, data: bytes | None = None) -> dict[str, Any]:
     """Inverse of :func:`write_recall_file` — parse a mirrored file back into a dict.
 
     Recovers name/description from the frontmatter and content from the body,
@@ -80,7 +81,7 @@ def read_recall_file(path: Path, track: str) -> dict[str, Any]:
     ``empty: true`` acknowledgement; non-empty bodies take precedence over it.
     The acknowledgement is local metadata and is not sent to the backend.
     """
-    text = path.read_text(encoding="utf-8")
+    text = _decode_mirror(path.read_bytes() if data is None else data)
     empty_markers: list[str] = []
     name = ""
     description = ""
@@ -108,15 +109,32 @@ def read_recall_file(path: Path, track: str) -> dict[str, Any]:
     return {"name": name, "track": track, "description": description, "content": content}
 
 
-def finalize_recall_file(path: Path, recall_file: dict[str, Any]) -> None:
-    """After successful commit, remove cleared mirrors or consume stale empty markers."""
+def _decode_mirror(data: bytes) -> str:
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def finalize_recall_file(path: Path, recall_file: dict[str, Any], *, submitted_digest: str | None = None) -> str | None:
+    """Clean up the submitted version and return its resulting digest, if any."""
     if recall_file["track"] != "memory":
-        return
+        return submitted_digest
+    current = None
+    if submitted_digest is not None:
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            return None
+        if hashlib.sha256(current).hexdigest() != submitted_digest:
+            return submitted_digest
     if not recall_file["content"].strip():
         path.unlink(missing_ok=True)
-        return
-    text = path.read_text(encoding="utf-8")
+        return None
+    text = path.read_text(encoding="utf-8") if current is None else _decode_mirror(current)
     _, frontmatter, content = re.split(r"^---\n", text, maxsplit=2, flags=re.MULTILINE)
     cleaned = re.sub(r"^[ \t]*empty[ \t]*:[^\n]*\n?", "", frontmatter, flags=re.MULTILINE)
-    if cleaned != frontmatter:
-        _atomic_write_text(path, f"---\n{cleaned}---\n{content}")
+    if cleaned == frontmatter:
+        return submitted_digest
+    updated = f"---\n{cleaned}---\n{content}"
+    _atomic_write_text(path, updated)
+    if submitted_digest is None:
+        return None
+    return hashlib.sha256(updated.replace("\n", os.linesep).encode("utf-8")).hexdigest()

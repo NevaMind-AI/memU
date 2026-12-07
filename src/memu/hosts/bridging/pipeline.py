@@ -22,8 +22,8 @@ from memu.hosts import templates
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
 from memu.hosts.bridging.layout import TRACK_DIRS, Layout
-from memu.hosts.bridging.manifest import diff_tracked, snapshot_tracked
-from memu.hosts.bridging.recall_files import finalize_recall_file, read_recall_file, write_recall_file
+from memu.hosts.bridging.manifest import finish_recall_files, snapshot_tracked, stage_recall_files
+from memu.hosts.bridging.recall_files import write_recall_file
 from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
 from memu.hosts.bridging.transcripts import prepare_transcripts
 
@@ -142,25 +142,19 @@ async def commit(layout: Layout) -> dict[str, Any]:
     """Submit whatever the agent created or changed, then make the run durable.
 
     State advances on durable success, not on intent (#518): the session
-    cursor staged by ``prepare`` is promoted here, and the memory snapshot is
-    re-taken here — both strictly after the store accepted the submission. A
+    cursor staged by ``prepare`` is promoted here, and the submitted file
+    versions become the new baseline after the store accepts them. A
     run that dies anywhere earlier leaves the previous cursor and snapshot in
     force, so everything unfinished is re-offered next time: bounded re-work,
     never silent loss.
     """
-    subdir_track = {subdir: track for track, subdir in TRACK_DIRS.items()}
-
-    changed = diff_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
-    recall_files = [read_recall_file(path, subdir_track[path.relative_to(layout.base).parts[0]]) for path in changed]
+    snapshot, changed = stage_recall_files(layout.base, layout.memory_manifest)
     resources = read_resources(layout.resources)
 
     backend = build_agentic_memory_backend_from_env()
-    result: dict[str, Any] = await backend.commit_results(recall_files=recall_files, resource=resources)
+    result: dict[str, Any] = await backend.commit_results(recall_files=list(changed.values()), resource=resources)
 
-    for path, recall_file in zip(changed, recall_files, strict=True):
-        finalize_recall_file(path, recall_file)
-
-    snapshot_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
+    finish_recall_files(layout.base, layout.memory_manifest, snapshot, changed)
     pending = layout.session_manifest_pending
     if pending.exists():
         os.replace(pending, layout.session_manifest)

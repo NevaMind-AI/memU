@@ -9,7 +9,7 @@ import pytest
 from memu.app.memorize.lifecycle import MemorizeWorkspace, commit_memorize
 from memu.hosts.bridging import Layout, pipeline
 from memu.hosts.bridging.instructions import prepare_instruction_jobs
-from memu.hosts.bridging.manifest import snapshot_tracked
+from memu.hosts.bridging.manifest import diff_tracked, snapshot_tracked
 from memu.hosts.bridging.recall_files import read_recall_file
 
 
@@ -103,6 +103,46 @@ async def test_empty_transition_and_retry(tmp_path: Path, monkeypatch: pytest.Mo
     assert not path.exists()
     assert not json.loads(manifest.read_text(encoding="utf-8"))
     assert backend.commit_results.await_args.kwargs["recall_files"][0]["content"] == ""
+
+
+@pytest.mark.parametrize("submitted_body", ["", "submitted version"], ids=["clear", "edit"])
+async def test_commit_leaves_newer_file_versions_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, submitted_body: str
+) -> None:
+    layout = Layout.default(host="fake", base=tmp_path / "workspace")
+    layout.memory.mkdir(parents=True)
+    path = layout.memory / "note.md"
+    late_path = layout.memory / "new-note.md"
+    header = "---\nname: note\ndescription: keep\n"
+    path.write_text(header + "---\nprevious version", encoding="utf-8")
+    manifest = layout.memory_manifest
+    snapshot_tracked(layout.base, layout.track_dirs, manifest)
+    path.write_text(header + "empty: true\n---\n" + submitted_body, encoding="utf-8")
+    newer = header + "empty: true\n---\nnewer edit"
+
+    async def save(*, recall_files, resource):
+        assert [record["content"] for record in recall_files] == [submitted_body]
+        path.write_text(newer, encoding="utf-8")
+        late_path.write_text("---\nname: new-note\n---\nnew file", encoding="utf-8")
+        return {"recall_files": recall_files, "resources": resource}
+
+    backend = AsyncMock()
+    backend.commit_results.side_effect = save
+    monkeypatch.setattr(pipeline, "build_agentic_memory_backend_from_env", lambda: backend)
+    await pipeline.commit(layout)
+
+    assert path.read_text(encoding="utf-8") == newer
+    assert diff_tracked(layout.base, layout.track_dirs, manifest) == [late_path, path]
+
+    backend.commit_results.side_effect = None
+    backend.commit_results.return_value = {"recall_files": [], "resources": []}
+    await pipeline.commit(layout)
+    assert [record["content"] for record in backend.commit_results.await_args.kwargs["recall_files"]] == [
+        "new file",
+        "newer edit",
+    ]
+    assert path.read_text(encoding="utf-8") == header + "---\nnewer edit"
+    assert diff_tracked(layout.base, layout.track_dirs, manifest) == []
 
 
 def test_custom_memory_jobs_include_empty_submission_contract(tmp_path: Path) -> None:
