@@ -430,7 +430,10 @@ class AgenticMixin:
         """
         deduped: dict[str, dict[str, Any]] = {}
         for item in resources:
-            url = (item.get("path") or "").strip()
+            url = item.get("path") or ""
+            # Keep legacy padding behavior for inputs that start with whitespace.
+            if url[:1].isspace():
+                url = url.strip()
             if url:
                 deduped[url] = item
         if not deduped:

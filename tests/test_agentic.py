@@ -334,6 +334,19 @@ async def test_repeated_path_in_one_payload_commits_once(service: MemoryService)
     assert by_url["/workspace/dup.md"]["caption"] == "second"
 
 
+async def test_commit_keeps_resource_paths_with_trailing_spaces_distinct(service: MemoryService) -> None:
+    plain = "/workspace/report.md"
+    spaced = plain + " "
+    committed = await service.commit_results(
+        resource=[{"path": plain, "description": "plain"}, {"path": spaced, "description": "spaced"}]
+    )
+    assert {row["url"]: row["caption"] for row in committed["resources"]} == {plain: "plain", spaced: "spaced"}
+
+    await service.commit_results(resource=[{"path": spaced, "description": "updated spaced"}])
+    stored = service.database.resource_repo.list_resources().values()
+    assert {row.url: row.caption for row in stored} == {plain: "plain", spaced: "updated spaced"}
+
+
 async def test_resource_recommit_cleans_only_exact_url_duplicates_in_scope(service: MemoryService) -> None:
     """Legacy duplicates retain the first scoped row without merging similar URLs."""
     repo = service.database.resource_repo

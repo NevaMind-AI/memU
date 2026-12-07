@@ -77,7 +77,8 @@ def verify_resource_log(log: Path, resource_file: Path, max_resources: int = MAX
 
     if log.is_file():
         for raw in log.read_text(encoding="utf-8").splitlines():
-            path = raw.strip()
+            # Trailing spaces can be part of the filename.
+            path = raw.lstrip()
             # Absolute paths only: a relative path has no meaning here, since the
             # agent logged it from a working directory we no longer know.
             if path in seen or not (path.startswith(("/", "~")) or PureWindowsPath(path).is_absolute()):
@@ -110,10 +111,10 @@ def read_resources(resource_file: Path) -> list[dict[str, Any]]:
         if not sep:
             continue
         key = key.strip()
-        value = value.strip()
         if key == "path":
-            path = value
+            path = value.lstrip()
         elif key == "description":
+            value = value.strip()
             if path and value and value.lower() != "null":
                 records.append({"path": path, "description": value})
             path = None

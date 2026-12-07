@@ -18,6 +18,26 @@ def test_verify_retains_existing_native_absolute_paths(tmp_path: Path) -> None:
     assert output.read_text(encoding="utf-8") == f"---\npath: {artifact}\ndescription: \n---\n"
 
 
+@pytest.mark.parametrize("has_sibling", [False, True], ids=["only-exact-path", "with-trimmed-sibling"])
+def test_verify_and_read_preserve_trailing_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_sibling: bool
+) -> None:
+    sibling = "/workspace/report.txt"
+    path = sibling + " "
+    existing = {path, sibling} if has_sibling else {path}
+    monkeypatch.setattr(resources.os.path, "isfile", existing.__contains__)
+    log = tmp_path / ".resource.tmp"
+    output = tmp_path / "resources.md"
+    log.write_text(f"{path}\n", encoding="utf-8")
+
+    assert resources.verify_resource_log(log, output) == 1
+    verified = output.read_text(encoding="utf-8")
+    assert verified == f"---\npath: {path}\ndescription: \n---\n"
+
+    output.write_text(verified.replace("description: \n", "description: described file\n"), encoding="utf-8")
+    assert resources.read_resources(output) == [{"path": path, "description": "described file"}]
+
+
 @pytest.mark.parametrize("path", [r"C:\workspace\notes.md", "C:/workspace/notes.md", r"\\server\share\notes.md"])
 def test_verify_accepts_windows_absolute_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     log = tmp_path / ".resource.tmp"
