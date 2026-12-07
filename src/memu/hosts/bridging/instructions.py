@@ -26,7 +26,8 @@ The transcript (the user/assistant messages of the session) is at:
 
     {input_path}
 
-Read it with `bash` (e.g. `cat`).
+Read it with `bash` (e.g. `cat`). Read the **whole transcript once, in full**,
+before deciding anything. Do not read it in pieces and write memory as you go.
 
 ## Step 1 — read what already exists
 
@@ -34,10 +35,16 @@ Existing user-memory files live under:
 
     {track_dir}
 
-Read the **file names first**. Only read a memory's full body if its name looks
-related to what the session covers — skip the rest.
+List the file names, then read the **full body** of every file whose topic could
+overlap with the session — a name alone is not enough to merge into a file
+safely. Read all candidate files in as few commands as possible (e.g. one `cat`
+with several paths) rather than one tool call per file. Skip only files that are
+clearly unrelated.
 
 ## Step 2 — decide what (if anything) to do
+
+Decide for the whole session at once, before writing anything: settle the final
+content of every file you will create or patch.
 
 For the session as a whole, pick ONE of:
 
@@ -56,6 +63,18 @@ For the session as a whole, pick ONE of:
 You may combine (b) and (c) if the session warrants it.
 
 ## Step 3 — write the memory files
+
+Write each file **at most once** in this job, as a complete rewrite containing
+the final merged content. Do not write a file and then re-read and patch it
+again, and do not append fragments one fact at a time.
+
+Keep each file about one focused topic. Do not create or grow catch-all files
+that collect unrelated facts under a broad name such as general preferences or
+habits. If an existing file already mixes several topics or has grown long,
+split it into focused files instead of making it longer.
+
+When merging, keep the original wording and meaning of existing facts the
+session does not change; edit only what the session corrects or extends.
 
 Use prose or bullet points, not Markdown tables. Write each fact on one physical
 line as a complete statement with its subject, meaning, and necessary scope or
@@ -96,8 +115,10 @@ Existing skill files live under:
 
     {track_dir}
 
-Read the **file names first**. Only read a skill's full body if its name looks
-related to what the session covers — skip the rest.
+List the file names, then read the **full body** of every skill whose task
+family could overlap with the session — a name alone is not enough to patch a
+skill safely. Read all candidate files in as few commands as possible rather
+than one tool call per file. Skip only skills that are clearly unrelated.
 
 ## Step 2 — decide what (if anything) to do
 
@@ -120,6 +141,10 @@ For the session as a whole, pick ONE of:
 You may combine (b) and (c) if the session warrants it.
 
 ## Step 3 — write the skills
+
+Decide the final content first, then write each skill file **at most once** in
+this job as a complete rewrite. Do not write, re-read, and patch the same file
+repeatedly. Keep unrelated existing instructions unchanged.
 
 Use prose, bullet points, or numbered steps, not Markdown tables. Make each
 condition, action, and outcome independently understandable. When patching
