@@ -224,7 +224,7 @@ def test_codex_classify() -> None:
     assert source.classify(_line({"payload": {"type": "reasoning"}})) is RecordKind.OTHER
 
 
-def _codex_user(*texts: str) -> str:
+def _codex_user(*texts: object) -> str:
     content = [{"type": "input_text", "text": text} for text in texts]
     return _line({"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}})
 
@@ -267,6 +267,23 @@ def test_codex_injected_filter_never_costs_a_real_message() -> None:
     )
     assert source.classify(_codex_user("what does <environment_context> mean?")) is RecordKind.MESSAGE
     assert source.classify(_line(assistant)) is RecordKind.MESSAGE
+
+
+@pytest.mark.parametrize("invalid_text", [None, [], {}], ids=["null", "list", "object"])
+def test_codex_prepare_keeps_processing_after_non_string_text(tmp_path: pathlib.Path, invalid_text: object) -> None:
+    injected_text = "<environment_context>synthetic harness context</environment_context>"
+    first = _codex_user("first message")
+    invalid = _codex_user(invalid_text)
+    mixed = _codex_user(injected_text, invalid_text)
+    last = _codex_user("last message")
+    session = tmp_path / "rollout.jsonl"
+    session.write_text("\n".join([first, _codex_user(injected_text), invalid, mixed, last]) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    pending = tmp_path / "pending.json"
+
+    assert prepare_transcripts(CodexTranscriptSource(tmp_path), out_dir, tmp_path / "manifest.json", 10, pending) == 1
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [first, invalid, mixed, last]
+    assert pending.is_file()
 
 
 def test_codex_sanitize_filters_known_private_fields_and_keeps_unknown_ones(tmp_path: pathlib.Path) -> None:
