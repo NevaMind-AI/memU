@@ -27,7 +27,7 @@ from typing import Any
 from memu import events
 from memu.env import LONG_QUERY_CHARS, QueryKind, build_agentic_memory_backend_from_env, retrieval_min_score
 from memu.hosts.bridging.layout import BASE_DIR, TRACK_DIRS
-from memu.hosts.bridging.recall_files import write_recall_file
+from memu.hosts.bridging.recall_files import retrieval_source_path
 
 CONTEXT_PREFIX = (
     "memU retrieval completed successfully. Score filtering is not a semantic relevance judgment; "
@@ -98,7 +98,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     for file in files:
         source = {key: file[key] for key in ("description", "track", "created_at", "updated_at") if key in file}
         subdir = TRACK_DIRS.get(file.get("track") or "")
-        if subdir is not None and file.get("name") and (path := write_recall_file(base, subdir, file)) is not None:
+        if subdir is not None and file.get("name") and (path := retrieval_source_path(base, subdir, file)) is not None:
             source["path"] = str(path)
         elif "content" in file:
             source["content"] = file["content"]

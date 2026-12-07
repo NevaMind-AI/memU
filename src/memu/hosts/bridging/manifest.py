@@ -1,10 +1,9 @@
 """Snapshot the mirrored recall files by content hash, diff them later.
 
-The snapshot means "state as of the last successful commit": the first
-``prepare`` bootstraps it from the store-derived mirror (committed content by
-construction), and thereafter only a successful ``commit`` re-takes it — so
-files a crashed run wrote but never committed keep diffing until they land
-(#518). ``commit`` re-hashes and diffs against the snapshot to learn which
+The snapshot tracks committed bytes. ``prepare`` records only files reconciled
+against the store; a successful ``commit`` re-takes the full snapshot. Files a
+crashed run wrote but never committed keep diffing until they land (#518).
+``commit`` re-hashes and diffs against the snapshot to learn which
 files the agent actually created or modified; hashing content (not mtime, and
 not the agent's own account of what it did) means a rewrite with identical
 bytes is correctly seen as unchanged.
@@ -16,6 +15,21 @@ import hashlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
+
+from memu.hosts.bridging.recall_files import _atomic_write_text
+
+
+def read_manifest(path: Path) -> dict[str, str]:
+    try:
+        return cast("dict[str, str]", json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+
+
+def write_manifest(path: Path, manifest: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(path, json.dumps(manifest, indent=2))
 
 
 def _hash_file(path: Path) -> str:
@@ -36,8 +50,7 @@ def _iter_tracked(base_dir: Path, subdirs: list[str]) -> Iterator[tuple[str, Pat
 def snapshot_tracked(base_dir: Path, subdirs: list[str], manifest_path: Path) -> None:
     """Record ``{relative-path: sha256}`` for the tracked files as they stand now."""
     manifest = {key: _hash_file(path) for key, path in _iter_tracked(base_dir, subdirs)}
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    write_manifest(manifest_path, manifest)
 
 
 def diff_tracked(base_dir: Path, subdirs: list[str], manifest_path: Path) -> list[Path]:
@@ -47,7 +60,7 @@ def diff_tracked(base_dir: Path, subdirs: list[str], manifest_path: Path) -> lis
     from disk is dropped silently. Surface those separately if/when the submit
     API grows a removal path.
     """
-    baseline = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    baseline = read_manifest(manifest_path)
 
     changed: list[Path] = []
     for key, path in _iter_tracked(base_dir, subdirs):

@@ -1,8 +1,8 @@
 """State advances on durable success, not on intent (#518).
 
 The session cursor is staged by ``prepare`` and promoted only by a successful
-``commit``; the memory snapshot is bootstrapped once and re-taken only by a
-successful ``commit``. These pin the four behaviors that make the pipeline
+``commit``; the memory snapshot tracks committed store content. These pin the
+behaviors that make the pipeline
 at-least-once instead of at-most-once: a bare prepare is harmless, a repeated
 prepare re-offers the same sessions, a completed cycle advances exactly once,
 and files written by a run that died before commit stay committable.
@@ -18,6 +18,7 @@ import pytest
 
 from memu.hosts.base import RecordKind, TranscriptSource
 from memu.hosts.bridging import Layout, commit, prepare
+from memu.hosts.bridging.manifest import snapshot_tracked
 
 
 class FakeSource(TranscriptSource):
@@ -116,6 +117,7 @@ async def test_prepare_removes_empty_memory_mirror(rig, monkeypatch, content) ->
     layout.memory.mkdir(parents=True)
     old = layout.memory / "empty.md"
     old.write_text("old local content", encoding="utf-8")
+    snapshot_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
     monkeypatch.setattr(pipeline.templates, "resolve", lambda _key, fallback: fallback)
     monkeypatch.setattr(
         service,
@@ -230,6 +232,42 @@ async def test_files_from_a_died_run_stay_committable(rig) -> None:
 
     submitted = [f["name"] for f in service.committed[0]["recall_files"]]
     assert "orphan" in submitted
+
+
+@pytest.mark.parametrize("has_manifest", [False, True])
+@pytest.mark.parametrize("store_content", ["Updated memory", ""], ids=["replacement", "empty-memory"])
+async def test_prepare_preserves_dirty_mirrors_and_refreshes_clean_ones(
+    rig, monkeypatch, has_manifest, store_content
+) -> None:
+    from unittest.mock import AsyncMock
+
+    source, layout, service = rig
+    listing = AsyncMock()
+    monkeypatch.setattr(service, "list_all_recall_files", listing)
+    records = [
+        {"name": "edited", "track": "memory", "description": "", "content": "Old memory"},
+        {"name": "clean", "track": "skill", "description": "", "content": "Old skill"},
+    ]
+    listing.return_value = {"recall_files": records, "next_cursor": None}
+    if has_manifest:
+        await prepare(source, layout, verify_command="x verify-resources")
+    else:
+        layout.memory.mkdir(parents=True)
+
+    dirty = layout.memory / "edited.md"
+    dirty.write_text("---\nname: edited\n---\nLocal edit", encoding="utf-8")
+    records[0]["content"] = store_content
+    records[1]["content"] = "Updated skill"
+
+    await prepare(source, layout, verify_command="x verify-resources")
+    assert dirty.read_text(encoding="utf-8").endswith("Local edit")
+    assert (layout.skill / "clean.md").read_text(encoding="utf-8").endswith("Updated skill")
+    manifest = json.loads(layout.memory_manifest.read_text())
+    assert ("memory/edited.md" in manifest) == has_manifest
+
+    await commit(layout)
+    submitted = service.committed[0]["recall_files"]
+    assert [(record["name"], record["content"]) for record in submitted] == [("edited", "Local edit")]
 
 
 async def test_commit_clears_this_runs_working_files(rig) -> None:

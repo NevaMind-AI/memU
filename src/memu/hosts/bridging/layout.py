@@ -93,9 +93,7 @@ class Layout:
 
     @property
     def memory_manifest(self) -> Path:
-        """Content hashes of the tracked files as of the last successful
-        ``commit`` (bootstrapped by the first ``prepare`` from the
-        store-derived mirror)."""
+        """Content hashes of mirrors last reconciled with the store."""
         return self.base / ".memory_manifest.json"
 
     @property

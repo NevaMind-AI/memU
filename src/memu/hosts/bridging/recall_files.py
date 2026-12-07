@@ -8,6 +8,7 @@ agent left behind.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import tempfile
@@ -18,13 +19,7 @@ from typing import Any
 def _atomic_write_text(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` so a concurrent reader never sees it half-written.
 
-    The inject hook (``retrieval``) now writes mirror files on the per-turn hot
-    path while agents read them, so a plain ``write_text`` could hand back a torn
-    file. Write to a uniquely-named temp in the same directory (so the final
-    ``os.replace`` is a same-filesystem atomic rename) and swap it in whole. The
-    unique temp name also lets two writers of the same target run without
-    clobbering each other's in-progress file — last rename wins, and since both
-    derive their content from the same store, the content is identical anyway.
+    Stage the contents next to the destination for a same-filesystem rename.
     """
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=path.suffix)
     try:
@@ -32,7 +27,6 @@ def _atomic_write_text(path: Path, text: str) -> None:
             handle.write(text)
         os.replace(tmp, path)
     except BaseException:
-        # Never leave the temp file behind if the write or rename failed.
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
@@ -53,20 +47,63 @@ def recall_file_path(base_dir: Path, subdir: str, name: str) -> Path:
 
 def write_recall_file(base_dir: Path, subdir: str, recall_file: dict[str, Any]) -> Path | None:
     """Mirror a recall file, or remove its mirror when a memory body is empty."""
+    path = recall_file_path(base_dir, subdir, recall_file["name"])
+    text = _mirror_text(subdir, recall_file)
+    if text is None:
+        path.unlink(missing_ok=True)
+        return None
+
+    (base_dir / subdir).mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(path, text)
+    return path
+
+
+def refresh_recall_file(base_dir: Path, subdir: str, recall_file: dict[str, Any], manifest: dict[str, str]) -> None:
+    """Refresh a clean mirror and record the bytes sourced from the store."""
+    path = recall_file_path(base_dir, subdir, recall_file["name"])
+    key = path.relative_to(base_dir).as_posix()
+    text = _mirror_text(subdir, recall_file)
+    expected = _mirror_bytes(text) if text is not None else None
+    try:
+        current = path.read_bytes()
+    except FileNotFoundError:
+        current = None
+
+    if current is not None and current != expected and hashlib.sha256(current).hexdigest() != manifest.get(key):
+        return
+
+    if current != expected:
+        write_recall_file(base_dir, subdir, recall_file)
+    if expected is None:
+        manifest.pop(key, None)
+    else:
+        manifest[key] = hashlib.sha256(expected).hexdigest()
+
+
+def retrieval_source_path(base_dir: Path, subdir: str, recall_file: dict[str, Any]) -> Path | None:
+    """Return a mirror only when it contains the committed source."""
+    text = _mirror_text(subdir, recall_file)
+    if text is None:
+        return None
+    path = recall_file_path(base_dir, subdir, recall_file["name"])
+    try:
+        return path if path.read_bytes() == _mirror_bytes(text) else None
+    except OSError:
+        # An unavailable mirror can be represented by the committed inline content.
+        return None
+
+
+def _mirror_text(subdir: str, recall_file: dict[str, Any]) -> str | None:
     name = recall_file["name"]
     description = recall_file.get("description", "")
     content = recall_file.get("content") or ""
-
-    out_path = recall_file_path(base_dir, subdir, name)
     if subdir == "memory" and not content.strip():
-        out_path.unlink(missing_ok=True)
         return None
+    return f"---\nname: {name}\ndescription: {description}\n---\n{content}"
 
-    out_dir = base_dir / subdir
-    out_dir.mkdir(parents=True, exist_ok=True)
 
-    _atomic_write_text(out_path, f"---\nname: {name}\ndescription: {description}\n---\n{content}")
-    return out_path
+def _mirror_bytes(text: str) -> bytes:
+    return text.replace("\n", os.linesep).encode("utf-8")
 
 
 def read_recall_file(path: Path, track: str) -> dict[str, Any]:

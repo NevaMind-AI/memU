@@ -36,9 +36,11 @@ def _result() -> dict:
     }
 
 
-def test_hit_joins_text_to_bootstrapped_source_path(tmp_path: pathlib.Path, monkeypatch) -> None:
+def test_hit_joins_text_to_matching_source_path(tmp_path: pathlib.Path, monkeypatch) -> None:
     monkeypatch.setattr(retrieval, "BASE_DIR", str(tmp_path))
-    shaped = retrieval._shape_for_agent(_result())
+    result = _result()
+    write_recall_file(tmp_path, "memory", result["files"][0])
+    shaped = retrieval._shape_for_agent(result)
     out_path = tmp_path / "memory" / "coffee-preferences.md"
     assert shaped == {
         "hits": [
@@ -56,12 +58,29 @@ def test_hit_joins_text_to_bootstrapped_source_path(tmp_path: pathlib.Path, monk
     assert out_path.read_text(encoding="utf-8").endswith("No sugar.")
 
 
-def test_bootstrap_overwrites_a_stale_mirror(tmp_path: pathlib.Path, monkeypatch) -> None:
+def test_missing_mirror_returns_committed_content_without_creating_a_file(tmp_path: pathlib.Path, monkeypatch) -> None:
     monkeypatch.setattr(retrieval, "BASE_DIR", str(tmp_path))
-    write_recall_file(tmp_path, "memory", {"name": "coffee preferences", "description": "d", "content": "STALE"})
-    shaped = retrieval._shape_for_agent(_result())
-    assert shaped["hits"][0]["path"] == str(tmp_path / "memory" / "coffee-preferences.md")
-    assert (tmp_path / "memory" / "coffee-preferences.md").read_text(encoding="utf-8").endswith("No sugar.")
+
+    hit = retrieval._shape_for_agent(_result())["hits"][0]
+
+    assert hit["content"] == "No sugar."
+    assert "path" not in hit
+    assert not (tmp_path / "memory").exists()
+
+
+def test_retrieval_preserves_local_edits_and_returns_committed_content(tmp_path: pathlib.Path, monkeypatch) -> None:
+    monkeypatch.setattr(retrieval, "BASE_DIR", str(tmp_path))
+    path = tmp_path / "memory" / "coffee-preferences.md"
+    path.parent.mkdir()
+    path.write_text("---\nname: coffee preferences\n---\nLocal edit", encoding="utf-8")
+    original = path.read_bytes()
+
+    hit = retrieval._shape_for_agent(_result())["hits"][0]
+
+    assert path.read_bytes() == original
+    assert hit["text"] == "No sugar."
+    assert hit["content"] == "No sugar."
+    assert "path" not in hit
 
 
 @pytest.mark.parametrize("content", ["", " \n\t"])
@@ -77,7 +96,10 @@ def test_empty_memory_has_no_mirror_path(tmp_path: pathlib.Path, monkeypatch, co
     result["files"][0]["content"] = content
     hit = retrieval._shape_for_agent(result)["hits"][0]
     assert "path" not in hit
-    assert not path.exists()
+    if existing:
+        assert path.read_text(encoding="utf-8") == "stale local content"
+    else:
+        assert not path.exists()
     assert hit["description"] == "How the user likes their coffee"
 
 
@@ -99,6 +121,7 @@ def test_unmappable_source_keeps_content_inline_with_no_path(tmp_path: pathlib.P
 def test_multiple_segments_share_source_but_keep_order_and_scores(tmp_path: pathlib.Path, monkeypatch) -> None:
     monkeypatch.setattr(retrieval, "BASE_DIR", str(tmp_path))
     result = _result()
+    write_recall_file(tmp_path, "memory", result["files"][0])
     result["segments"].append({"recall_file_id": "f1", "text": "Black coffee.", "score": 0.2})
     hits = retrieval._shape_for_agent(result)["hits"]
     assert [hit["text"] for hit in hits] == ["No sugar.", "orphan", "Black coffee."]
@@ -110,6 +133,7 @@ def test_multiple_segments_share_source_but_keep_order_and_scores(tmp_path: path
 def test_source_only_hit_is_preserved(tmp_path: pathlib.Path, monkeypatch) -> None:
     monkeypatch.setattr(retrieval, "BASE_DIR", str(tmp_path))
     result = _result()
+    write_recall_file(tmp_path, "memory", result["files"][0])
     result["segments"] = []
     hits = retrieval._shape_for_agent(result)["hits"]
     assert len(hits) == 1
@@ -174,7 +198,7 @@ def test_projection_returns_empty_layers() -> None:
     ],
 )
 @pytest.mark.parametrize("mode", ["local", "cloud"])
-async def test_configured_cutoff_filters_before_mirroring(tmp_path, monkeypatch, query, kind, expected, mode):
+async def test_configured_cutoff_filters_before_shaping(tmp_path, monkeypatch, query, kind, expected, mode):
     monkeypatch.setattr(env, "_file_values", lambda: {})
     monkeypatch.setenv("MEMU_MEMORY_MODE", mode)
     for category, score in (("SHORT", "0.4"), ("LONG", "0.6"), ("EXTRACTED", "0.4")):
@@ -201,7 +225,9 @@ async def test_configured_cutoff_filters_before_mirroring(tmp_path, monkeypatch,
         "retained_segments": expected,
         "returned_hits": expected,
     }
-    assert (tmp_path / "memory/coffee-preferences.md").exists() is bool(expected)
+    assert not (tmp_path / "memory").exists()
+    if expected:
+        assert result["hits"][0]["content"] == "No sugar."
     assert len(result["resources"]) == 1  # Segment calibration does not cover resources.
 
 

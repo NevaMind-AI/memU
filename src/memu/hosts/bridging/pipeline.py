@@ -22,8 +22,8 @@ from memu.hosts import templates
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
 from memu.hosts.bridging.layout import TRACK_DIRS, Layout
-from memu.hosts.bridging.manifest import diff_tracked, snapshot_tracked
-from memu.hosts.bridging.recall_files import finalize_recall_file, read_recall_file, write_recall_file
+from memu.hosts.bridging.manifest import diff_tracked, read_manifest, snapshot_tracked, write_manifest
+from memu.hosts.bridging.recall_files import finalize_recall_file, read_recall_file, refresh_recall_file
 from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
 from memu.hosts.bridging.transcripts import prepare_transcripts
 
@@ -63,12 +63,8 @@ async def prepare(
         skip_sessions=skip_sessions,
     )
 
-    # Mirror the store's current recall files to disk. The snapshot is only
-    # *bootstrapped* here (first contact, from store-derived — i.e. committed —
-    # content); afterwards it is re-taken by a successful commit and means
-    # "state as of the last commit". Re-snapshotting on every prepare would
-    # absorb files a crashed run wrote but never committed, making them
-    # undiffable — and therefore uncommittable — forever.
+    # Refresh clean mirrors only. Remember the bytes received from the store
+    # so that pending edits still differ from the baseline on the next commit.
     # list_all_recall_files returns one keyset page per call (ADR 0014); follow
     # next_cursor to mirror every file, writing each page to disk as it arrives
     # so the whole store is never held in memory at once.
@@ -78,6 +74,8 @@ async def prepare(
     # thing that changes as a user's memory grows. Spooled only — `_cmd_prepare`
     # flushes once at the end of the run, so this rides out with the rest of it.
     backend = build_agentic_memory_backend_from_env()
+    baseline = read_manifest(layout.memory_manifest)
+    refreshed = baseline.copy()
     started = time.monotonic()
     listed = 0
     cursor: str | None = None
@@ -90,7 +88,7 @@ async def prepare(
                 subdir = TRACK_DIRS.get(recall_file.get("track"))
                 if subdir is None:
                     continue
-                write_recall_file(layout.base, subdir, recall_file)
+                refresh_recall_file(layout.base, subdir, recall_file, refreshed)
             cursor = result.get("next_cursor")
             if not cursor:
                 break
@@ -103,8 +101,8 @@ async def prepare(
     for subdir in layout.track_dirs:
         (layout.base / subdir).mkdir(parents=True, exist_ok=True)
 
-    if not layout.memory_manifest.exists():
-        snapshot_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
+    if refreshed != baseline or not layout.memory_manifest.exists():
+        write_manifest(layout.memory_manifest, refreshed)
 
     # The touched-file log is per-run. Left in place it accumulates across runs,
     # and since the verify pass caps at the first N paths, stale entries would
