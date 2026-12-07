@@ -25,7 +25,9 @@ jobs:
     runs-on: [checker]
     timeout-minutes: 5
     steps:
-      - uses: amannn/action-semantic-pull-request@v6
+      # Pinned to a commit: this job runs on pull_request_target for fork PRs
+      # on our runners, so the action must not change under a moved tag.
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
