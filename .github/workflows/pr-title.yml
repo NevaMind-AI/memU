@@ -19,10 +19,12 @@ concurrency:
 jobs:
   validate:
     name: Validate PR title
-    # A check -> checker (on the staging-access and prod-access hosts). Safe for
-    # fork PRs: this runs on pull_request_target (the workflow definition comes
-    # from main) and never checks out or executes pull request code.
-    runs-on: [checker]
+    # Runs on staging-access. Safe for fork PRs: this runs on pull_request_target
+    # (the workflow definition comes from main) and never checks out or executes
+    # pull request code. On `checker`, every pull_request_target run of this job
+    # ended in startup_failure (2026-12-06 onwards) while push jobs on `checker`
+    # ran, so it stays here until that is understood.
+    runs-on: [staging-access]
     timeout-minutes: 5
     steps:
       - uses: amannn/action-semantic-pull-request@v6
