@@ -1,7 +1,10 @@
-"""Malformed block or role metadata must not halt pi, Cursor or WorkBuddy transcript preparation."""
+"""Defensive handling of malformed or incomplete host transcript records."""
 
 import json
 import pathlib
+from contextlib import nullcontext
+
+import pytest
 
 from memu.hosts.base import RecordKind
 from memu.hosts.bridging.transcripts import prepare_transcripts
@@ -68,3 +71,54 @@ def test_malformed_record_does_not_abort_prepare(tmp_path: pathlib.Path) -> None
 
     assert prepared == 1
     assert (tmp_path / "sessions" / "1.jsonl").read_text(encoding="utf-8").splitlines() == [good]
+
+
+@pytest.mark.parametrize("split_after", [b"second", b"\xc3"], ids=["partial-json", "partial-utf8"])
+def test_partial_jsonl_tail_is_prepared_after_completion(tmp_path: pathlib.Path, split_after: bytes) -> None:
+    source = WorkBuddyTranscriptSource(tmp_path / "projects")
+    transcript = source.root() / "session.jsonl"
+    transcript.parent.mkdir()
+    first = _workbuddy([{"type": "output_text", "text": "first"}])
+    second = json.dumps(
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "second café"}]},
+        ensure_ascii=False,
+    ).encode()
+    split_at = second.index(split_after) + len(split_after)
+    transcript.write_bytes(first.encode() + b"\n" + second[:split_at])
+    out_dir = tmp_path / "sessions"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+
+    assert prepare_transcripts(source, out_dir, manifest, 10, pending) == 1
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [first]
+    assert json.loads(pending.read_text(encoding="utf-8"))[transcript.name]["lines"] == 1
+    pending.replace(manifest)
+
+    with transcript.open("ab") as handle:
+        handle.write(second[split_at:] + b"\n")
+
+    assert prepare_transcripts(source, out_dir, manifest, 10, pending) == 1
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [second.decode()]
+    assert json.loads(pending.read_text(encoding="utf-8"))[transcript.name]["lines"] == 2
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out_dir, manifest, 10, pending) == 0
+
+
+@pytest.mark.parametrize("line_end", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
+def test_jsonl_keeps_complete_records_without_final_newline(tmp_path: pathlib.Path, line_end: bytes) -> None:
+    source = WorkBuddyTranscriptSource(tmp_path)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(line_end.join([b'{"id":1}', b"", b"{broken}", b'{"id":2}']))
+
+    assert source.read_records(transcript) == ['{"id":1}', "{broken}", '{"id":2}']
+
+
+def test_jsonl_stops_after_reading_the_unterminated_tail(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = WorkBuddyTranscriptSource(tmp_path)
+    # A further read after the initial EOF would see the writer's newly appended suffix alone.
+    chunks = iter([b'{"id":1}\n', b'{"id":', b"2}\n"])
+    monkeypatch.setattr(pathlib.Path, "open", lambda *_args, **_kwargs: nullcontext(chunks))
+
+    assert source.read_records(tmp_path / "session.jsonl") == ['{"id":1}']
