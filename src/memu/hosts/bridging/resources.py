@@ -42,11 +42,22 @@ Read that file. It is a series of `---`-delimited records, each shaped like:
 
 The `description:` lines start empty — filling them in is your task.
 
+## Tool-call budget
+
+Do this job in about three `bash` calls: one to build and print the list, one
+to print the files, one to write the result. Never read files one call at a
+time and do not re-read the result after writing it. You may run Step 1's
+command and print the resource file in the same call.
+
 ## Step 2 — describe each file
 
-For every record, read the file at its `path` (with `bash`, e.g. `cat`) and
-write a **one to several sentence** description of what the file is and what it
-contains onto its `description:` line.
+Read all the listed files in a **single** `bash` call, printing only the first
+few KB of each, e.g.:
+
+    grep '^path:' {resource_file} | cut -d' ' -f2- | while IFS= read -r p; do echo "=== $p"; head -c 4000 -- "$p"; echo; done
+
+Then, for every record, write a **one to several sentence** description of what
+the file is and what it contains onto its `description:` line.
 
 This is **best-effort**. Put the literal value `null` on the `description:` line
 instead when the file:
@@ -60,8 +71,8 @@ could not actually read.
 
 ## Step 3 — write the result back
 
-Rewrite `{resource_file}` in place, keeping the exact same `---`-delimited
-structure and every `path:` line unchanged, with each `description:` line now
+Rewrite `{resource_file}` in place with a single `bash` call (one quoted
+heredoc), keeping the exact same `---`-delimited structure and every `path:` line unchanged, with each `description:` line now
 holding either your summary or `null`. Keep each description on a single line.
 """
 

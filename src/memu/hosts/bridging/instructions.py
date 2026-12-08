@@ -26,16 +26,28 @@ The transcript (the user/assistant messages of the session) is at:
 
     {input_path}
 
-Read it with `bash` (e.g. `cat`).
+## Tool-call budget
 
-## Step 1 — read what already exists
+Do this job in as few tool calls as possible — aim for about three `bash`
+calls in total (one to read, at most one to open related memories, one to
+write). Combine independent commands into one call (`;` or `&&`), never read
+files one call at a time, and do not re-read files after writing them. A no-op
+run should take a single call.
+
+## Step 1 — read the session and what already exists, in one call
 
 Existing user-memory files live under:
 
     {track_dir}
 
-Read the **file names first**. Only read a memory's full body if its name looks
-related to what the session covers — skip the rest.
+In a **single** `bash` call, print the transcript together with the name and
+one-line description of every existing memory, e.g.:
+
+    cat {input_path}; ls -R {track_dir}; grep -rH -m1 '^description:' {track_dir}
+
+Only read a memory's full body if its name or description looks related to
+what the session covers — skip the rest. If several are related, `cat` them all
+in **one** follow-up call.
 
 ## Step 2 — decide what (if anything) to do
 
@@ -56,6 +68,10 @@ For the session as a whole, pick ONE of:
 You may combine (b) and (c) if the session warrants it.
 
 ## Step 3 — write the memory files
+
+Write every file you create or patch in a **single** `bash` call — one quoted
+heredoc per file (`cat > <path> <<'EOF'` … `EOF`) — and do not read them back
+afterwards.
 
 Use prose or bullet points, not Markdown tables. Write each fact on one physical
 line as a complete statement with its subject, meaning, and necessary scope or
@@ -88,16 +104,28 @@ is at:
 
     {input_path}
 
-Read it with `bash` (e.g. `cat`).
+## Tool-call budget
 
-## Step 1 — read what already exists
+Do this job in as few tool calls as possible — aim for about three `bash`
+calls in total (one to read, at most one to open related skills, one to write
+skills and append the log together). Combine independent commands into one
+call (`;` or `&&`), never read or append files one call at a time, and do not
+re-read files after writing them.
+
+## Step 1 — read the session and what already exists, in one call
 
 Existing skill files live under:
 
     {track_dir}
 
-Read the **file names first**. Only read a skill's full body if its name looks
-related to what the session covers — skip the rest.
+In a **single** `bash` call, print the transcript together with the name and
+one-line description of every existing skill, e.g.:
+
+    cat {input_path}; ls -R {track_dir}; grep -rH -m1 '^description:' {track_dir}
+
+Only read a skill's full body if its name or description looks related to what
+the session covers — skip the rest. If several are related, `cat` them all in
+**one** follow-up call.
 
 ## Step 2 — decide what (if anything) to do
 
@@ -120,6 +148,10 @@ For the session as a whole, pick ONE of:
 You may combine (b) and (c) if the session warrants it.
 
 ## Step 3 — write the skills
+
+Write every skill file you create or patch in a **single** `bash` call — one
+quoted heredoc per file (`cat > <path> <<'EOF'` … `EOF`) — and do not read them
+back afterwards. You may put the Step 4 append in the same call.
 
 Use prose, bullet points, or numbered steps, not Markdown tables. Make each
 condition, action, and outcome independently understandable. When patching
@@ -148,10 +180,13 @@ For each such file, append its full path as one line to this log:
 
     {resource_log}
 
-Append only — never overwrite or reorder it. One path per line. The simplest
-way is a shell append, e.g.:
+Append only — never overwrite or reorder it. One path per line. Append all
+paths at once with a single heredoc rather than one `echo` per path, e.g.:
 
-    echo "<full path>" >> {resource_log}
+    cat >> {resource_log} <<'EOF'
+    <full path 1>
+    <full path 2>
+    EOF
 
 If the session created or updated no files, leave the log untouched.
 """
