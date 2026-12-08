@@ -44,7 +44,7 @@ def _injected(payload: dict) -> bool:
     if not isinstance(content, list):
         return False
     texts = [item.get("text", "") for item in content if isinstance(item, dict)]
-    return bool(texts) and all(text.lstrip().startswith(_INJECTED_PREFIXES) for text in texts)
+    return bool(texts) and all(isinstance(text, str) and text.lstrip().startswith(_INJECTED_PREFIXES) for text in texts)
 
 
 class CodexTranscriptSource(TranscriptSource):

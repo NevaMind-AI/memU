@@ -224,7 +224,7 @@ def test_codex_classify() -> None:
     assert source.classify(_line({"payload": {"type": "reasoning"}})) is RecordKind.OTHER
 
 
-def _codex_user(*texts: str) -> str:
+def _codex_user(*texts: object) -> str:
     content = [{"type": "input_text", "text": text} for text in texts]
     return _line({"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}})
 
@@ -267,6 +267,15 @@ def test_codex_injected_filter_never_costs_a_real_message() -> None:
     )
     assert source.classify(_codex_user("what does <environment_context> mean?")) is RecordKind.MESSAGE
     assert source.classify(_line(assistant)) is RecordKind.MESSAGE
+
+
+def test_codex_injected_filter_keeps_records_with_non_string_text() -> None:
+    """A null or non-string ``text`` is not an injection marker, so it keeps the
+    record instead of aborting the scan."""
+    source = CodexTranscriptSource()
+    assert source.classify(_codex_user(None)) is RecordKind.MESSAGE
+    assert source.classify(_codex_user(None, "<environment_context></environment_context>")) is RecordKind.MESSAGE
+    assert source.classify(_codex_user(42)) is RecordKind.MESSAGE
 
 
 def test_codex_sanitize_filters_known_private_fields_and_keeps_unknown_ones(tmp_path: pathlib.Path) -> None:
