@@ -7,6 +7,7 @@ network is involved. This is the service's whole public surface.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -593,6 +594,56 @@ class _LocalTranscriptSource(TranscriptSource):
 
     def classify(self, record: str) -> RecordKind:
         return RecordKind.MESSAGE
+
+
+@pytest.mark.parametrize("entry_point", ["bridge", "developer"])
+async def test_recall_commit_ignores_non_markdown_files(
+    service: MemoryService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_point: str
+) -> None:
+    base = tmp_path / "mirror"
+    (base / "memory").mkdir(parents=True)
+    (base / "skill").mkdir()
+    image = base / "skill" / "pixel.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.setattr(pipeline.templates, "resolve", lambda _name, embedded: embedded)
+    if entry_point == "bridge":
+        layout = Layout(base=base, host="fixture")
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        (logs / "1.jsonl").write_text('{"role":"user","content":"fixture"}\n', encoding="utf-8")
+        monkeypatch.setattr(pipeline, "build_agentic_memory_backend_from_env", lambda: service)
+        await pipeline.prepare(_LocalTranscriptSource(logs), layout, verify_command="memu verify")
+        manifest = layout.memory_manifest
+    else:
+        workspace = lifecycle.MemorizeWorkspace(base)
+        session = MemorizeInput(items=[MessageInput(role="user", content="fixture")])
+        await lifecycle.prepare_memorize(session, workspace, service, verify_command="memu verify")
+        manifest = workspace.manifest
+
+    image_bytes = b"\x89PNG\r\n\x1a\nupdated"
+    image.write_bytes(image_bytes)
+    sidecar = base / "memory" / ".gitkeep"
+    sidecar.touch()
+    note = base / "memory" / "notes.MD"
+    note.write_text("---\nname: notes\n---\nremember this\n", encoding="utf-8")
+    skill = base / "skill" / "checks.markdown"
+    skill.write_text("---\nname: checks\n---\ncheck this\n", encoding="utf-8")
+
+    if entry_point == "bridge":
+        result = await pipeline.commit(layout)
+        assert layout.session_manifest.exists()
+        assert not layout.session_manifest_pending.exists()
+    else:
+        result = await lifecycle.commit_memorize(workspace, service)
+        assert not workspace.active_run.exists()
+
+    assert {file["name"]: file["content"] for file in result["recall_files"]} == {
+        "notes": "remember this",
+        "checks": "check this",
+    }
+    assert set(json.loads(manifest.read_text(encoding="utf-8"))) == {"memory/notes.MD", "skill/checks.markdown"}
+    assert sidecar.read_bytes() == b""
+    assert image.read_bytes() == image_bytes
 
 
 @pytest.mark.parametrize("entry_point", ["bridge", "developer"])
