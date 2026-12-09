@@ -117,7 +117,6 @@ class UserConfig(BaseModel):
 Key = Annotated[str, StringConstraints(min_length=1)]
 
 
-
 def _default_embedding_profiles() -> dict[str, EmbeddingConfig]:
     """Return the canonical default profile mapping, with the embedding alias.
 

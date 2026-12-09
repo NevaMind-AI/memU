@@ -25,27 +25,28 @@ def test_empty_dict_embedding_profiles_include_alias() -> None:
 
 
 @pytest.mark.asyncio
-async def test_memory_service_default_init_resolves_embedding_alias() -> None:
-    """No-arg MemoryService must not raise KeyError for the embedding profile."""
-    service = MemoryService()
-    # The pool should resolve both names without KeyError.
-    # We inject a fake after init to avoid real network calls.
-    class Fake:
+async def test_memory_service_default_init_resolves_embedding_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the profile lookup without calling an embedding provider."""
+
+    class FakeEmbeddingClient:
         embed_model = "fake"
 
         async def embed(self, inputs: list[str]) -> tuple[list[list[float]], None]:
             return [[0.1] * 4 for _ in inputs], None
 
-    fake = Fake()
-    service._embedding_pool._cache["default"] = fake
-    service._embedding_pool._cache["embedding"] = fake
+    monkeypatch.setattr("memu.app.service.build_embedding_client", lambda _config: FakeEmbeddingClient())
+    service = MemoryService()
 
-    # These used to raise KeyError: "Unknown embedding profile 'embedding'"
-    await service.commit_results(recall_files=[{
-        "name": "prefs",
-        "track": "memory",
-        "description": "Preferences",
-        "content": "I prefer small changes.",
-    }])
+    committed = await service.commit_results(
+        recall_files=[
+            {
+                "name": "prefs",
+                "track": "memory",
+                "description": "Preferences",
+                "content": "I prefer small changes.",
+            }
+        ]
+    )
+    assert [file["name"] for file in committed["recall_files"]] == ["prefs"]
     result = await service.progressive_retrieve("small changes")
-    assert isinstance(result, dict)
+    assert [file["name"] for file in result["files"]] == ["prefs"]
