@@ -1,6 +1,7 @@
 """Defensive handling of malformed or incomplete host transcript records."""
 
 import json
+import os
 import pathlib
 from contextlib import nullcontext
 
@@ -71,6 +72,51 @@ def test_malformed_record_does_not_abort_prepare(tmp_path: pathlib.Path) -> None
 
     assert prepared == 1
     assert (tmp_path / "sessions" / "1.jsonl").read_text(encoding="utf-8").splitlines() == [good]
+
+
+@pytest.mark.parametrize("read_failure", ["missing", "invalid-utf8"])
+def test_unreadable_jsonl_session_does_not_abort_prepare(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, read_failure: str
+) -> None:
+    source = WorkBuddyTranscriptSource(tmp_path / "projects")
+    source.root().mkdir()
+    unreadable = source.root() / "newer.jsonl"
+    healthy = source.root() / "older.jsonl"
+    consumed = _workbuddy([{"type": "output_text", "text": "already processed"}])
+    recoverable = _workbuddy([{"type": "output_text", "text": "try again"}])
+    good = _workbuddy([{"type": "output_text", "text": "healthy session"}])
+    unreadable.write_bytes(consumed.encode() + b'\n{"text":"\xff"}\n')
+    healthy.write_text(good + "\n", encoding="utf-8")
+    os.utime(healthy, (1000, 1000))
+    os.utime(unreadable, (2000, 2000))
+    out_dir = tmp_path / "sessions"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    previous = {"lines": 1, "last_timestamp": None}
+    manifest.write_text(json.dumps({unreadable.name: previous}), encoding="utf-8")
+    discover = source.discover
+
+    def discover_before_rename() -> list[pathlib.Path]:
+        paths = discover()
+        unreadable.rename(tmp_path / "archived.jsonl")
+        return paths
+
+    with monkeypatch.context() as patch:
+        if read_failure == "missing":
+            patch.setattr(source, "discover", discover_before_rename)
+        assert prepare_transcripts(source, out_dir, manifest, 10, pending) == 1
+
+    assert f"skipping unreadable transcript {unreadable.name}" in caplog.text
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [good]
+    staged = json.loads(pending.read_text(encoding="utf-8"))
+    assert staged == {unreadable.name: previous, healthy.name: {"lines": 1, "last_timestamp": None}}
+
+    pending.replace(manifest)
+    unreadable.write_text(f"{consumed}\n{recoverable}\n", encoding="utf-8")
+    os.utime(unreadable, (3000, 3000))
+    assert prepare_transcripts(source, out_dir, manifest, 10, pending) == 1
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [recoverable]
+    assert json.loads(pending.read_text(encoding="utf-8"))[unreadable.name]["lines"] == 2
 
 
 @pytest.mark.parametrize("split_after", [b"second", b"\xc3"], ids=["partial-json", "partial-utf8"])

@@ -28,6 +28,8 @@ memu-pi retrieve "一条已经保存的记忆主题"
 
 pi worker 使用共享工作区锁和 30 分钟冷却期。先等待当前响应和待处理检索结束。增加定时任务前应检查宿主诊断，重复的 hook 与定时任务可能重复处理同一批会话。
 
+如果 JSONL 会话文件无法打开，或某个完整行含有无效的 UTF-8 字节，`prepare` 会记录 `skipping unreadable transcript` 警告，并继续处理其他符合条件的会话。被跳过的会话保留原有处理进度，文件恢复可读后可以继续处理。
+
 ## 认证或连接失败
 
 Cloud 需要 `MEMU_CLOUD_API_KEY`；Local Embedding provider 使用 `MEMU_API_KEY` 或对应 provider 的环境变量。更换密钥前先核对模式与端点。

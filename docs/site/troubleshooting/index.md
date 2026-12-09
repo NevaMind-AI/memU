@@ -28,6 +28,8 @@ An empty retrieval does not prove a hook failed. A successful manual retrieval d
 
 pi workers use a shared workspace lock and a 30-minute cooldown. Allow the current response and pending retrieval to settle. Inspect the host's diagnostic output before adding another scheduled task; duplicate hooks and schedules can process the same conversations twice.
 
+If a JSONL session file cannot be opened, or a complete line contains invalid UTF-8, `prepare` logs a `skipping unreadable transcript` warning and continues with other eligible sessions. The skipped session keeps its previous progress so it can be picked up when the file becomes readable again.
+
 ## Authentication or connection fails
 
 Cloud requires `MEMU_CLOUD_API_KEY`; Local embedding providers use `MEMU_API_KEY` or their provider-specific environment variable. Check the selected mode and endpoint before replacing keys.

@@ -108,26 +108,29 @@ class TranscriptSource(ABC):
         return files
 
     def read_records(self, path: Path) -> list[str]:
-        """A session's records in order; sources may raise ``TranscriptReadError`` for recoverable I/O failures."""
+        """Read a session in order, reporting an unreadable file as ``TranscriptReadError``."""
         records: list[str] = []
-        with path.open("rb") as handle:
-            for chunk in handle:
-                for raw in chunk.splitlines(keepends=True):
-                    terminated = raw.endswith((b"\n", b"\r"))
-                    try:
-                        record = raw.decode("utf-8").strip()
-                        if record and not terminated:
-                            json.loads(record)
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        if terminated:
-                            raise
-                        # The writer may still be appending this record. Leave it out of the line cursor.
-                        continue
-                    if record:
-                        records.append(record)
-                if not chunk.endswith(b"\n"):
-                    # This read reached EOF. A later read might see only the appended suffix.
-                    break
+        try:
+            with path.open("rb") as handle:
+                for chunk in handle:
+                    for raw in chunk.splitlines(keepends=True):
+                        terminated = raw.endswith((b"\n", b"\r"))
+                        try:
+                            record = raw.decode("utf-8").strip()
+                            if record and not terminated:
+                                json.loads(record)
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            if terminated:
+                                raise
+                            # The writer may still be appending this record. Leave it out of the line cursor.
+                            continue
+                        if record:
+                            records.append(record)
+                    if not chunk.endswith(b"\n"):
+                        # This read reached EOF. A later read might see only the appended suffix.
+                        break
+        except (OSError, UnicodeDecodeError) as exc:
+            raise TranscriptReadError(path, exc) from exc
         return records
 
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
