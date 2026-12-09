@@ -36,9 +36,9 @@ Memorization runs asynchronously and independently of [Retrieval and injection](
 
 Worker sessions record their own IDs and are excluded from future `prepare` scans so memorization never mines itself. Because processing happens out of band, a message from the current turn is not guaranteed to be searchable immediately.
 
-## Benchmark validation {#benchmark}
+## Benchmarks {#benchmark}
 
-The extraction rules and lightweight index are evaluated on [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) against mixed **StoryTalk + Coding + Music** conversations (using Ollama `bge-m3` embeddings and `deepseek-flash` / `deepseek-v4.1-flash`):
+We test these extraction rules on [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) across mixed coding, music, and story conversations:
 
-- **Index, `no-op` gate, and domain-prefixed splitting** ([Epoch 1 ablations](https://github.com/XnneHangLab/memory-bench)): compared with the unindexed baseline (`71.8` positive recall, `32.7` negative over-writes), adding the lightweight index, strict `no-op` gate, `<domain>-<topic>-<anchor>` naming, and ~1,200-character soft split raised positive recall to **`88.4`** and cut negative over-writes to **`6.9`** (`877` avg recall tokens).
-- **Multi-file split and explicit stances** ([`memory-bench#71`](https://github.com/XnneHangLab/memory-bench/pull/71)): on the 52-session Epoch 2 suite (`v0.7` -> `v0.7.1`), enforcing sibling splits on multi-branch long sessions and explicit preference/correction verdicts raised overall positive recall from `79.0` to **`84.3`** (multi-branch long-session probes `MAR-*` jumped from `53.1%` to **`87.5%`**) and cut white-box ungrounded writes (`N1`) from `25.6%` to **`7.7%`**.
+- Adding the snapshot index, strict no-op gate, and topic splitting raised positive recall from 71.8 to 84–88, while cutting accidental writes from casual chatter down from 32.7 to around 7.
+- Splitting multi-topic long sessions into sibling files and writing explicit preference verdicts raised long-conversation recall from 53.1% to 87.5% (see [memory-bench#71](https://github.com/XnneHangLab/memory-bench/pull/71)).

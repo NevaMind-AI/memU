@@ -36,9 +36,9 @@
 
 后台 worker 会记录自身会话 ID 并在后续 `prepare` 扫描时跳过，防止无限递归挖掘自己。由于沉淀在后台完成，当前回合刚刚说出的内容不会立刻出现在下一次检索结果里。
 
-## Benchmark 实证评估 {#benchmark}
+## 效果评估 {#benchmark}
 
-这套索引机制与抽取规则已在 [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) 的 **StoryTalk + Coding + Music 混排数据集**上完成消融验证（本地 Ollama `bge-m3` 向量检索 + `deepseek-flash` / `deepseek-v4.1-flash`）：
+这些抽取规则都在 [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) 上用混合对话（编程、音乐、文学聊天）实测过：
 
-- **轻量索引、`no-op` 门控与域前缀拆分**（[Epoch 1 消融](https://github.com/XnneHangLab/memory-bench)）：相比早期无索引 Prompt（Positive `71.8`、Negative 误写 `32.7`），引入轻量索引、严格 `no-op` 门控、`<domain>-<topic>-<anchor>` 命名及 `~1,200` 字软上限拆分后，Positive 提升至 **`88.4`**，Negative 误写降至 **`6.9`**（平均召回 `877` token）。
-- **多文件拆建与明确立场规则**（[`memory-bench#71`](https://github.com/XnneHangLab/memory-bench/pull/71)）：在 52 场对话的 Epoch 2 全量评测（`v0.7` → `v0.7.1`）中，综合 Positive 从 `79.0` 升至 **`84.3`**（34 轮多分支长会话 `MAR-*` 从 `53.1%` 升至 **`87.5%`**），白盒无依据误写入率（`N1`）从 `25.6%` 降至 **`7.7%`**。
+- 加上轻量索引、严格跳过规则和按主题拆分后，该记住的内容召回率从早期的 71.8 提升到 84–88，闲聊被误写进记忆的情况也从 32.7 降到了 7 左右。
+- 对于几十轮、包含多个话题的长对话，拆成同前缀的多个小文件并明确写清用户的偏好结论后，多分支长对话的回忆准确率也从 53.1% 提升到了 87.5%（详见 [memory-bench#71](https://github.com/XnneHangLab/memory-bench/pull/71)）。
