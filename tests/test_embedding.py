@@ -120,14 +120,19 @@ async def test_http_client_splits_inputs_into_batches(monkeypatch):
     class _FakeResponse:
         status_code = 200
 
-        def __init__(self, count: int):
-            self._count = count
+        def __init__(self, batch: list[str]):
+            self._batch = batch
 
         def raise_for_status(self):
             return None
 
         def json(self):
-            return {"data": [{"embedding": [float(i)]} for i in range(self._count)]}
+            return {
+                "data": [
+                    {"index": index, "embedding": [float(ord(self._batch[index]))]}
+                    for index in reversed(range(len(self._batch)))
+                ]
+            }
 
     class _FakeAsyncClient:
         def __init__(self, *args, **kwargs):
@@ -141,7 +146,7 @@ async def test_http_client_splits_inputs_into_batches(monkeypatch):
 
         async def post(self, endpoint, json, headers):
             posted.append(json["input"])
-            return _FakeResponse(len(json["input"]))
+            return _FakeResponse(json["input"])
 
     import memu.embedding.http_client as http_mod
 
@@ -151,7 +156,7 @@ async def test_http_client_splits_inputs_into_batches(monkeypatch):
     vectors, _ = await client.embed(["a", "b", "c", "d", "e"])
 
     assert posted == [["a", "b"], ["c", "d"], ["e"]]
-    assert len(vectors) == 5
+    assert vectors == [[float(ord(text))] for text in "abcde"]
     assert len(clients) == 1  # every batch shares one connection pool
 
 
@@ -305,7 +310,7 @@ def test_embedding_config_provider_defaults():
     assert explicit.embed_model == "custom"
 
 
-@pytest.mark.parametrize("inputs", [[], ["a"], ["a", "b", "c"]])
+@pytest.mark.parametrize("inputs", [[], ["a"], ["a", "b"], ["a", "b", "c"]])
 async def test_sdk_embed_empty_and_batched_inputs(inputs: list[str]) -> None:
     """An empty SDK batch is a no-op; nonempty batches retain their responses."""
     posted: list[list[str]] = []
@@ -321,7 +326,8 @@ async def test_sdk_embed_empty_and_batched_inputs(inputs: list[str]) -> None:
                 "object": "list",
                 "model": "m",
                 "data": [
-                    {"object": "embedding", "index": i, "embedding": [float(ord(text))]} for i, text in enumerate(batch)
+                    {"object": "embedding", "index": i, "embedding": [float(ord(batch[i]))]}
+                    for i in reversed(range(len(batch)))
                 ],
                 "usage": {"prompt_tokens": len(batch), "total_tokens": len(batch)},
             },
@@ -346,3 +352,10 @@ async def test_sdk_embed_empty_and_batched_inputs(inputs: list[str]) -> None:
         assert raw.usage.total_tokens == len(posted[-1])
     else:
         assert raw is None
+
+
+@pytest.mark.parametrize("indices", [[0, 0], [0, 2], [None, 1], [False, 1]])
+def test_backend_rejects_invalid_embedding_indices(indices: list[int | None]) -> None:
+    data = {"data": [{"index": index, "embedding": [0.1]} for index in indices]}
+    with pytest.raises(ValueError, match="Invalid embedding response index"):
+        OpenAIEmbeddingBackend().parse_embedding_response(data)
