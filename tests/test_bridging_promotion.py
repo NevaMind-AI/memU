@@ -235,31 +235,62 @@ async def test_files_from_a_died_run_stay_committable(rig) -> None:
 async def test_commit_clears_this_runs_working_files(rig) -> None:
     """A durable commit wipes the ephemeral working dirs, so the next run's
     LEFTOVERS step re-processes nothing that was already committed."""
-    source, layout, _ = rig
+    source, layout, service = rig
 
     await prepare(source, layout, verify_command="x verify-resources")
     assert list(layout.jobs.glob("*.txt")), "prepare should have written job files"
     assert list(layout.sessions.glob("*.jsonl")), "prepare should have written session slices"
+    layout.resource_log.write_text("/project/notes.md\n", encoding="utf-8")
+    layout.resources.write_text("---\npath: /project/notes.md\ndescription: Project notes\n---\n", encoding="utf-8")
 
     await commit(layout)
 
+    assert service.committed[-1]["resource"] == [{"path": "/project/notes.md", "description": "Project notes"}]
     assert list(layout.jobs.glob("*.txt")) == [], "commit must clear the job instructions"
     assert list(layout.sessions.glob("*.jsonl")) == [], "commit must clear the session slices"
     assert not layout.resource_log.exists(), "commit must clear the touched-file log"
+    assert not layout.resources.exists(), "commit must clear the submitted resource list"
+
+    await commit(layout)
+    assert service.committed[-1]["resource"] == []
 
 
 async def test_prepare_skips_the_resource_job_when_no_new_sessions(rig) -> None:
     """No sessions means no skill jobs to populate the touched-file log, so the
     resource-describe job has nothing to do and is not written at all."""
-    source, layout, _ = rig
+    source, layout, service = rig
 
     await prepare(source, layout, verify_command="x verify-resources")
     await commit(layout)  # spend the batch
+    # Older versions can leave the previous run's already-submitted list behind.
+    layout.resources.write_text("---\npath: /project/notes.md\ndescription: Old notes\n---\n", encoding="utf-8")
 
     n = await prepare(source, layout, verify_command="x verify-resources")
 
     assert n == 0
     assert list(layout.jobs.glob("*.txt")) == [], "a no-new-session prepare writes no jobs at all"
+    await commit(layout)
+    assert service.committed[-1]["resource"] == []
+
+
+async def test_failed_resource_commit_keeps_list_for_retry(rig, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    source, layout, service = rig
+    await prepare(source, layout, verify_command="x verify-resources")
+    contents = "---\npath: /project/notes.md\ndescription: Project notes\n---\n"
+    layout.resources.write_text(contents, encoding="utf-8")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "commit_results", AsyncMock(side_effect=RuntimeError("backend failed")))
+        with pytest.raises(RuntimeError, match="backend failed"):
+            await commit(layout)
+
+    assert layout.resources.read_text(encoding="utf-8") == contents
+    assert layout.session_manifest_pending.exists()
+    await commit(layout)
+    assert service.committed[-1]["resource"] == [{"path": "/project/notes.md", "description": "Project notes"}]
+    assert not layout.resources.exists()
 
 
 async def test_snapshot_is_retaken_at_commit_so_reruns_are_clean(rig) -> None:

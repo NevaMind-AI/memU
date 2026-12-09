@@ -30,6 +30,8 @@ pi workers use a shared workspace lock and a 30-minute cooldown. Allow the curre
 
 If a JSONL session file cannot be opened, or a complete line contains invalid UTF-8, `prepare` logs a `skipping unreadable transcript` warning and continues with other eligible sessions. The skipped session keeps its previous progress so it can be picked up when the file becomes readable again.
 
+If a host commit fails before saving resource descriptions, retry that `commit` before starting a new `prepare`. The generated `resources.md` is kept for the retry. Both a successful commit and the start of a new run clear that list.
+
 ## Authentication or connection fails
 
 Cloud requires `MEMU_CLOUD_API_KEY`; Local embedding providers use `MEMU_API_KEY` or their provider-specific environment variable. Check the selected mode and endpoint before replacing keys.
