@@ -282,6 +282,30 @@ def test_gateway_builds_sdk_and_httpx_clients():
     assert isinstance(httpx_client.backend, JinaEmbeddingBackend)
 
 
+def test_gateway_resolves_api_key_env_var_name(monkeypatch):
+    # The config default and per-provider defaults are env-var *names*, and the
+    # CLI accepts a value or a name; the gateway must resolve a name to its value.
+    monkeypatch.setenv("MEMU_EMBED_RESOLUTION_TEST_KEY", "sk-resolved")
+
+    sdk = build_embedding_client(EmbeddingConfig(api_key="MEMU_EMBED_RESOLUTION_TEST_KEY", client_backend="sdk"))
+    assert sdk.api_key == "sk-resolved"
+
+    httpx_client = build_embedding_client(
+        EmbeddingConfig(api_key="MEMU_EMBED_RESOLUTION_TEST_KEY", client_backend="httpx")
+    )
+    assert httpx_client.api_key == "sk-resolved"
+
+
+def test_gateway_keeps_literal_api_key_and_unresolved_name(monkeypatch):
+    monkeypatch.delenv("MEMU_EMBED_UNSET_KEY", raising=False)
+
+    sdk = build_embedding_client(EmbeddingConfig(api_key="sk-literal", client_backend="sdk"))
+    assert sdk.api_key == "sk-literal"
+
+    httpx_client = build_embedding_client(EmbeddingConfig(api_key="MEMU_EMBED_UNSET_KEY", client_backend="httpx"))
+    assert httpx_client.api_key == "MEMU_EMBED_UNSET_KEY"
+
+
 def test_gateway_rejects_unknown_backends():
     with pytest.raises(ValueError, match="Unknown embedding client_backend"):
         build_embedding_client(EmbeddingConfig(client_backend="nope"))
