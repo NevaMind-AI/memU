@@ -30,6 +30,8 @@ pi worker 使用共享工作区锁和 30 分钟冷却期。先等待当前响应
 
 如果 JSONL 会话文件无法打开，或某个完整行含有无效的 UTF-8 字节，`prepare` 会记录 `skipping unreadable transcript` 警告，并继续处理其他符合条件的会话。被跳过的会话保留原有处理进度，文件恢复可读后可以继续处理。
 
+如果宿主提交失败，资源说明尚未保存，请先重试本轮 `commit`，再运行新的 `prepare`。生成的 `resources.md` 会保留以供重试。提交成功或启动新一轮时，这份清单会被清除。
+
 ## 认证或连接失败
 
 Cloud 需要 `MEMU_CLOUD_API_KEY`；Local Embedding provider 使用 `MEMU_API_KEY` 或对应 provider 的环境变量。更换密钥前先核对模式与端点。

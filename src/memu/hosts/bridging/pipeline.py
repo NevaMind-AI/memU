@@ -106,10 +106,10 @@ async def prepare(
     if not layout.memory_manifest.exists():
         snapshot_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
 
-    # The touched-file log is per-run. Left in place it accumulates across runs,
-    # and since the verify pass caps at the first N paths, stale entries would
-    # eventually crowd out every file the current run actually touched.
+    # Start with fresh resource inputs. A zero-job run never recreates the
+    # resource list, so leaving it here would submit the previous run's data.
     layout.resource_log.unlink(missing_ok=True)
+    layout.resources.unlink(missing_ok=True)
 
     # Resolve job templates with a persistent 24-hour remote refresh cooldown,
     # falling back to the last-good cache and then the embedded copy.
@@ -166,7 +166,7 @@ async def commit(layout: Layout) -> dict[str, Any]:
         os.replace(pending, layout.session_manifest)
 
     # The run is durable, so clear this run's ephemeral working files: the job
-    # instructions, the session slices they mine, and the touched-file log.
+    # instructions, the session slices they mine, and the resource files.
     # Done strictly last — after the store accepted the submission and the
     # cursor/snapshot advanced — so a crash anywhere earlier leaves jobs/ and
     # sessions/ intact and the next run's LEFTOVERS step recovers them. Without
@@ -177,4 +177,5 @@ async def commit(layout: Layout) -> dict[str, Any]:
     for stale in layout.sessions.glob("*.jsonl"):
         stale.unlink()
     layout.resource_log.unlink(missing_ok=True)
+    layout.resources.unlink(missing_ok=True)
     return result
