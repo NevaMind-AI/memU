@@ -71,7 +71,7 @@ or `/reload` pi, to unload previously loaded instructions/extensions.
 
 ## Hooks and activation
 
-See [Retrieval and injection](retrieval.md) for the trigger/delivery comparison and result format, then open your host's page above for its exact sequence. [Configuration](../reference/configuration.md) covers shared TOML settings, query extraction and score cutoffs.
+See [Retrieval and injection](retrieval.md) for the trigger/delivery comparison and result format, [Memorization and extraction](memorize.md) for what background runs save or skip, and each host's page above for its exact sequence. [Configuration](../reference/configuration.md) covers shared TOML settings, query extraction and score cutoffs.
 
 Codex uses an asynchronous submit hook; Claude Code uses `asyncRewake`; pi uses an input extension and steer messages. Their initial responses can begin before retrieval finishes. Query extraction defaults off. Hermes retrieves on demand, while Cursor, OpenClaw and WorkBuddy use standing instructions to ask the agent to retrieve before answering.
 
