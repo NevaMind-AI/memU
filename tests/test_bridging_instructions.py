@@ -18,6 +18,8 @@ def test_embedded_memory_template_preserves_placeholder_contract_and_rules() -> 
     assert "1500" in instructions.MEMORY_JOB_TEMPLATE
     assert "routing cues, not proof of coverage" in instructions.MEMORY_JOB_TEMPLATE
     assert "primary natural language" in instructions.MEMORY_JOB_TEMPLATE
+    assert "Multi-branch long sessions" in instructions.MEMORY_JOB_TEMPLATE
+    assert "Explicit stances, binary choices, scope limits" in instructions.MEMORY_JOB_TEMPLATE
 
 
 def test_memory_index_handles_empty_or_missing_dir(tmp_path: Path) -> None:

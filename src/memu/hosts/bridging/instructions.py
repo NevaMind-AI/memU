@@ -94,6 +94,17 @@ You may combine (b) and (c) if the session warrants it.
   than exceeding `~1500` chars). Preserve concrete details — specific scenes,
   exact numbers, file paths, versions, causal/trigger links, and user corrections —
   instead of compressing them into vague abstractions.
+- **Multi-branch long sessions -> multi-file split:** When a single long
+  conversation spans `>= 2` independently retrievable sub-topics, works, or
+  distinct corrections/constraints, emit `2-4` focused sibling files sharing the
+  `<domain>-<topic>` prefix rather than compressing the entire transcript into
+  one short overview that drops earlier or middle threads.
+- **Explicit stances, binary choices, scope limits, & corrections:** Never
+  flatten user preferences, binary trade-offs, scope limits, or corrections into
+  neutral summaries such as `"compared A and B"` or `"discussed the differences"`.
+  Explicitly state which side the user prefers/rejects and why, what exact scope
+  bound applies (`applies ONLY to X, NOT Y`), and what specific misremembering was
+  corrected (`<wrong claim> -> <corrected fact>`).
 - **Language parity & formatting:** Write `description` and memory content in the
   conversation's primary natural language (keeping `name` ASCII kebab-case and
   preserving exact technical identifiers/proper names). Use prose or bullet
