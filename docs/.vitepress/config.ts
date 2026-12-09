@@ -24,8 +24,9 @@ export default defineConfig({
             { text: 'Host adapters', link: '/hosts/' },
             { text: 'Configuration', link: '/reference/configuration' },
           ] },
-          { text: 'Hosts: retrieval and injection', items: [
-            { text: 'Timing and result format', link: '/hosts/retrieval' },
+          { text: 'Hosts: retrieval and memorization', items: [
+            { text: 'Retrieval timing and format', link: '/hosts/retrieval' },
+            { text: 'Memorization and extraction', link: '/hosts/memorize' },
             { text: 'Codex', link: '/hosts/codex' },
             { text: 'Claude Code', link: '/hosts/claude-code' },
             { text: 'pi', link: '/hosts/pi' },
@@ -59,8 +60,9 @@ export default defineConfig({
             { text: '宿主接入', link: '/zh/hosts/' },
             { text: '配置', link: '/zh/reference/configuration' },
           ] },
-          { text: '宿主：检索与注入', items: [
-            { text: '时机与结果格式', link: '/zh/hosts/retrieval' },
+          { text: '宿主：检索与记忆', items: [
+            { text: '检索时机与结果格式', link: '/zh/hosts/retrieval' },
+            { text: '记忆沉淀与抽取', link: '/zh/hosts/memorize' },
             { text: 'Codex', link: '/zh/hosts/codex' },
             { text: 'Claude Code', link: '/zh/hosts/claude-code' },
             { text: 'pi', link: '/zh/hosts/pi' },

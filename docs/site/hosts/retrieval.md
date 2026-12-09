@@ -1,6 +1,6 @@
 # Retrieval and injection
 
-Retrieval searches existing memory. Injection makes the returned context available to the host model. Background memorization writes durable memory later; a successful retrieval does not mean the current conversation has already been saved.
+Retrieval searches existing memory. Injection makes the returned context available to the host model. [Background memorization](memorize.md) writes durable memory later; a successful retrieval does not mean the current conversation has already been saved.
 
 ## Timing by host {#timing}
 

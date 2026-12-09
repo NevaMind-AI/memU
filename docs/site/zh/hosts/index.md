@@ -50,7 +50,7 @@ SKILL 安装和刷新会在 `SKILL.md` 旁写入 `.memu-owned.json`，记录宿�
 
 ## Hook 与激活
 
-[检索与注入](retrieval.md)对照各宿主的触发/投递方式并解释结果格式，上表各宿主链接说明具体流程。[配置](../reference/configuration.md)介绍共享 TOML、查询提取和分数阈值。
+[检索与注入](retrieval.md)对照各宿主的触发/投递方式并解释结果格式，[记忆沉淀与抽取](memorize.md)说明后台会记住或跳过哪些内容，上表各宿主链接说明具体流程。[配置](../reference/configuration.md)介绍共享 TOML、查询提取和分数阈值。
 
 Codex 使用异步 submit hook；Claude Code 使用 `asyncRewake`；pi 使用输入扩展和 steer 消息。首轮响应可以早于检索完成，查询提取默认关闭。Hermes 按需检索，Cursor、OpenClaw 和 WorkBuddy 则通过常驻指令要求 Agent 回答前检索。
 
