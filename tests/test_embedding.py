@@ -282,6 +282,48 @@ def test_gateway_builds_sdk_and_httpx_clients():
     assert isinstance(httpx_client.backend, JinaEmbeddingBackend)
 
 
+@pytest.mark.parametrize("backend", ["sdk", "httpx"])
+@pytest.mark.parametrize(
+    ("provider", "configured_key", "variable", "value", "expected"),
+    [
+        ("openai", None, "OPENAI_API_KEY", "test-openai-token", "test-openai-token"),
+        ("jina", None, "JINA_API_KEY", "test-jina-token", "test-jina-token"),
+        ("voyage", None, "VOYAGE_API_KEY", "test-voyage-token", "test-voyage-token"),
+        ("doubao", None, "ARK_API_KEY", "test-ark-token", "test-ark-token"),
+        ("openrouter", None, "OPENROUTER_API_KEY", "test-openrouter-token", "test-openrouter-token"),
+        ("openai", "TEST_EMBED_KEY", "TEST_EMBED_KEY", "test-custom-token", "test-custom-token"),
+        ("openai", "literal-token", "OPENAI_API_KEY", "unused-default-token", "literal-token"),
+        ("openai", "ollama", "ollama", None, "ollama"),
+        ("openai", "LOCAL_LITERAL", "LOCAL_LITERAL", "", "LOCAL_LITERAL"),
+        ("openai", "", "OPENAI_API_KEY", "unused-default-token", ""),
+    ],
+)
+def test_gateway_resolves_embedding_api_key(
+    backend: str,
+    provider: str,
+    configured_key: str | None,
+    variable: str,
+    value: str | None,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if value is None:
+        monkeypatch.delenv(variable, raising=False)
+    else:
+        monkeypatch.setenv(variable, value)
+    config = (
+        EmbeddingConfig(provider=provider, client_backend=backend)
+        if configured_key is None
+        else EmbeddingConfig(provider=provider, client_backend=backend, api_key=configured_key)
+    )
+    original_key = config.api_key
+
+    client = build_embedding_client(config)
+
+    assert client.api_key == expected
+    assert config.api_key == original_key
+
+
 def test_gateway_rejects_unknown_backends():
     with pytest.raises(ValueError, match="Unknown embedding client_backend"):
         build_embedding_client(EmbeddingConfig(client_backend="nope"))
