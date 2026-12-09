@@ -23,13 +23,13 @@ def _hash_file(path: Path) -> str:
 
 
 def _iter_tracked(base_dir: Path, subdirs: list[str]) -> Iterator[tuple[str, Path]]:
-    """Yield ``(relative-posix key, path)`` for every file under each subdir."""
+    """Yield ``(relative-posix key, path)`` for Markdown recall files under each subdir."""
     for subdir in subdirs:
         root = base_dir / subdir
         if not root.is_dir():
             continue
         for path in sorted(root.rglob("*")):
-            if path.is_file():
+            if path.suffix.lower() in {".md", ".markdown"} and path.is_file():
                 yield path.relative_to(base_dir).as_posix(), path
 
 
