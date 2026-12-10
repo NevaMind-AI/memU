@@ -6,12 +6,14 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from memu.hosts import host_cli
+from memu import config_file
+from memu.hosts import host_cli, installation
 from memu.hosts.base import RecordKind
 from memu.hosts.bridging import Layout, pipeline, self_sessions
 from memu.hosts.bridging.transcripts import prepare_transcripts
@@ -358,3 +360,108 @@ def test_cursor_composer_state_db_discovery_and_incremental_prepare(
     assert prepare_transcripts(source, out_dir, tmp_path / "manifest.json", 10, pending) == 2
     staged = json.loads(pending.read_text(encoding="utf-8"))
     assert staged["composer/comp-1"]["lines"] == 3
+
+
+@pytest.fixture
+def cursor_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    cursor_home = tmp_path / ".cursor"
+    cursor_home.mkdir()
+    base = tmp_path / "state"
+    monkeypatch.setenv("CURSOR_HOME", str(cursor_home))
+    monkeypatch.setattr(hook_install.shutil, "which", lambda _: "cursor-agent")
+    monkeypatch.setattr(
+        hook_install.subprocess,
+        "run",
+        lambda *_a, **_k: subprocess.CompletedProcess(["cursor-agent", "--version"], 0, "2026.08.11\n", ""),
+    )
+    monkeypatch.setattr(config_file, "read", lambda: {"MEMU_MEMORY_MODE": "cloud", "MEMU_CLOUD_API_KEY": "test"})
+    monkeypatch.setattr(installation.events, "record", lambda *_a, **_k: None)
+    calls: list[list[str]] = []
+
+    async def fake_command(argv: list[str]) -> int:
+        calls.append(argv)
+        return 0
+
+    monkeypatch.setattr(hook_install, "_command", fake_command)
+    return cursor_home, base, calls
+
+
+def test_cursor_install_is_idempotent_and_preserves_unrelated_hooks(
+    cursor_machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cursor_home, base, calls = cursor_machine
+    hooks_file = cursor_home / "hooks.json"
+    hooks_file.write_text(
+        json.dumps({"version": 1, "hooks": {"afterFileEdit": [{"command": "node other.mjs"}]}}),
+        encoding="utf-8",
+    )
+
+    assert cli.main(["install", "--non-interactive", "--base-dir", str(base), "--json"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [row["stage"] for row in rows if row["status"] == "passed"] == [1, 2, 3]
+    assert all(row["total_stages"] == 3 for row in rows)
+    assert rows[-1]["complete"] is True
+    assert rows[-1]["hook_verification"] == "cursor_hooks_json_readback"
+    assert rows[-1]["hooks_path"] == str(hooks_file)
+    installed = json.loads(hooks_file.read_text(encoding="utf-8"))
+    assert installed["hooks"]["afterFileEdit"] == [{"command": "node other.mjs"}]
+    assert hook_install.owns(installed["hooks"]["beforeSubmitPrompt"][0], "prompt-hook")
+    assert hook_install.owns(installed["hooks"]["stop"][0], "memorize-hook")
+    assert calls == [["doctor", "--backend-only"]]
+
+
+@pytest.mark.parametrize("condition", ["missing-agent", "broken-agent", "invalid-hooks", "backend"])
+def test_cursor_install_stops_before_hook_mutation(
+    cursor_machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], condition: str
+) -> None:
+    cursor_home, base, calls = cursor_machine
+    hooks_file = cursor_home / "hooks.json"
+    if condition == "missing-agent":
+        monkeypatch.setattr(hook_install.shutil, "which", lambda _: None)
+    elif condition == "broken-agent":
+        monkeypatch.setattr(
+            hook_install.subprocess,
+            "run",
+            lambda *_a, **_k: subprocess.CompletedProcess(["cursor-agent", "--version"], 1, "", "broken"),
+        )
+    elif condition == "invalid-hooks":
+        hooks_file.write_text("{not-valid-json", encoding="utf-8")
+    else:
+
+        async def failed(argv: list[str]) -> int:
+            return 1
+
+        monkeypatch.setattr(hook_install, "_command", failed)
+
+    assert cli.main(["install", "--non-interactive", "--base-dir", str(base), "--json"]) == 2
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert rows[-1]["complete"] is False
+    assert rows[-1]["status"] == "blocked"
+    if condition != "invalid-hooks":
+        assert not hooks_file.exists()
+    if condition != "backend":
+        assert not calls
+
+
+@pytest.mark.parametrize("language,heading", [("en", "Welcome to memU"), ("zh", "欢迎安装 memU")])
+def test_cursor_install_has_three_stage_localized_progress(
+    cursor_machine, capsys: pytest.CaptureFixture[str], language: str, heading: str
+) -> None:
+    _, base, _ = cursor_machine
+    assert cli.main(["install", "--non-interactive", "--base-dir", str(base), "--language", language]) == 0
+    out = capsys.readouterr().out
+    assert heading in out
+    assert "3/3" in out
+
+
+def test_cursor_install_readback_failure_reports_failed(
+    cursor_machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cursor_home, base, _ = cursor_machine
+    hooks_file = cursor_home / "hooks.json"
+    monkeypatch.setattr(hook_install, "install_hooks", lambda _base: hooks_file)
+
+    assert cli.main(["install", "--non-interactive", "--base-dir", str(base), "--json"]) == 1
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert rows[-1]["complete"] is False
+    assert rows[-1]["status"] == "failed"

@@ -1,5 +1,6 @@
 """Manage memU hooks in Cursor's hooks.json; preserve unrelated hooks."""
 
+# ruff: noqa: TRY003, RUF001
 from __future__ import annotations
 
 import argparse
@@ -8,6 +9,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -19,6 +21,7 @@ from memu.hosts.cursor import memorize_hook
 from memu.hosts.cursor.prompt_hook import prompt_hook, recall_settings
 from memu.hosts.cursor.sessions import SESSION_DIR
 from memu.hosts.hooks.admission import workspace_lock
+from memu.hosts.install_language import text
 
 HOOK_EVENTS = {
     "beforeSubmitPrompt": "prompt-hook",
@@ -85,14 +88,14 @@ def home() -> Path:
 def read() -> tuple[Path, bytes | None, dict[str, Any]]:
     path = home() / "hooks.json"
     if path.is_symlink():
-        raise ValueError("Cursor hooks.json is a symlink; inspect its ownership before installation")  # noqa: TRY003
+        raise ValueError("Cursor hooks.json is a symlink; inspect its ownership before installation")
     original = path.read_bytes() if path.exists() else None
     data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
     if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
-        raise TypeError("Cursor hooks.json must be an object with a hooks object")  # noqa: TRY003
+        raise TypeError("Cursor hooks.json must be an object with a hooks object")
     for entries in data.get("hooks", {}).values():
         if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-            raise ValueError("Invalid Cursor hook entries; hooks.json was not changed")  # noqa: TRY003
+            raise ValueError("Invalid Cursor hook entries; hooks.json was not changed")
     return path, original, data
 
 
@@ -159,16 +162,16 @@ def _write(path: Path, original: bytes | None, data: dict[str, Any]) -> None:
         return
     current = path.read_bytes() if path.exists() else None
     if current != original:
-        raise RuntimeError("Cursor hooks.json changed during installation; rerun instead of overwriting")  # noqa: TRY003
+        raise RuntimeError("Cursor hooks.json changed during installation; rerun instead of overwriting")
     path.parent.mkdir(parents=True, exist_ok=True)
     backup = path.with_name("hooks.json.memu-backup")
     if backup.is_symlink():
-        raise ValueError("Cursor hooks backup is a symlink; inspect ownership before updating")  # noqa: TRY003
+        raise ValueError("Cursor hooks backup is a symlink; inspect ownership before updating")
     if original is not None and not backup.exists():
         backup.write_bytes(original)
     _atomic_write(path, content)
     if path.read_bytes() != content:
-        raise RuntimeError("Cursor hooks.json read-back failed")  # noqa: TRY003
+        raise RuntimeError("Cursor hooks.json read-back failed")
 
 
 def install_hooks(base: Path) -> Path:
@@ -223,12 +226,53 @@ async def _command(argv: list[str]) -> int:
     return int(await args.handler(args))
 
 
+def _check_hooks_file() -> None:
+    try:
+        read()
+    except (ValueError, TypeError, json.JSONDecodeError):
+        raise lifecycle.Blocked("Cursor hooks 配置无效或为符号链接，请先检查归属后重试。") from None
+
+
+def _verify_agent(executable: str) -> None:
+    kwargs: dict[str, Any] = {"capture_output": True, "text": True, "timeout": 10, "check": False}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = subprocess.run([executable, "--version"], **kwargs)  # noqa: S603
+    except (OSError, subprocess.SubprocessError):
+        raise lifecycle.Blocked(
+            "Cursor CLI 启动检查失败，cursor-agent --version 未通过；请检查程序是否完整。"
+        ) from None
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0 or not output.strip():
+        raise lifecycle.Blocked("Cursor CLI 启动检查失败，cursor-agent --version 未通过；请检查程序是否完整。")
+
+
+def _verify_installed_hooks(base: Path) -> None:
+    _, _, data = read()
+    hooks_map = data.get("hooks", {})
+    for event_name, expected in definitions(base).items():
+        subcommand = HOOK_EVENTS[event_name]
+        matches = [item for item in hooks_map.get(event_name, []) if owns(item, subcommand)]
+        if len(matches) != 1 or matches[0] != expected:
+            raise lifecycle.Failed(text("Cursor hooks 回读验证失败，请重新运行安装。"))
+
+
 async def _install_stage(stage: int, args: argparse.Namespace) -> None:
     if stage == 1:
-        read()
+        from memu.hosts.cursor.cli import SPEC
+
         executable = shutil.which("cursor-agent")
         if not executable:
-            print("   note: cursor-agent not on PATH (required for background memorization)")
+            raise lifecycle.Blocked(
+                text(
+                    "未在 PATH 中找到 cursor-agent；请先安装 Cursor Agent CLI 并在可运行的终端中重新安装 memU。\n{hint}",
+                    hint=SPEC.install_hint,
+                )
+            )
+        _verify_agent(executable)
+        _check_hooks_file()
+        print(text("   Cursor CLI：{path}", path=executable))
     elif stage == 2:
         await lifecycle.backend(args, _command)
     else:
@@ -236,21 +280,23 @@ async def _install_stage(stage: int, args: argparse.Namespace) -> None:
         lock.mkdir(parents=True, exist_ok=True)
         with workspace_lock(lock) as acquired:
             if not acquired:
-                raise lifecycle.Blocked("Another Cursor hook installation is running; retry later.")  # noqa: TRY003
+                raise lifecycle.Blocked("另一个 Cursor hook 安装正在运行，请稍后重试。")
+            _check_hooks_file()
             install_hooks(Path(args.base_dir))
+            _verify_installed_hooks(Path(args.base_dir))
 
 
 async def _install(args: argparse.Namespace) -> int:
     return await lifecycle.run(
         args,
         host="cursor",
-        stages=("检查安装条件", "准备 memU 与记忆后端", "配置 Cursor hooks"),
+        stages=("检查安装条件", "准备 memU 与记忆后端", "配置并检查 Cursor hooks"),
         execute=_install_stage,
-        welcome="\nWelcome to memU · Cursor",
+        welcome="\n👋  欢迎安装 memU · Cursor",
         completion={
             "hook_verification": "cursor_hooks_json_readback",
             "hooks_path": str(home() / "hooks.json"),
-            "notice": "Start a new Cursor session to load memU hooks.",
+            "notice": "请新开 Cursor 会话以加载 memU hooks。后台记忆需保持 Cursor IDE 已登录或运行过 `cursor-agent login`。",
         },
     )
 

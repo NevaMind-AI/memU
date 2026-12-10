@@ -16,6 +16,23 @@ _EN = {
     "另一个 pi 扩展安装正在运行，请稍后重试。": "Another pi extension installation is running; retry later.",
     "pi 扩展回读验证失败，请重新运行安装。": "pi extension readback verification failed; rerun installation.",
     "在 pi 中运行 /reload 或重新打开会话，启用自动检索和后台记忆。": "Run /reload in pi or open a new session to enable automatic retrieval and background memory.",
+    "配置并检查 Cursor hooks": "Configuring and checking Cursor hooks",
+    "\n👋  欢迎安装 memU · Cursor": "\n👋  Welcome to memU · Cursor",
+    "   Cursor CLI：{path}": "   Cursor CLI: {path}",
+    "未在 PATH 中找到 cursor-agent；请先安装 Cursor Agent CLI 并在可运行的终端中重新安装 memU。\n{hint}": (
+        "cursor-agent was not found on PATH; install the Cursor Agent CLI and rerun memU installation.\n{hint}"
+    ),
+    "Cursor CLI 启动检查失败，cursor-agent --version 未通过；请检查程序是否完整。": (
+        "Cursor CLI check failed (cursor-agent --version); check that the executable is intact."
+    ),
+    "Cursor hooks 配置无效或为符号链接，请先检查归属后重试。": (
+        "Cursor hooks.json is invalid or a symlink; inspect ownership before retrying."
+    ),
+    "另一个 Cursor hook 安装正在运行，请稍后重试。": "Another Cursor hook installation is running; retry later.",
+    "Cursor hooks 回读验证失败，请重新运行安装。": "Cursor hooks readback verification failed; rerun installation.",
+    "请新开 Cursor 会话以加载 memU hooks。后台记忆需保持 Cursor IDE 已登录或运行过 `cursor-agent login`。": (
+        "Start a new Cursor session to load memU hooks. Background memorization requires a signed-in Cursor IDE session or `cursor-agent login`."
+    ),
     "   请在 cc-switch 等工具中完成配置，按回车重新检查：": "   Configure in cc-switch or another tool, then press Enter to recheck: ",
     "   ← {reply} · {seconds} 秒": "   ← {reply} · {seconds}s",
     "Claude 请求失败（退出码 {code}，{seconds} 秒）。": "Claude request failed (exit {code}, {seconds}s).",

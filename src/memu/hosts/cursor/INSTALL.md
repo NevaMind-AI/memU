@@ -2,19 +2,22 @@
 
 <!-- {{task_name}} | {{former_task_names}} | {{all_task_names}} -->
 
-Run the automated installer to configure the shared backend and register memU's
-Cursor hooks (`beforeSubmitPrompt` retrieval and `stop` background memorization)
-in `~/.cursor/hooks.json`:
+Run the installer using the existing shared backend:
 
 ```sh
-memu-cursor install --non-interactive
+memu-cursor install --non-interactive --language en
 ```
 
-If backend configuration is missing, pass `--backend cloud --cloud-api-key <KEY>`
-or `--backend local --db <PATH_OR_DSN> --embed-provider <PROVIDER> --embed-api-key <KEY>`.
+For a new backend, pass the user's configuration using `--backend cloud
+--cloud-api-key <key>` or `--backend local --db <absolute-path>` with embedding
+settings. See `memu-cursor install --help`. Use `--language zh` if requested.
 
-Cursor background memorization uses the standalone `cursor-agent` CLI (`--trust --output-format stream-json -p`)
-and reads both `cursor-agent` transcripts and Cursor IDE Composer chats (`state.vscdb`).
-After installation, start a new Cursor session to load `~/.cursor/hooks.json`.
-If you previously registered any manual OS scheduled bridging tasks (`{{all_task_names}}`),
-remove them so conversations are not processed twice.
+The CLI verifies `cursor-agent` (`--version`), configures and verifies the
+backend, registers `beforeSubmitPrompt` retrieval and `stop` background
+memorization hooks (`--output-format stream-json`) in `~/.cursor/hooks.json`,
+and reads them back (reading both `cursor-agent` transcripts and Cursor IDE
+Composer `state.vscdb`). Stop on a nonzero exit and report its diagnostic. On
+success, start a new Cursor session (signed in to Cursor IDE or via
+`cursor-agent login`) and remove any legacy OS scheduled bridging tasks
+(`{{all_task_names}}`) if present, then tell the user automatic retrieval and
+background memory are configured.
