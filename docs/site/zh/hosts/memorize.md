@@ -29,7 +29,24 @@
 
 ## 读写分离与工作区目录结构 {#workspace}
 
-宿主记忆与检索将 `~/.memu/` 拆分为共享只读镜像、按次隔离的写暂存区与各宿主独立状态目录：
+宿主记忆与检索将 `~/.memu/` 组织为“一个跨宿主共享只读镜像 + 每次运行独立检出的临时 worktree 写区 + 各宿主独立状态目录”：
+
+```text
+~/.memu/
+├── memory/                             # 【共享只读镜像】随 store 刷新，Agent 只读不写
+├── skill/                              # 【共享只读镜像】技能文件镜像，Agent 只读不写
+├── runs/
+│   └── run-<id>/                       # 【按次隔离写区】类似独立临时 worktree；干净提交后自动回收
+│       ├── .run.json
+│       ├── .memory_manifest.json       # 本次 run 的哈希基线
+│       ├── .resource.tmp / resources.md
+│       ├── sessions/                   # 本批切片出的会话记录
+│       ├── jobs/                       # 指令文件：读共享镜像，写当前 run-<id>
+│       ├── memory/                     # 本次可写的记忆草稿目录
+│       └── skill/                      # 本次可写的技能草稿目录
+└── hosts/
+    └── <host>/                         # 【宿主独立状态】会话游标、自排除列表、活跃 run 指针、锁与日志
+```
 
 - **共享只读镜像（`~/.memu/memory/`、`~/.memu/skill/`）**：由 `retrieve` 与 `prepare` 按 store 内容原子刷新（并在 `commit` 成功后同步最新结果）。store 返回 `updated_at` 时，镜像 frontmatter 会写入 `updated_at`，检索命中与任务索引也会透出该时间戳。任务指令要求 Agent 仅从这里只读参考，不得直接改写。
 - **按次隔离写暂存区（`~/.memu/runs/run-<id>/`）**：每次 `prepare` 原子分配一个独立 `run-<id>` 目录，存放当次的 `sessions/`、`jobs/`、`.memory_manifest.json`、`.resource.tmp`、`resources.md` 以及可写的 `memory/` / `skill/` 目录。并发的 `retrieve` 或后续新 `prepare` 都不会覆盖这里的未提交修改；`verify-resources --run-id <id>` 与 `commit --run-id <id>` 可精确定位目标 run，`commit` 还会核对提交前后的文件 SHA-256，防止并发提交窗口内的新改动被误删或吞掉。无残留改动的已提交 run 目录会自动回收清理。

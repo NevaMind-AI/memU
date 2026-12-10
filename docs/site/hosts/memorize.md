@@ -29,7 +29,24 @@ During `prepare`, memory jobs receive a compact snapshot index (`path | name | c
 
 ## Read/write workspace layout {#workspace}
 
-Host memorization and retrieval split `~/.memu/` into a shared read-only mirror, isolated per-run write directories, and per-host state:
+Host memorization and retrieval organize `~/.memu/` like temporary per-run worktrees checked out alongside one shared read-only mirror:
+
+```text
+~/.memu/
+├── memory/                             # [Shared read mirror] Refreshed from store; read-only for agents
+├── skill/                              # [Shared read mirror] Skill files from store; read-only for agents
+├── runs/
+│   └── run-<id>/                       # [Per-run staging workspace] Isolated write dir; removed after clean commit
+│       ├── .run.json
+│       ├── .memory_manifest.json       # Pre-commit hash baseline for this run
+│       ├── .resource.tmp / resources.md
+│       ├── sessions/                   # Sliced transcripts for this batch
+│       ├── jobs/                       # Generated instructions pointing read={mirror}, write=run-<id>
+│       ├── memory/                     # Writable memory edits for this run only
+│       └── skill/                      # Writable skill edits for this run only
+└── hosts/
+    └── <host>/                         # [Per-host state] Cursors, self-sessions, active-run pointer, lock, logs
+```
 
 - **Shared read-only mirror (`~/.memu/memory/`, `~/.memu/skill/`)**: atomically refreshed from the store by `retrieve` and `prepare` (and updated after `commit`). When the store returns `updated_at`, mirrored frontmatter carries `updated_at` and retrieval hits/memory indexes surface it. Extraction jobs instruct the agent to read existing files from here without modifying them.
 - **Isolated per-run staging (`~/.memu/runs/run-<id>/`)**: each `prepare` allocates a dedicated `run-<id>` workspace holding `sessions/`, `jobs/`, `.memory_manifest.json`, `.resource.tmp`, `resources.md`, and staging `memory/` / `skill/` write directories. Concurrent `retrieve` calls or subsequent `prepare` runs never overwrite uncommitted edits here. `verify-resources --run-id <id>` and `commit --run-id <id>` target a specific run, and `commit` verifies pre-commit SHA-256 digests after the backend responds so mid-commit edits on disk are never cleared or swallowed. Clean completed run directories are removed automatically.
