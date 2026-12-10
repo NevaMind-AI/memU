@@ -142,6 +142,7 @@ extracted = 0.58
 | `debug` | `MEMU_DEBUG` |
 | `hosts.cowork.roots` | `MEMU_COWORK_ROOTS`（TOML 中使用路径数组） |
 | `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
+| —（工作区路径） | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR`（覆盖共享镜像根目录 `~/.memu` 与按次暂存根目录 `~/.memu/runs`） |
 
 使用 TOML 原生布尔值、数值和数组。空的 `sources.docs` / `sources.templates` 禁用远程刷新；空的 `telemetry.base_url` 禁用事件投递。旧别名 `MEMU_LLM_PROVIDER` 仍可读取；新配置使用 `embedding.provider`。
 

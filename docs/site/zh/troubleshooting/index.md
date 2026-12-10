@@ -30,7 +30,7 @@ pi worker 使用共享工作区锁和 30 分钟冷却期。先等待当前响应
 
 如果 JSONL 会话文件无法打开，或某个完整行含有无效的 UTF-8 字节，`prepare` 会记录 `skipping unreadable transcript` 警告，并继续处理其他符合条件的会话。被跳过的会话保留原有处理进度，文件恢复可读后可以继续处理。
 
-如果宿主提交失败，资源说明尚未保存，请先重试本轮 `commit`，再运行新的 `prepare`。生成的 `resources.md` 会保留以供重试。提交成功或启动新一轮时，这份清单会被清除。
+如果宿主提交在保存修改或资源说明前失败，可以直接重试 `commit`（或用 `commit --run-id <run-id>` 显式指定该次 run）。未提交的文件和生成的 `resources.md` 会保留在对应的 `~/.memu/runs/run-<id>/` 工作区内，即使期间发生新的 `retrieve` 或 `prepare` 也不会覆盖；完整提交后该 run 目录才会自动清理。
 
 ## 认证或连接失败
 

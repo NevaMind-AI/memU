@@ -19,13 +19,23 @@
 
 ## 索引、命名与拆分规则 {#organization}
 
-在 `prepare` 阶段，系统会向每个 `memory` 任务注入轻量快照索引（`path | name | chars | description`，最多 200 条），既不预载全部正文，也不在 `memory/` 目录里额外生成索引文件：
+在 `prepare` 阶段，系统会从共享只读镜像生成轻量快照索引（`path | name | chars | [updated_at |] description`，最多 200 条）注入每个 `memory` 任务，既不预载全部正文，也不在 `memory/` 目录里额外生成索引文件：
 
 - **索引只是路由线索，不是覆盖证明**：不能仅凭文件名或一句话 `description` 猜内容而直接跳过高价值会话。相关文件在 `~1,200` 字以内时先读全文再决定更新或跳过；一旦接近/超过 `~1,200` 字或属于不同作品/模块/主题，则改建同前缀兄弟文件，避免把原有文件撑爆（硬上限约 `1,500` 字）。
 - **域前缀命名**：使用小写 ASCII kebab-case 并带 `<domain>-<topic>-<anchor>` 前缀（如 `proj-<project>-<area>`、`ops-<tool>-<issue>`、`lit-<work>-<focus>`、`music-<topic>`、`profile-<area>`），禁止 `misc`、`notes` 等大杂烩文件名。
 - **多分支长会话拆建**：单次长对话包含 2 个以上独立可检索线索、作品或纠偏点时，拆成 2–4 个共享 `<domain>-<topic>` 前缀的聚焦兄弟文件，避免压缩成笼统摘要后丢掉关键锚点。
 - **明确立场、范围限定与纠偏对**：禁止用“对比了 A 与 B”等中性表述抹平偏好，必须写清偏向结论、适用边界（仅适用于 X、不适用于 Y）以及纠偏对（`<误记> -> <正答>`）。
 - **语种对齐与格式**：`name` 保持小写 ASCII kebab-case，`description` 与正文保留对话原自然语言；使用散文或单行完整陈述，不用 Markdown 表格。
+
+## 读写分离与工作区目录结构 {#workspace}
+
+宿主记忆与检索将 `~/.memu/` 拆分为共享只读镜像、按次隔离的写暂存区与各宿主独立状态目录：
+
+- **共享只读镜像（`~/.memu/memory/`、`~/.memu/skill/`）**：由 `retrieve` 与 `prepare` 按 store 内容原子刷新（并在 `commit` 成功后同步最新结果）。store 返回 `updated_at` 时，镜像 frontmatter 会写入 `updated_at`，检索命中与任务索引也会透出该时间戳。任务指令要求 Agent 仅从这里只读参考，不得直接改写。
+- **按次隔离写暂存区（`~/.memu/runs/run-<id>/`）**：每次 `prepare` 原子分配一个独立 `run-<id>` 目录，存放当次的 `sessions/`、`jobs/`、`.memory_manifest.json`、`.resource.tmp`、`resources.md` 以及可写的 `memory/` / `skill/` 目录。并发的 `retrieve` 或后续新 `prepare` 都不会覆盖这里的未提交修改；`verify-resources --run-id <id>` 与 `commit --run-id <id>` 可精确定位目标 run，`commit` 还会核对提交前后的文件 SHA-256，防止并发提交窗口内的新改动被误删或吞掉。无残留改动的已提交 run 目录会自动回收清理。
+- **各宿主独立状态（`~/.memu/hosts/<host>/`）**：各宿主的会话游标（`.session_manifest.<host>.json`）、自排除会话、活跃 run 指针（`.bridging_active_run.<host>.json`）、工作区锁、冷却期与日志继续按宿主隔离保存。
+
+可通过 `MEMU_MIRROR_DIR` 与 `MEMU_RUNS_DIR` 覆盖共享镜像或写暂存根目录（见[配置](../reference/configuration.md#environment)）。
 
 ## 触发时机与延迟 {#timing}
 
