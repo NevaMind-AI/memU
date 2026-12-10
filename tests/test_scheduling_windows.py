@@ -291,19 +291,18 @@ def test_pi_scheduler_does_not_copy_claude_auth_or_hermes_session_bake() -> None
     assert "--session-dir" not in prompt.bridging_pipeline_prompt(PI)
 
 
-def test_cursor_template_carries_the_trust_flag_everywhere() -> None:
-    # cursor-agent refuses headless runs in an untrusted directory (field-verified:
-    # "Workspace Trust Required", exit 1). Because the flag lives in the template,
-    # BOTH consumers inherit it: the install-time auth probe and the scheduled
-    # wrapper. Never --yolo — that is the blanket skip the guides reject.
-    assert CURSOR.schedule_command == "cursor-agent --trust -p {prompt}"
-    assert windows.agent_check_argv("C:\\ca.cmd", CURSOR.schedule_command, "ping") == [
+def test_cursor_headless_hook_carries_the_trust_flag() -> None:
+    assert CURSOR.schedule_command == ""
+    assert CURSOR.hook is not None
+    assert CURSOR.hook.agent.argv == ("cursor-agent", "--trust", "-p")
+    spec = dataclasses.replace(CURSOR, schedule_command="cursor-agent --trust -p {prompt}")
+    assert windows.agent_check_argv("C:\\ca.cmd", spec.schedule_command, "ping") == [
         "C:\\ca.cmd",
         "--trust",
         "-p",
         "ping",
     ]
-    assert windows.powershell_invocation("C:\\ca.cmd", CURSOR.schedule_command) == "& 'C:\\ca.cmd' --trust -p $prompt"
+    assert windows.powershell_invocation("C:\\ca.cmd", spec.schedule_command) == "& 'C:\\ca.cmd' --trust -p $prompt"
 
 
 def test_pipeline_prompt_is_verbatim_but_parameterized() -> None:
@@ -323,7 +322,7 @@ def test_pipeline_prompt_is_verbatim_but_parameterized() -> None:
 
 
 def test_schedule_verb_is_wired() -> None:
-    for spec in (CURSOR, HERMES, PI):
+    for spec in (HERMES, PI):
         parser = build_parser(spec)
         args = parser.parse_args(["schedule", "install"])
         assert callable(args.handler)
@@ -339,7 +338,7 @@ def test_schedule_verb_is_wired() -> None:
 def test_schedule_backends_describe_existing_host_arrangements() -> None:
     assert {spec.host: spec.schedule_backend for spec in (CLAUDE, CURSOR, HERMES, CODEX, OPENCLAW, WORKBUDDY)} == {
         "claude-code": "hook",
-        "cursor": "os",
+        "cursor": "hook",
         "hermes": "os",
         "codex": "native",
         "openclaw": "native",
@@ -350,11 +349,11 @@ def test_schedule_backends_describe_existing_host_arrangements() -> None:
 @pytest.mark.parametrize("backend", ("os", "native", "hook", "external"))
 def test_schedule_backend_does_not_control_verb_wiring(backend: ScheduleBackend) -> None:
     assert (
-        build_parser(dataclasses.replace(CURSOR, schedule_backend=backend)).parse_args(["schedule", "status"]).action
+        build_parser(dataclasses.replace(PI, schedule_backend=backend)).parse_args(["schedule", "status"]).action
         == "status"
     )
     with pytest.raises(SystemExit):
-        build_parser(dataclasses.replace(CURSOR, schedule_command="", schedule_backend=backend)).parse_args([
+        build_parser(dataclasses.replace(PI, schedule_command="", schedule_backend=backend)).parse_args([
             "schedule",
             "status",
         ])
@@ -362,14 +361,14 @@ def test_schedule_backend_does_not_control_verb_wiring(backend: ScheduleBackend)
 
 def test_unwired_host_has_no_schedule_verb() -> None:
     # These adapters have no OS schedule maintenance command.
-    for spec in (CODEX, OPENCLAW, WORKBUDDY):
+    for spec in (CODEX, CURSOR, OPENCLAW, WORKBUDDY):
         with pytest.raises(SystemExit):
             build_parser(spec).parse_args(["schedule", "status"])
     # ...while a wired host does have it.
-    assert build_parser(CURSOR).parse_args(["schedule", "status"]).action == "status"
+    assert build_parser(PI).parse_args(["schedule", "status"]).action == "status"
 
     # The invocation remains the capability gate.
-    unwired = dataclasses.replace(CURSOR, schedule_command="")
+    unwired = dataclasses.replace(PI, schedule_command="")
     with pytest.raises(SystemExit):
         build_parser(unwired).parse_args(["schedule", "status"])
 
@@ -380,7 +379,7 @@ def test_schedule_points_at_cron_off_windows(
     import memu.hosts.host_cli as host_cli
 
     monkeypatch.setattr(host_cli.platform, "system", lambda: "Linux")
-    assert run(CURSOR, ["schedule", "status"]) == 0
+    assert run(PI, ["schedule", "status"]) == 0
     assert "cron or launchd" in capsys.readouterr().out
 
 
@@ -413,22 +412,11 @@ def test_builders_escape_single_quotes_in_paths() -> None:
     )
 
 
-def test_claude_task_doc_is_disabled() -> None:
+def test_claude_and_cursor_task_docs_are_disabled() -> None:
     from importlib.resources import files
 
-    assert (files("memu.hosts.claude_code") / "BRIDGING_TASK.md").read_text(encoding="utf-8") == ""
-
-
-def test_cursor_pipeline_prompt_matches_the_bridging_doc() -> None:
-    # Wiring cursor makes bridging_pipeline_prompt(CURSOR) live on Windows; lock its
-    # guide's bridge-prompt.txt block to the canon the same way claude's is locked.
-    from importlib.resources import files
-
-    doc = (files("memu.hosts.cursor") / "BRIDGING_TASK.md").read_text(encoding="utf-8")
-    doc_prompt = next(
-        line.strip() for line in doc.splitlines() if line.strip().startswith("Run the memU bridging pipeline.")
-    )
-    assert doc_prompt == prompt.bridging_pipeline_prompt(CURSOR)
+    for pkg in ("claude_code", "cursor"):
+        assert (files(f"memu.hosts.{pkg}") / "BRIDGING_TASK.md").read_text(encoding="utf-8") == ""
 
 
 def test_hermes_pipeline_prompt_matches_the_bridging_doc() -> None:
@@ -451,7 +439,7 @@ def test_pi_pipeline_prompt_matches_the_bridging_doc() -> None:
     assert doc_prompt == prompt.bridging_pipeline_prompt(PI)
 
 
-@pytest.mark.parametrize("pkg", ["cursor", "hermes", "pi"])
+@pytest.mark.parametrize("pkg", ["hermes", "pi"])
 def test_bridging_doc_cron_entries_stay_short(pkg: str) -> None:
     # The bug class behind memU#591: an inlined pipeline prompt pushed the guide's
     # crontab entry past cron's ~1KB line buffer, so every tick died mid-quote
@@ -483,7 +471,6 @@ def test_hermes_guide_migrates_native_job_before_os_registration() -> None:
 @pytest.mark.parametrize(
     ("pkg", "binary", "identity"),
     [
-        ("cursor", "memu-cursor", r"hosts/cursor/bridge\.sh|memU bridging pipeline"),
         ("openclaw", "memu-openclaw", ".cron_job.openclaw.json"),
         ("workbuddy", "memu-workbuddy", "WorkBuddy's automation list"),
     ],
@@ -506,13 +493,14 @@ def test_install_refreshes_existing_bridge_before_registration(pkg: str, binary:
     assert "UNINSTALL.md" not in refresh_step
 
 
-def test_cursor_uninstall_documents_windows_schedule_removal() -> None:
+def test_cursor_guides_point_to_hooks() -> None:
     from importlib.resources import files
 
-    doc = (files("memu.hosts.cursor") / "UNINSTALL.md").read_text(encoding="utf-8")
-    assert "memu-cursor schedule uninstall" in doc
-    assert "memu-cursor schedule status" in doc
-    assert "Get-ScheduledTask -TaskPath" not in doc
+    cursor_install = (files("memu.hosts.cursor") / "INSTALL.md").read_text(encoding="utf-8")
+    cursor_uninstall = (files("memu.hosts.cursor") / "UNINSTALL.md").read_text(encoding="utf-8")
+    assert "memu-cursor install" in cursor_install
+    assert "hooks.json" in cursor_install
+    assert "memu-cursor uninstall" in cursor_uninstall
 
 
 def test_openclaw_task_recreates_confirmed_bridge() -> None:
@@ -535,11 +523,6 @@ def test_openclaw_task_recreates_confirmed_bridge() -> None:
     ("pkg", "task_doc_signals", "uninstall_signals"),
     [
         (
-            "cursor",
-            ("$HOME/.memu/hosts/cursor/bridge.sh", "{{task_name}}"),
-            ("hosts/cursor/bridge.sh", "cursor-agent -p", "schedule uninstall"),
-        ),
-        (
             "hermes",
             ("$HOME/.memu/hosts/hermes/bridge.sh", "{{task_name}}", "hermes cron remove <job-id>"),
             ("hosts/hermes/bridge\\.sh|memU bridging pipeline", "hermes cron remove <job-id>"),
@@ -559,13 +542,6 @@ def test_os_scheduler_identity_docs_stay_aligned(
         assert signal in task_doc
     for signal in uninstall_signals:
         assert signal in uninstall_doc
-    if pkg == "cursor":
-        normalized = " ".join(uninstall_doc.split())
-        assert "inspect the action/wrapper to confirm this host" in normalized
-        assert "remove only those exact entries" in normalized
-        assert "`crontab -e`" in normalized
-        assert "could also match another host" in normalized
-        assert "grep -vE" not in uninstall_doc
 
 
 def test_native_scheduler_identity_docs_stay_explicit() -> None:
@@ -618,16 +594,18 @@ def test_auth_gate_warns_that_credential_must_persist(
 ) -> None:
     # A pass is necessary but not sufficient: the S4U task won't see a session-only
     # $env: token, so even the passing path must tell the user to persist it (#538 B).
-    monkeypatch.setattr(windows, "_authenticates", lambda spec, path, workdir: (True, ""))
-    assert windows._auth_gate(CURSOR, "C:\\ca.cmd", tmp_path) == 0
+    spec = dataclasses.replace(CURSOR, schedule_command="cursor-agent --trust -p {prompt}")
+    monkeypatch.setattr(windows, "_authenticates", lambda s, path, workdir: (True, ""))
+    assert windows._auth_gate(spec, "C:\\ca.cmd", tmp_path) == 0
     assert "PERSISTENT" in capsys.readouterr().err
 
 
 def test_auth_gate_aborts_when_unauthenticated(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(windows, "_authenticates", lambda spec, path, workdir: (False, "Not logged in"))
-    assert windows._auth_gate(CURSOR, "C:\\ca.cmd", tmp_path) == 1
+    spec = dataclasses.replace(CURSOR, schedule_command="cursor-agent --trust -p {prompt}")
+    monkeypatch.setattr(windows, "_authenticates", lambda s, path, workdir: (False, "Not logged in"))
+    assert windows._auth_gate(spec, "C:\\ca.cmd", tmp_path) == 1
     err = capsys.readouterr().err
     assert "cursor-agent login" in err and "PERSISTENT" in err
 
@@ -637,8 +615,9 @@ def test_auth_gate_failure_speaks_the_hosts_own_remedy(
 ) -> None:
     # The remedy is HostSpec.auth_hint data: a cursor failure must point at the
     # IDE session / `cursor-agent login`, never at claude's `setup-token`.
-    monkeypatch.setattr(windows, "_authenticates", lambda spec, path, workdir: (False, "Not logged in"))
-    assert windows._auth_gate(CURSOR, "C:\\ca.cmd", tmp_path) == 1
+    spec = dataclasses.replace(CURSOR, schedule_command="cursor-agent --trust -p {prompt}")
+    monkeypatch.setattr(windows, "_authenticates", lambda s, path, workdir: (False, "Not logged in"))
+    assert windows._auth_gate(spec, "C:\\ca.cmd", tmp_path) == 1
     err = capsys.readouterr().err
     assert "cursor-agent login" in err
     assert "setup-token" not in err
@@ -648,16 +627,17 @@ def test_symptom_a_message_carries_concrete_install_commands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A host missing its agent gets its own concrete installation remedy.
+    spec = dataclasses.replace(CURSOR, schedule_command="cursor-agent --trust -p {prompt}")
     monkeypatch.setattr(windows.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(windows, "_resolve_agent", lambda spec: None)
-    layout = Layout.default(host=CURSOR.host, base=tmp_path)
-    assert windows.install(CURSOR, layout) == 1
+    monkeypatch.setattr(windows, "_resolve_agent", lambda s: None)
+    layout = Layout.default(host=spec.host, base=tmp_path)
+    assert windows.install(spec, layout) == 1
     err = capsys.readouterr().err
     assert "cursor-agent" in err
     assert "Symptom A" in err
 
 
-@pytest.mark.parametrize("spec", (CLAUDE, CODEX), ids=lambda spec: spec.host)
+@pytest.mark.parametrize("spec", (CLAUDE, CODEX, CURSOR), ids=lambda spec: spec.host)
 @pytest.mark.parametrize("system", ("Windows", "Linux", "Darwin"))
 @pytest.mark.parametrize("action", ("install", "verify", "status", "uninstall"))
 def test_hook_host_schedule_actions_on_every_platform(

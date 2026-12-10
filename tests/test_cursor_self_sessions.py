@@ -1,7 +1,8 @@
-"""Cursor's scheduled bridging run must not mine its own transcript."""
+"""Cursor's hook bridging run must not mine its own transcript."""
 
 from __future__ import annotations
 
+import os
 import pathlib
 from argparse import Namespace
 from dataclasses import replace
@@ -11,6 +12,7 @@ import pytest
 from memu.hosts import host_cli
 from memu.hosts.bridging import self_sessions
 from memu.hosts.bridging.layout import Layout
+from memu.hosts.cursor import memorize_hook
 from memu.hosts.cursor.cli import SESSION_ID_ENV
 from memu.hosts.cursor.cli import SPEC as CURSOR_SPEC
 from memu.hosts.cursor.sessions import CursorTranscriptSource
@@ -29,7 +31,7 @@ def test_cursor_transcript_name_is_its_conversation_id(tmp_path: pathlib.Path) -
 
 
 @pytest.mark.parametrize("marked", [False, True])
-async def test_only_an_os_marked_cursor_run_claims_its_session(
+async def test_only_a_marked_cursor_run_claims_its_session(
     marked: bool,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
@@ -71,9 +73,17 @@ async def test_only_an_os_marked_cursor_run_claims_its_session(
     assert self_sessions.load(Layout(base=base, host="cursor").self_sessions) == expected
 
 
-def test_cursor_unix_wrapper_exports_the_bridging_marker() -> None:
-    doc = (pathlib.Path(__file__).resolve().parents[1] / "src/memu/hosts/cursor/BRIDGING_TASK.md").read_text(
-        encoding="utf-8"
-    )
+def test_cursor_hook_memorize_run_sets_and_restores_bridging_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.setenv(SESSION_ID_ENV, "foreground-conv")
+    monkeypatch.delenv(self_sessions.BRIDGING_RUN_ENV, raising=False)
+    layout = Layout.default("cursor", tmp_path)
 
-    assert f"export {self_sessions.BRIDGING_RUN_ENV}=1" in doc
+    with memorize_hook.memorize_run(layout) as admitted:
+        assert admitted is True
+        assert os.environ[self_sessions.BRIDGING_RUN_ENV] == "1"
+        assert os.environ[SESSION_ID_ENV] != "foreground-conv"
+
+    assert os.environ[SESSION_ID_ENV] == "foreground-conv"
+    assert self_sessions.BRIDGING_RUN_ENV not in os.environ
