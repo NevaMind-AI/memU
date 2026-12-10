@@ -16,6 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from memu.hosts.bridging import Layout, self_sessions
+from memu.hosts.cursor import submissions
 from memu.hosts.cursor.sessions import SESSION_DIR
 from memu.hosts.hooks import admission, worker
 
@@ -114,6 +115,11 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
         ):
             print("{}")
             return 0
+        if event.get("hook_event_name") == "stop":
+            try:
+                submissions.finish_prompt(Path(args.base_dir).expanduser(), event)
+            except OSError as exc:
+                print(f"memU Cursor submission receipt failed: {exc}", file=sys.stderr)
         log_path = launch_background(args)
     except (OSError, ValueError, TypeError) as exc:
         print(f"memU Cursor memorize hook failed: {exc}", file=sys.stderr)

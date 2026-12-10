@@ -21,6 +21,7 @@ from memu.hosts.bridging.transcripts import prepare_transcripts
 from memu.hosts.claude_code.sessions import ClaudeCodeTranscriptSource
 from memu.hosts.codex.sessions import CodexTranscriptSource
 from memu.hosts.cursor.sessions import CursorTranscriptSource
+from memu.hosts.cursor.submissions import finish_prompt, record_prompt
 from memu.hosts.hermes.sessions import HermesTranscriptSource, state_db_path
 from memu.hosts.openclaw.sessions import OpenClawTranscriptSource
 from memu.hosts.pi.sessions import PiTranscriptSource
@@ -747,7 +748,11 @@ def test_cursor_discovers_only_agent_transcripts(tmp_path: pathlib.Path) -> None
 
 
 @pytest.mark.parametrize("keep_length", [True, False])
-def test_cursor_prepare_replays_rewritten_session(tmp_path: pathlib.Path, keep_length: bool) -> None:
+def test_cursor_prepare_selects_only_the_confirmed_edit(tmp_path: pathlib.Path, keep_length: bool) -> None:
+    history: list[dict[str, object]] = [
+        {"role": "user", "message": {"content": "Cedar uses npm now, replacing Yarn."}},
+        {"role": "assistant", "message": {"content": "I'll remember that."}},
+    ]
     old_turn: list[dict[str, object]] = [
         {"role": "user", "message": {"content": "Release on Monday."}},
         {"role": "assistant", "message": {"content": "Monday."}},
@@ -758,9 +763,9 @@ def test_cursor_prepare_replays_rewritten_session(tmp_path: pathlib.Path, keep_l
     ]
     follow_up: dict[str, object] = {"role": "user", "message": {"content": "Use the release checklist."}}
     turn_ended: dict[str, object] = {"type": "turn_ended", "status": "success"}
-    before = [*old_turn, turn_ended] if keep_length else [*old_turn, follow_up, turn_ended]
-    _cursor_session(tmp_path, "session", before, 1000)
-    source = CursorTranscriptSource(tmp_path)
+    before = [*history, *old_turn, turn_ended] if keep_length else [*history, *old_turn, follow_up, turn_ended]
+    path = _cursor_session(tmp_path, "session", before, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
     out_dir = tmp_path / "out"
     manifest = tmp_path / "manifest.json"
     pending = tmp_path / "pending.json"
@@ -768,7 +773,10 @@ def test_cursor_prepare_replays_rewritten_session(tmp_path: pathlib.Path, keep_l
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
     pending.replace(manifest)
 
-    _cursor_session(tmp_path, "session", [*new_turn, turn_ended], 2000)
+    event = {"conversation_id": "session", "generation_id": "edit", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, "Release on Tuesday.")
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+    _cursor_session(tmp_path, "session", [*history, *new_turn, turn_ended], 2000)
     for _ in range(2):
         assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
         assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(record) for record in new_turn]
@@ -805,10 +813,47 @@ def test_cursor_prepare_upgrades_a_line_only_cursor(tmp_path: pathlib.Path) -> N
     pending = tmp_path / "pending.json"
     manifest.write_text(json.dumps({source.key(path): {"lines": 1, "last_timestamp": None}}), encoding="utf-8")
 
-    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
-    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(revised)]
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+    assert list(out_dir.glob("*.jsonl")) == []
+    assert json.loads(pending.read_text(encoding="utf-8"))[source.key(path)]["content_sha256"]
     pending.replace(manifest)
 
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+
+
+def test_cursor_prepare_waits_for_the_matching_stop_and_transcript(tmp_path: pathlib.Path) -> None:
+    original = {"role": "user", "message": {"content": "Use pnpm in Cedar."}}
+    text = "Switch Cedar to Bun."
+    edited = {
+        "role": "user",
+        "message": {
+            "content": [{"type": "text", "text": f"<timestamp>test</timestamp>\n<user_query>\n{text}\n</user_query>"}]
+        },
+    }
+    reply = {"role": "assistant", "message": {"content": "Understood."}}
+    path = _cursor_session(tmp_path, "session", [original, reply], 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out_dir = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    manifest.write_text(json.dumps({source.key(path): {"lines": 2}}), encoding="utf-8")
+
+    event = {"conversation_id": "session", "generation_id": "new", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, text)
+    _cursor_session(tmp_path, "session", [edited, reply], 2000)
+    finish_prompt(tmp_path, {**event, "generation_id": "different", "status": "completed"})
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+    pending.replace(manifest)
+
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+    _cursor_session(tmp_path, "session", [edited], 3000)
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [edited, reply], 4000)
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(edited), _line(reply)]
+    pending.replace(manifest)
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
 
 

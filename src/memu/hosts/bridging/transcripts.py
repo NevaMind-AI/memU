@@ -90,8 +90,9 @@ def prepare_transcripts(
         except TranscriptReadError as exc:
             logger.warning("skipping unreadable transcript %s: %s", key, exc.cause)
             continue
-        if read.changed and not any(
-            source.classify(record) is not RecordKind.OTHER for record in read.records[read.start :]
+        if read.checkpoint_only or (
+            read.changed
+            and not any(source.classify(record) is not RecordKind.OTHER for record in read.records[read.start :])
         ):
             observed[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
         elif read.changed and len(pending) < max_jobs:

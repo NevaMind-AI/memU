@@ -55,6 +55,7 @@ class TranscriptRead:
     records: list[str]
     start: int
     cursor: dict[str, object]
+    checkpoint_only: bool = False
 
     @property
     def changed(self) -> bool:
@@ -72,6 +73,9 @@ class TranscriptSource(ABC):
 
     name: ClassVar[str]
     """Short host id. Names the binary (``memu-codex``) and scopes the cursor file."""
+
+    def bind_workspace(self, base: Path) -> None:  # noqa: B027
+        """Allow a source to read host-specific working state during prepare."""
 
     @abstractmethod
     def root(self) -> Path:

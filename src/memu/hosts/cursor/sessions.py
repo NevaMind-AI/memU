@@ -19,12 +19,14 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
+from memu.hosts.cursor.submissions import completed_prompts, prompt_digest
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,7 @@ SESSION_DIR = "~/.cursor/projects"
 _COMPOSER_PREFIX = "composerData:"
 _BUBBLE_PREFIX = "bubbleId:"
 _COMPOSER_VIRTUAL_DIR = "__composer__"
+_USER_QUERY = re.compile(r"(?:<timestamp>[^\n]*</timestamp>\s*)?<user_query>\s*([\s\S]*?)\s*</user_query>")
 
 
 def composer_state_db_path() -> Path:
@@ -82,9 +85,16 @@ class CursorTranscriptSource(TranscriptSource):
 
     name: ClassVar[str] = "cursor"
 
-    def __init__(self, session_dir: str | Path = SESSION_DIR, composer_db: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        session_dir: str | Path = SESSION_DIR,
+        composer_db: str | Path | None = None,
+        *,
+        submissions_base: Path | None = None,
+    ) -> None:
         target = Path(os.path.expanduser(str(session_dir)))
         self._composer_paths: dict[Path, str] = {}
+        self._submissions_base = submissions_base
         if target.suffix.casefold() in {".vscdb", ".db", ".sqlite"} or (
             target.is_file() and target.name == "state.vscdb"
         ):
@@ -108,6 +118,9 @@ class CursorTranscriptSource(TranscriptSource):
 
     def root(self) -> Path:
         return self._root
+
+    def bind_workspace(self, base: Path) -> None:
+        self._submissions_base = base
 
     def exists(self) -> bool:
         return (self._jsonl_enabled and self._root.is_dir()) or (
@@ -284,16 +297,16 @@ class CursorTranscriptSource(TranscriptSource):
         return super().read_records(path)
 
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
-        """Resume only when the previously processed conversation still matches."""
+        """Resume a verified prefix, or use completed submissions to recover edits."""
         records = self.read_records(path)
-        previous = previous or {}
-        previous_count = previous.get("content_lines")
-        previous_digest = previous.get("content_sha256")
+        checkpoint = previous or {}
+        previous_count = checkpoint.get("content_lines")
+        previous_digest = checkpoint.get("content_sha256")
         digest = hashlib.sha256()
         content_lines = 0
-        # Edits can replace the committed prefix. Replay an unverified prefix
-        # once, including when upgrading from a cursor that stored only lines.
-        start = 0
+        # A line-only cursor or rewritten prefix cannot identify an old turn
+        # as fresh evidence. Only matching completed submissions can do that.
+        start = 0 if previous is None else len(records)
         for index, record in enumerate(records):
             # Cursor may replace trailing metadata when it appends a turn.
             if self.classify(record) is RecordKind.OTHER:
@@ -307,11 +320,69 @@ class CursorTranscriptSource(TranscriptSource):
         content_digest = digest.hexdigest()
         if content_lines == previous_count and content_digest == previous_digest:
             start = len(records)
+        after = checkpoint.get("submission_ns", 0)
+        after = after if isinstance(after, int) else 0
+        confirmed, confirmed_through = self._confirmed_turns(path, records, after)
+        cursor = {
+            "lines": len(records),
+            "content_lines": content_lines,
+            "content_sha256": content_digest,
+            "submission_ns": confirmed_through,
+        }
+        if confirmed:
+            selected = [record for index, record in enumerate(records) if index >= start or index in confirmed]
+            return TranscriptRead(records=selected, start=0, cursor=cursor)
+
         return TranscriptRead(
             records=records,
             start=start,
-            cursor={"lines": len(records), "content_lines": content_lines, "content_sha256": content_digest},
+            cursor=cursor,
+            checkpoint_only=start == len(records)
+            and any(checkpoint.get(key) != value for key, value in cursor.items()),
         )
+
+    def _confirmed_turns(self, path: Path, records: list[str], after: int) -> tuple[set[int], int]:
+        if self._submissions_base is None:
+            return set(), after
+        receipts = list(completed_prompts(self._submissions_base, self.session_id(path), path, after=after))
+        if not receipts:
+            return set(), after
+
+        turns: list[tuple[int, str]] = []
+        for index, record in enumerate(records):
+            if self.classify(record) is not RecordKind.MESSAGE:
+                continue
+            entry = json.loads(record)
+            if entry.get("role") != "user":
+                continue
+            content = entry["message"]["content"]
+            text = (
+                content
+                if isinstance(content, str)
+                else "\n".join(
+                    block["text"]
+                    for block in content
+                    if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+                )
+            )
+            wrapped = _USER_QUERY.fullmatch(text.strip())
+            turns.append((index, prompt_digest(wrapped[1] if wrapped else text)))
+
+        selected: set[int] = set()
+        for digest, submitted in receipts:
+            matches = [position for position, (_, turn_digest) in enumerate(turns) if turn_digest == digest]
+            if len(matches) != 1:
+                continue
+            position = matches[0]
+            start = turns[position][0]
+            end = turns[position + 1][0] if position + 1 < len(turns) else len(records)
+            # A stop receipt can arrive before the transcript flush. The next
+            # run must still be able to match the completed user/assistant pair.
+            if not any(self.classify(record) is not RecordKind.OTHER for record in records[start + 1 : end]):
+                continue
+            selected.update(range(start, end))
+            after = max(after, submitted)
+        return selected, after
 
     def timestamp(self, record: str) -> str | None:
         try:

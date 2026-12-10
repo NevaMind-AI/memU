@@ -17,7 +17,7 @@ from memu.hosts import host_cli, installation
 from memu.hosts.base import RecordKind
 from memu.hosts.bridging import Layout, pipeline, self_sessions
 from memu.hosts.bridging.transcripts import prepare_transcripts
-from memu.hosts.cursor import cli, hook_install, memorize_hook, prompt_hook
+from memu.hosts.cursor import cli, hook_install, memorize_hook, prompt_hook, submissions
 from memu.hosts.cursor.sessions import CursorTranscriptSource
 
 
@@ -70,6 +70,38 @@ def test_cursor_recall_settings_respects_env(
     monkeypatch.setenv("MEMU_CURSOR_RECALL_SYNC", "true")
     assert cli.main(["recall-settings"]) == 0
     assert json.loads(capsys.readouterr().out) == {"recall_sync": True}
+
+
+@pytest.mark.parametrize("status", ["completed", "aborted", "error"])
+def test_cursor_hooks_confirm_user_submissions_even_when_recall_is_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    prompt = "Use the revised schedule."
+    transcript = tmp_path / "session.jsonl"
+    event = {"conversation_id": "session", "generation_id": "submit", "transcript_path": str(transcript)}
+    monkeypatch.delenv(self_sessions.BRIDGING_RUN_ENV, raising=False)
+    monkeypatch.setenv("MEMU_CURSOR_RECALL_SYNC", "false")
+    monkeypatch.setattr(memorize_hook, "launch_background", lambda _args: tmp_path / "unused.log")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                **event,
+                "hook_event_name": "beforeSubmitPrompt",
+                "prompt": prompt,
+            })
+        ),
+    )
+    assert cli.main(["prompt-hook", "--base-dir", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"continue": True}
+
+    assert list(submissions.completed_prompts(tmp_path, "session", transcript, after=0)) == []
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, "hook_event_name": "stop", "status": status})))
+    assert cli.main(["memorize-hook", "--base-dir", str(tmp_path)]) == 0
+    confirmed = list(submissions.completed_prompts(tmp_path, "session", transcript, after=0))
+    assert [digest for digest, _ in confirmed] == ([submissions.prompt_digest(prompt)] if status == "completed" else [])
+    assert list(submissions.completed_prompts(tmp_path, "session", tmp_path / "other.jsonl", after=0)) == []
 
 
 def test_cursor_prompt_hook_returns_context_when_recall_sync_enabled(
