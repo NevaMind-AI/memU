@@ -48,7 +48,10 @@ Host memorization and retrieval organize `~/.memu/` like temporary per-run workt
     └── <host>/                         # [Per-host state] Cursors, self-sessions, active-run pointer, lock, logs
 ```
 
-- **Shared read-only mirror (`~/.memu/memory/`, `~/.memu/skill/`)**: atomically refreshed from the store by `retrieve` and `prepare` (and updated after `commit`). When the store returns `updated_at`, mirrored frontmatter carries `updated_at` and retrieval hits/memory indexes surface it. Extraction jobs instruct the agent to read existing files from here without modifying them.
+- **Shared read-only mirror (`~/.memu/memory/`, `~/.memu/skill/`)**: cached from the store with three distinct update scopes (and frontmatter `updated_at` preserved whenever returned):
+  - **`prepare`**: full store sync across every page, atomically writing current files and pruning stale/deleted markdown files once the sweep finishes.
+  - **`retrieve`**: incremental update of only the matched hit files returned for that query (without scanning or pruning unrelated files).
+  - **`commit`**: once `commit_results` succeeds, incrementally writes newly committed files back to the mirror and immediately deletes any `memory` file cleared via `empty: true`. Extraction jobs read existing files from here without modifying them.
 - **Isolated per-run staging (`~/.memu/runs/run-<id>/`)**: each `prepare` allocates a dedicated `run-<id>` workspace holding `sessions/`, `jobs/`, `.memory_manifest.json`, `.resource.tmp`, `resources.md`, and staging `memory/` / `skill/` write directories. Concurrent `retrieve` calls or subsequent `prepare` runs never overwrite uncommitted edits here. `verify-resources --run-id <id>` and `commit --run-id <id>` target a specific run, and `commit` verifies pre-commit SHA-256 digests after the backend responds so mid-commit edits on disk are never cleared or swallowed. Clean completed run directories are removed automatically.
 - **Per-host state (`~/.memu/hosts/<host>/`)**: host-scoped session cursors (`.session_manifest.<host>.json`), self-session filters, active-run pointer (`.bridging_active_run.<host>.json`), lock, cooldown, and hook logs remain isolated per host.
 

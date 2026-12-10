@@ -48,7 +48,10 @@
     └── <host>/                         # 【宿主独立状态】会话游标、自排除列表、活跃 run 指针、锁与日志
 ```
 
-- **共享只读镜像（`~/.memu/memory/`、`~/.memu/skill/`）**：由 `retrieve` 与 `prepare` 按 store 内容原子刷新（并在 `commit` 成功后同步最新结果）。store 返回 `updated_at` 时，镜像 frontmatter 会写入 `updated_at`，检索命中与任务索引也会透出该时间戳。任务指令要求 Agent 仅从这里只读参考，不得直接改写。
+- **共享只读镜像（`~/.memu/memory/`、`~/.memu/skill/`）**：按三种职责分别维护镜像缓存（store 返回 `updated_at` 时同步写入 frontmatter 与索引）：
+  - **`prepare`（全量同步 + 对账裁剪）**：分页拉取全库并原子写入当前存在的文件；整轮拉取完成后，裁剪删除库中已不存在的失效镜像文件。
+  - **`retrieve`（按命中增量刷新）**：只针对本次检索命中的返回文件原子刷新对应镜像，不做全盘扫描或裁剪。
+  - **`commit`（提交写回 + 清空即删）**：待 `commit_results` 成功后，将本次提交的新/改内容写回共享镜像，并立即删除通过 `empty: true` + 空正文清空的 `memory` 镜像文件。任务指令要求 Agent 仅从这里只读参考，不得直接改写。
 - **按次隔离写暂存区（`~/.memu/runs/run-<id>/`）**：每次 `prepare` 原子分配一个独立 `run-<id>` 目录，存放当次的 `sessions/`、`jobs/`、`.memory_manifest.json`、`.resource.tmp`、`resources.md` 以及可写的 `memory/` / `skill/` 目录。并发的 `retrieve` 或后续新 `prepare` 都不会覆盖这里的未提交修改；`verify-resources --run-id <id>` 与 `commit --run-id <id>` 可精确定位目标 run，`commit` 还会核对提交前后的文件 SHA-256，防止并发提交窗口内的新改动被误删或吞掉。无残留改动的已提交 run 目录会自动回收清理。
 - **各宿主独立状态（`~/.memu/hosts/<host>/`）**：各宿主的会话游标（`.session_manifest.<host>.json`）、自排除会话、活跃 run 指针（`.bridging_active_run.<host>.json`）、工作区锁、冷却期与日志继续按宿主隔离保存。
 
