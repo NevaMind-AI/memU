@@ -53,6 +53,23 @@ _EN = {
     "请重启 OpenClaw 网关（`openclaw gateway restart`）或新开会话以加载 memU 插件。": (
         "Restart the OpenClaw gateway (`openclaw gateway restart`) or open a new session to load the memU plugin."
     ),
+    "配置并检查 WorkBuddy hooks": "Configuring and checking WorkBuddy hooks",
+    "\n👋  欢迎安装 memU · WorkBuddy": "\n👋  Welcome to memU · WorkBuddy",
+    "   CodeBuddy CLI：{path}": "   CodeBuddy CLI: {path}",
+    "未在 PATH 中找到 codebuddy；请先安装 CodeBuddy CLI 并在可运行的终端中重新安装，或使用 --agent PATH 指定程序。\n{hint}": (
+        "codebuddy was not found on PATH; install the CodeBuddy CLI and rerun installation, or supply --agent PATH.\n{hint}"
+    ),
+    "CodeBuddy CLI 启动检查失败，codebuddy --version 未通过；请检查程序是否完整。": (
+        "CodeBuddy CLI check failed (codebuddy --version); check that the executable is intact."
+    ),
+    "WorkBuddy settings.json 格式无效或为符号链接，请先检查归属后重试。": (
+        "WorkBuddy settings.json is invalid or a symlink; inspect ownership before retrying."
+    ),
+    "另一个 WorkBuddy hook 安装正在运行，请稍后重试。": "Another WorkBuddy hook installation is running; retry later.",
+    "WorkBuddy hooks 回读验证失败，请重新运行安装。": "WorkBuddy hooks readback verification failed; rerun installation.",
+    "请重启 WorkBuddy 或新开会话以加载 memU hooks。如曾配置 WorkBuddy 定时任务，请自行删除。": (
+        "Restart WorkBuddy or start a new session to load memU hooks. Remove any previously created WorkBuddy automations yourself."
+    ),
     "   请在 cc-switch 等工具中完成配置，按回车重新检查：": "   Configure in cc-switch or another tool, then press Enter to recheck: ",
     "   ← {reply} · {seconds} 秒": "   ← {reply} · {seconds}s",
     "Claude 请求失败（退出码 {code}，{seconds} 秒）。": "Claude request failed (exit {code}, {seconds}s).",

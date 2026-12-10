@@ -62,6 +62,11 @@ recall_sync = true
 # false: skip blocking retrieval on submission.
 recall_sync = true
 
+[hosts.workbuddy]
+# true: wait for UserPromptSubmit retrieval before submitting the prompt.
+# false: skip blocking retrieval on submission.
+recall_sync = true
+
 [hosts.cowork]
 # roots = ["/path/to/session/directory"]
 
