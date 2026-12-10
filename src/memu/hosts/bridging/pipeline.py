@@ -70,10 +70,10 @@ async def _refresh_shared_mirror(
             page = result["recall_files"]
             listed += len(page)
             for recall_file in page:
-                subdir = TRACK_DIRS.get(recall_file.get("track"))
-                if subdir is None:
+                target_subdir = TRACK_DIRS.get(recall_file.get("track"))
+                if target_subdir is None:
                     continue
-                written = write_recall_file(mirror_base, subdir, recall_file)
+                written = write_recall_file(mirror_base, target_subdir, recall_file)
                 if written is not None:
                     kept.add(written)
             cursor = result.get("next_cursor")

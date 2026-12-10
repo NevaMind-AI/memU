@@ -179,10 +179,10 @@ def sync_recall_mirror(
 
     kept: set[Path] = set()
     for recall_file in recall_files:
-        subdir = TRACK_DIRS.get(recall_file.get("track") or "")
-        if subdir is None:
+        target_subdir = TRACK_DIRS.get(recall_file.get("track") or "")
+        if target_subdir is None:
             continue
-        written = write_recall_file(mirror_base, subdir, recall_file)
+        written = write_recall_file(mirror_base, target_subdir, recall_file)
         if written is not None:
             kept.add(written)
 

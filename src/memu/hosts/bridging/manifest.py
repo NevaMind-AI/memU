@@ -63,7 +63,10 @@ def load_manifest(manifest_path: Path) -> dict[str, str]:
     """Load the tracked manifest map, or return empty if none exists."""
     if not manifest_path.exists():
         return {}
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return {}
+    return {str(key): str(value) for key, value in raw.items()}
 
 
 def save_manifest(manifest_path: Path, manifest: dict[str, str]) -> None:

@@ -200,15 +200,26 @@ async def test_849_commit_preserves_mid_commit_edits_on_bridging_and_keeps_them_
     calls: list[dict[str, Any]] = []
 
     class GatedBackend:
-        async def list_all_recall_files(self, *, cursor: str | None = None) -> dict[str, Any]:
+        async def list_all_recall_files(
+            self, where: dict[str, Any] | None = None, *, cursor: str | None = None, limit: int = 100
+        ) -> dict[str, Any]:
             return {"recall_files": [], "next_cursor": None}
 
-        async def commit_results(self, recall_files: Any, resource: Any) -> dict[str, Any]:
+        async def progressive_retrieve(self, query: str, where: dict[str, Any] | None = None) -> dict[str, Any]:
+            return {"segments": [], "files": [], "resources": []}
+
+        async def commit_results(
+            self,
+            *,
+            recall_files: list[dict[str, Any]] | None = None,
+            resource: list[dict[str, Any]] | None = None,
+            user: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
             calls.append({"recall_files": recall_files, "resource": resource})
             if len(calls) == 1:
                 started.set()
                 await release.wait()
-            return {"recall_files": recall_files, "resources": resource}
+            return {"recall_files": recall_files or [], "resources": resource or []}
 
     monkeypatch.setattr(pipeline, "build_agentic_memory_backend_from_env", lambda: GatedBackend())
     _, run_id = await prepare_run(_make_logs(tmp_path), layout, verify_command="memu-codex verify-resources")
@@ -261,15 +272,26 @@ async def test_849_commit_memorize_preserves_mid_commit_edits(tmp_path: Path, mo
     calls: list[dict[str, Any]] = []
 
     class GatedBackend:
-        async def list_all_recall_files(self, *, cursor: str | None = None) -> dict[str, Any]:
+        async def list_all_recall_files(
+            self, where: dict[str, Any] | None = None, *, cursor: str | None = None, limit: int = 100
+        ) -> dict[str, Any]:
             return {"recall_files": [], "next_cursor": None}
 
-        async def commit_results(self, recall_files: Any, resource: Any) -> dict[str, Any]:
+        async def progressive_retrieve(self, query: str, where: dict[str, Any] | None = None) -> dict[str, Any]:
+            return {"segments": [], "files": [], "resources": []}
+
+        async def commit_results(
+            self,
+            *,
+            recall_files: list[dict[str, Any]] | None = None,
+            resource: list[dict[str, Any]] | None = None,
+            user: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
             calls.append({"recall_files": recall_files, "resource": resource})
             if len(calls) == 1:
                 started.set()
                 await release.wait()
-            return {"recall_files": recall_files, "resources": resource}
+            return {"recall_files": recall_files or [], "resources": resource or []}
 
     backend = GatedBackend()
     await prepare_memorize(
