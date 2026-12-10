@@ -341,7 +341,7 @@ def test_schedule_backends_describe_existing_host_arrangements() -> None:
         "cursor": "hook",
         "hermes": "os",
         "codex": "native",
-        "openclaw": "native",
+        "openclaw": "hook",
         "workbuddy": "native",
     }
 
@@ -471,7 +471,6 @@ def test_hermes_guide_migrates_native_job_before_os_registration() -> None:
 @pytest.mark.parametrize(
     ("pkg", "binary", "identity"),
     [
-        ("openclaw", "memu-openclaw", ".cron_job.openclaw.json"),
         ("workbuddy", "memu-workbuddy", "WorkBuddy's automation list"),
     ],
 )
@@ -503,20 +502,16 @@ def test_cursor_guides_point_to_hooks() -> None:
     assert "memu-cursor uninstall" in cursor_uninstall
 
 
-def test_openclaw_task_recreates_confirmed_bridge() -> None:
+def test_openclaw_guides_point_to_hooks() -> None:
     from importlib.resources import files
 
-    doc = (files("memu.hosts.openclaw") / "BRIDGING_TASK.md").read_text(encoding="utf-8")
-    normalized = " ".join(doc.split())
-    candidate = normalized.index("Exactly one candidate and zero unresolved near matches")
-    create = normalized.index("## Step 2 — create and register the cron job")
-    refresh = normalized[candidate:create]
-
-    assert "delete only that exact job ID" in refresh
-    assert "verify it no longer appears" in refresh
-    assert "reuse and preserve" not in normalized
-    assert "in-place patch" not in normalized
-    assert "selected, updated, or created" not in normalized
+    openclaw_install = (files("memu.hosts.openclaw") / "INSTALL.md").read_text(encoding="utf-8")
+    openclaw_uninstall = (files("memu.hosts.openclaw") / "UNINSTALL.md").read_text(encoding="utf-8")
+    assert "memu-openclaw install" in openclaw_install
+    assert "extensions/memu" in openclaw_install
+    assert "memu-openclaw uninstall" in openclaw_uninstall
+    assert ".cron_job.openclaw.json" not in openclaw_install
+    assert ".cron_job.openclaw.json" not in openclaw_uninstall
 
 
 @pytest.mark.parametrize(
@@ -547,16 +542,8 @@ def test_os_scheduler_identity_docs_stay_aligned(
 def test_native_scheduler_identity_docs_stay_explicit() -> None:
     from importlib.resources import files
 
-    codex_source = (files("memu.hosts.codex") / "BRIDGING_TASK.md").read_text(encoding="utf-8")
-    assert codex_source == ""
-
-    openclaw_source = (files("memu.hosts.openclaw") / "BRIDGING_TASK.md").read_text(encoding="utf-8")
-    openclaw_uninstall_source = (files("memu.hosts.openclaw") / "UNINSTALL.md").read_text(encoding="utf-8")
-    openclaw = " ".join(OPENCLAW.render_doc(openclaw_source).split())
-    openclaw_uninstall = " ".join(OPENCLAW.render_doc(openclaw_uninstall_source).split())
-    assert f"named `{OPENCLAW.task_name}`" in openclaw
-    assert "registered ID" in openclaw_uninstall
-    assert "use that exact identity" in openclaw_uninstall
+    for pkg in ("codex", "openclaw"):
+        assert (files(f"memu.hosts.{pkg}") / "BRIDGING_TASK.md").read_text(encoding="utf-8") == ""
 
     workbuddy_source = (files("memu.hosts.workbuddy") / "BRIDGING_TASK.md").read_text(encoding="utf-8")
     workbuddy_uninstall_source = (files("memu.hosts.workbuddy") / "UNINSTALL.md").read_text(encoding="utf-8")
@@ -637,7 +624,7 @@ def test_symptom_a_message_carries_concrete_install_commands(
     assert "Symptom A" in err
 
 
-@pytest.mark.parametrize("spec", (CLAUDE, CODEX, CURSOR), ids=lambda spec: spec.host)
+@pytest.mark.parametrize("spec", (CLAUDE, CODEX, CURSOR, OPENCLAW), ids=lambda spec: spec.host)
 @pytest.mark.parametrize("system", ("Windows", "Linux", "Darwin"))
 @pytest.mark.parametrize("action", ("install", "verify", "status", "uninstall"))
 def test_hook_host_schedule_actions_on_every_platform(

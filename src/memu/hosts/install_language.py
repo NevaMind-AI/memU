@@ -33,6 +33,26 @@ _EN = {
     "请新开 Cursor 会话以加载 memU hooks。后台记忆需保持 Cursor IDE 已登录或运行过 `cursor-agent login`。": (
         "Start a new Cursor session to load memU hooks. Background memorization requires a signed-in Cursor IDE session or `cursor-agent login`."
     ),
+    "配置并检查 OpenClaw 插件": "Configuring and checking the OpenClaw plugin",
+    "\n👋  欢迎安装 memU · OpenClaw": "\n👋  Welcome to memU · OpenClaw",
+    "   OpenClaw CLI：{path}": "   OpenClaw CLI: {path}",
+    "未在 PATH 中找到 openclaw；请在可运行 openclaw 的终端中重新安装 memU。": (
+        "openclaw was not found on PATH; rerun memU installation in a terminal where openclaw is available."
+    ),
+    "OpenClaw CLI 启动检查失败，openclaw --version 未通过；请检查程序是否完整。": (
+        "OpenClaw CLI check failed (openclaw --version); check that the executable is intact."
+    ),
+    "OpenClaw 插件安装位置已有非 memU 文件或链接，请检查归属后重试。": (
+        "The OpenClaw plugin location contains an unowned file or symlink; check ownership before retrying."
+    ),
+    "openclaw.json 配置无效、为符号链接或显式禁用了 memu，请检查后重试。": (
+        "openclaw.json is invalid, a symlink, or explicitly denies memu in plugins.deny; inspect it before retrying."
+    ),
+    "另一个 OpenClaw 插件安装正在运行，请稍后重试。": "Another OpenClaw plugin installation is running; retry later.",
+    "OpenClaw 插件回读验证失败，请重新运行安装。": "OpenClaw plugin readback verification failed; rerun installation.",
+    "请重启 OpenClaw 网关（`openclaw gateway restart`）或新开会话以加载 memU 插件。": (
+        "Restart the OpenClaw gateway (`openclaw gateway restart`) or open a new session to load the memU plugin."
+    ),
     "   请在 cc-switch 等工具中完成配置，按回车重新检查：": "   Configure in cc-switch or another tool, then press Enter to recheck: ",
     "   ← {reply} · {seconds} 秒": "   ← {reply} · {seconds}s",
     "Claude 请求失败（退出码 {code}，{seconds} 秒）。": "Claude request failed (exit {code}, {seconds}s).",
