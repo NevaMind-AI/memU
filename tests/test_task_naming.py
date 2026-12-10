@@ -23,7 +23,7 @@ SPECS = (CLAUDE, CURSOR, HERMES, CODEX, OPENCLAW, WORKBUDDY)
 @pytest.mark.parametrize("filename", DOCS.values())
 def test_embedded_docs_render_names_only_from_host_spec(spec: HostSpec, filename: str) -> None:
     source = (files(spec.package) / filename).read_text(encoding="utf-8")
-    if spec.host in {"codex", "claude-code", "cursor", "openclaw"} and filename == "BRIDGING_TASK.md":
+    if spec.host in {"codex", "claude-code", "cursor", "openclaw", "workbuddy"} and filename == "BRIDGING_TASK.md":
         assert source == ""
         return
 

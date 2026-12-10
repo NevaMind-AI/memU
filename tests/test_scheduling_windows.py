@@ -342,7 +342,7 @@ def test_schedule_backends_describe_existing_host_arrangements() -> None:
         "hermes": "os",
         "codex": "native",
         "openclaw": "hook",
-        "workbuddy": "native",
+        "workbuddy": "hook",
     }
 
 
@@ -468,28 +468,16 @@ def test_hermes_guide_migrates_native_job_before_os_registration() -> None:
     assert "If listing or removal fails, stop" in doc
 
 
-@pytest.mark.parametrize(
-    ("pkg", "binary", "identity"),
-    [
-        ("workbuddy", "memu-workbuddy", "WorkBuddy's automation list"),
-    ],
-)
-def test_install_refreshes_existing_bridge_before_registration(pkg: str, binary: str, identity: str) -> None:
-    """An upgrade removes only the old registration before applying today's task guide (#640)."""
+def test_workbuddy_guides_point_to_hooks() -> None:
     from importlib.resources import files
 
-    doc = (files(f"memu.hosts.{pkg}") / "INSTALL.md").read_text(encoding="utf-8")
-    normalized = " ".join(doc.replace("**", "").split())
-    refresh = normalized.index("Refresh an existing bridging registration before continuing.")
-    registration = normalized.index(f"{binary} docs task", refresh)
-    refresh_step = normalized[refresh:registration]
-
-    assert identity in refresh_step
-    assert " only " in refresh_step and ("remove " in refresh_step or "delete " in refresh_step)
-    assert "verify" in refresh_step.lower()
-    assert "normal first-install case" in refresh_step
-    assert "unless the user requested a change" in refresh_step
-    assert "UNINSTALL.md" not in refresh_step
+    workbuddy_install = (files("memu.hosts.workbuddy") / "INSTALL.md").read_text(encoding="utf-8")
+    workbuddy_uninstall = (files("memu.hosts.workbuddy") / "UNINSTALL.md").read_text(encoding="utf-8")
+    assert "memu-workbuddy install" in workbuddy_install
+    assert "settings.json" in workbuddy_install
+    assert "memu-workbuddy uninstall" in workbuddy_uninstall
+    assert "automation_update" not in workbuddy_install
+    assert "automation_update" not in workbuddy_uninstall
 
 
 def test_cursor_guides_point_to_hooks() -> None:
@@ -542,18 +530,8 @@ def test_os_scheduler_identity_docs_stay_aligned(
 def test_native_scheduler_identity_docs_stay_explicit() -> None:
     from importlib.resources import files
 
-    for pkg in ("codex", "openclaw"):
+    for pkg in ("codex", "openclaw", "workbuddy"):
         assert (files(f"memu.hosts.{pkg}") / "BRIDGING_TASK.md").read_text(encoding="utf-8") == ""
-
-    workbuddy_source = (files("memu.hosts.workbuddy") / "BRIDGING_TASK.md").read_text(encoding="utf-8")
-    workbuddy_uninstall_source = (files("memu.hosts.workbuddy") / "UNINSTALL.md").read_text(encoding="utf-8")
-    workbuddy = " ".join(WORKBUDDY.render_doc(workbuddy_source).split())
-    workbuddy_uninstall = " ".join(WORKBUDDY.render_doc(workbuddy_uninstall_source).split())
-    assert WORKBUDDY.task_name in workbuddy
-    assert "no separate name field" in workbuddy
-    assert "automation ID plus complete pipeline" in workbuddy
-    assert "exact automation ID" in workbuddy_uninstall
-    assert "name alone is never enough" in workbuddy_uninstall
 
 
 def test_claude_preflight_never_treats_task_presence_as_current() -> None:
@@ -624,7 +602,7 @@ def test_symptom_a_message_carries_concrete_install_commands(
     assert "Symptom A" in err
 
 
-@pytest.mark.parametrize("spec", (CLAUDE, CODEX, CURSOR, OPENCLAW), ids=lambda spec: spec.host)
+@pytest.mark.parametrize("spec", (CLAUDE, CODEX, CURSOR, OPENCLAW, WORKBUDDY), ids=lambda spec: spec.host)
 @pytest.mark.parametrize("system", ("Windows", "Linux", "Darwin"))
 @pytest.mark.parametrize("action", ("install", "verify", "status", "uninstall"))
 def test_hook_host_schedule_actions_on_every_platform(
