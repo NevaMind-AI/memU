@@ -15,6 +15,7 @@ Cursor writes transcripts in two places:
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,36 @@ class CursorTranscriptSource(TranscriptSource):
         if composer_id is not None:
             return self._read_composer_records(composer_id)
         return super().read_records(path)
+
+    def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
+        """Resume only when the previously processed conversation still matches."""
+        records = self.read_records(path)
+        previous = previous or {}
+        previous_count = previous.get("content_lines")
+        previous_digest = previous.get("content_sha256")
+        digest = hashlib.sha256()
+        content_lines = 0
+        # Edits can replace the committed prefix. Replay an unverified prefix
+        # once, including when upgrading from a cursor that stored only lines.
+        start = 0
+        for index, record in enumerate(records):
+            # Cursor may replace trailing metadata when it appends a turn.
+            if self.classify(record) is RecordKind.OTHER:
+                continue
+            if content_lines == previous_count and digest.hexdigest() == previous_digest:
+                start = index
+            digest.update(record.encode("utf-8"))
+            digest.update(b"\n")
+            content_lines += 1
+
+        content_digest = digest.hexdigest()
+        if content_lines == previous_count and content_digest == previous_digest:
+            start = len(records)
+        return TranscriptRead(
+            records=records,
+            start=start,
+            cursor={"lines": len(records), "content_lines": content_lines, "content_sha256": content_digest},
+        )
 
     def timestamp(self, record: str) -> str | None:
         try:

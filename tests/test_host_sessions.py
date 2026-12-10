@@ -681,7 +681,9 @@ def test_cursor_prepare_skips_empty_sessions_and_backfills_job_capacity(tmp_path
     assert all(path.read_text(encoding="utf-8").strip() for path in out_dir.glob("*.jsonl"))
     staged = json.loads(pending.read_text(encoding="utf-8"))
     assert {source.key(path) for path in error_paths + valid_paths} == set(staged)
-    assert all(staged[source.key(path)] == {"lines": 1, "last_timestamp": None} for path in error_paths + valid_paths)
+    assert all(staged[source.key(path)]["lines"] == 1 for path in error_paths + valid_paths)
+    assert all(staged[source.key(path)]["content_lines"] == 0 for path in error_paths)
+    assert all(staged[source.key(path)]["content_lines"] == 1 for path in valid_paths)
 
 
 @pytest.mark.parametrize("max_jobs", [0, 1])
@@ -709,7 +711,7 @@ def test_cursor_prepare_sanitizes_only_selected_sessions(
     assert sanitized == [selected] * max_jobs
     staged = json.loads(pending.read_text(encoding="utf-8"))
     assert set(staged) == {source.key(empty)} | ({source.key(selected)} if max_jobs else set())
-    assert staged[source.key(empty)] == {"lines": 1, "last_timestamp": None}
+    assert staged[source.key(empty)]["content_lines"] == 0
     assert not manifest.exists()
     if max_jobs:
         assert (out_dir / "1_full.jsonl").read_text(encoding="utf-8").strip() == _line(tool)
@@ -726,9 +728,10 @@ def test_cursor_prepare_with_only_empty_sessions_writes_no_transcripts(tmp_path:
 
     assert prepare_transcripts(source, out_dir, tmp_path / "manifest.json", 10, pending) == 0
     assert list(out_dir.glob("*.jsonl")) == []
-    assert json.loads(pending.read_text(encoding="utf-8")) == {
-        source.key(transcript): {"lines": 1, "last_timestamp": None}
-    }
+    staged = json.loads(pending.read_text(encoding="utf-8"))
+    assert list(staged) == [source.key(transcript)]
+    assert staged[source.key(transcript)]["lines"] == 1
+    assert staged[source.key(transcript)]["content_lines"] == 0
 
 
 def test_cursor_discovers_only_agent_transcripts(tmp_path: pathlib.Path) -> None:
@@ -741,6 +744,72 @@ def test_cursor_discovers_only_agent_transcripts(tmp_path: pathlib.Path) -> None
     stray.write_text("{}\n", encoding="utf-8")
 
     assert CursorTranscriptSource(tmp_path).discover() == [transcript]
+
+
+@pytest.mark.parametrize("keep_length", [True, False])
+def test_cursor_prepare_replays_rewritten_session(tmp_path: pathlib.Path, keep_length: bool) -> None:
+    old_turn: list[dict[str, object]] = [
+        {"role": "user", "message": {"content": "Release on Monday."}},
+        {"role": "assistant", "message": {"content": "Monday."}},
+    ]
+    new_turn: list[dict[str, object]] = [
+        {"role": "user", "message": {"content": "Release on Tuesday."}},
+        {"role": "assistant", "message": {"content": "Tuesday."}},
+    ]
+    follow_up: dict[str, object] = {"role": "user", "message": {"content": "Use the release checklist."}}
+    turn_ended: dict[str, object] = {"type": "turn_ended", "status": "success"}
+    before = [*old_turn, turn_ended] if keep_length else [*old_turn, follow_up, turn_ended]
+    _cursor_session(tmp_path, "session", before, 1000)
+    source = CursorTranscriptSource(tmp_path)
+    out_dir = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*new_turn, turn_ended], 2000)
+    for _ in range(2):
+        assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
+        assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(record) for record in new_turn]
+    pending.replace(manifest)
+
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+
+
+def test_cursor_prepare_appends_after_committed_turn_despite_metadata_changes(tmp_path: pathlib.Path) -> None:
+    first = {"role": "user", "message": {"content": "Release on Monday."}}
+    follow_up = {"role": "user", "message": {"content": "Use the release checklist."}}
+    _cursor_session(tmp_path, "session", [first, {"type": "turn_ended", "status": "error"}], 1000)
+    source = CursorTranscriptSource(tmp_path)
+    out_dir = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [first, follow_up, {"type": "turn_ended", "status": "success"}], 2000)
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(follow_up)]
+    pending.replace(manifest)
+
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+
+
+def test_cursor_prepare_upgrades_a_line_only_cursor(tmp_path: pathlib.Path) -> None:
+    revised = {"role": "user", "message": {"content": "Release on Tuesday."}}
+    path = _cursor_session(tmp_path, "session", [revised], 1000)
+    source = CursorTranscriptSource(tmp_path)
+    out_dir = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    manifest.write_text(json.dumps({source.key(path): {"lines": 1, "last_timestamp": None}}), encoding="utf-8")
+
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(revised)]
+    pending.replace(manifest)
+
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
 
 
 # ── OpenClaw ───────────────────────────────────────────────────────────────────
