@@ -42,6 +42,20 @@ def memorize_run(layout: Layout) -> Iterator[bool]:
                     os.environ[key] = value
 
 
+def _remember_session(line: str, layout: Layout) -> None:
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(event, dict):
+        return
+    for key in ("session_id", "conversation_id"):
+        value = event.get(key)
+        if isinstance(value, str) and value.strip():
+            self_sessions.remember(layout.self_sessions, value.strip())
+            return
+
+
 def stream_agent(argv: list[str], layout: Layout, prompt: str, timeout: int) -> None:
     worker.stream_agent(
         [*argv, prompt],
@@ -49,6 +63,7 @@ def stream_agent(argv: list[str], layout: Layout, prompt: str, timeout: int) -> 
         "",
         timeout,
         env=dict(os.environ, **{self_sessions.BRIDGING_RUN_ENV: "1"}),
+        on_output=lambda line: _remember_session(line, layout),
         stdin=subprocess.DEVNULL,
     )
 

@@ -5,14 +5,18 @@ from __future__ import annotations
 import io
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
 
 from memu.hosts import host_cli
-from memu.hosts.bridging import Layout, pipeline
+from memu.hosts.base import RecordKind
+from memu.hosts.bridging import Layout, pipeline, self_sessions
+from memu.hosts.bridging.transcripts import prepare_transcripts
 from memu.hosts.cursor import cli, hook_install, memorize_hook, prompt_hook
+from memu.hosts.cursor.sessions import CursorTranscriptSource
 
 
 def test_cursor_hook_install_and_uninstall_preserve_unrelated_hooks(
@@ -206,3 +210,151 @@ def test_cursor_hook_run_executes_pipeline_with_guard_and_cooldown(
         cli.main(["hook-run", "--base-dir", str(base), "--session-dir", str(sessions), "--agent", "cursor-agent"]) == 0
     )
     assert "MEMORIZE status=cooldown" in capsys.readouterr().out
+
+
+def test_cursor_hook_command_quotes_spaces_for_windows_and_posix() -> None:
+    argv = [
+        "C:/Program Files/O'Reilly Python/python.exe",
+        "-I",
+        "-m",
+        "memu.hosts.cursor.cli",
+        "prompt-hook",
+        "--base-dir",
+        "C:/Users/Jane Doe/.memu/hosts/cursor",
+    ]
+    win_cmd = hook_install._format_command(argv, windows=True)
+    assert win_cmd.startswith("& 'C:/Program Files/O''Reilly Python/python.exe'")
+    assert hook_install.owns({"command": win_cmd}, "prompt-hook")
+
+    posix_cmd = hook_install._format_command(argv, windows=False)
+    assert not posix_cmd.startswith("& ")
+    assert hook_install.owns({"command": posix_cmd}, "prompt-hook")
+
+
+def test_cursor_prompt_hook_fails_open_when_retrieval_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("MEMU_BRIDGING_RUN", raising=False)
+    monkeypatch.setenv("MEMU_CURSOR_RECALL_SYNC", "true")
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("backend unreachable")  # noqa: TRY003
+
+    monkeypatch.setattr(prompt_hook, "retrieve", boom)
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "hook_event_name": "beforeSubmitPrompt",
+                "conversation_id": "conv-1",
+                "prompt": "Check status",
+            })
+        ),
+    )
+
+    assert cli.main(["prompt-hook", "--base-dir", str(tmp_path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"continue": True}
+    traces = list((tmp_path / "log/hooks/retrieve").glob("*.json"))
+    assert len(traces) == 1
+    assert json.loads(traces[0].read_text(encoding="utf-8"))["status"] == "failed"
+
+
+def test_cursor_stream_agent_records_emitted_session_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = Layout.default("cursor", tmp_path)
+    assert "--output-format" in cli.SPEC.hook.agent.argv
+    assert "stream-json" in cli.SPEC.hook.agent.argv
+
+    def fake_stream(argv, received_layout, prompt, timeout, *, env, on_output, stdin):
+        assert env[self_sessions.BRIDGING_RUN_ENV] == "1"
+        on_output("non-json diagnostic line\n")
+        on_output(json.dumps({"type": "system", "session_id": "cursor-cli-sess-1"}) + "\n")
+        on_output(json.dumps({"type": "result", "conversation_id": "cursor-cli-sess-2"}) + "\n")
+
+    monkeypatch.setattr(memorize_hook.worker, "stream_agent", fake_stream)
+    memorize_hook.stream_agent(list(cli.SPEC.hook.agent.argv), layout, "mine prompt", 30)
+
+    assert self_sessions.load(layout.self_sessions) == ["cursor-cli-sess-1", "cursor-cli-sess-2"]
+
+
+def test_cursor_composer_state_db_discovery_and_incremental_prepare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    projects = tmp_path / "projects"
+    cli_transcript = projects / "proj-a" / "agent-transcripts" / "cli-1" / "cli-1.jsonl"
+    cli_transcript.parent.mkdir(parents=True)
+    cli_transcript.write_text(
+        json.dumps({"role": "user", "message": {"content": [{"type": "text", "text": "CLI note"}]}}) + "\n",
+        encoding="utf-8",
+    )
+    os.utime(cli_transcript, (1_700_000_000, 1_700_000_000))
+
+    db_path = tmp_path / "CursorUser" / "globalStorage" / "state.vscdb"
+    db_path.parent.mkdir(parents=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)",
+            (
+                "composerData:comp-1",
+                json.dumps({
+                    "composerId": "comp-1",
+                    "createdAt": 1_700_000_100_000,
+                    "lastUpdatedAt": 1_700_000_200_000,
+                    "fullConversationHeadersOnly": [
+                        {"bubbleId": "b1"},
+                        {"bubbleId": "b-empty"},
+                        {"bubbleId": "b2"},
+                        {"bubbleId": "b3"},
+                    ],
+                }),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)",
+            (
+                "bubbleId:comp-1:b1",
+                json.dumps({"type": 1, "text": "Remember IDE rule", "createdAt": 1_700_000_100_000}),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)",
+            ("bubbleId:comp-1:b-empty", json.dumps({"type": 2, "text": "   "})),
+        )
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)",
+            (
+                "bubbleId:comp-1:b2",
+                json.dumps({"type": 2, "toolFormerData": {"name": "read_file", "rawArgs": {"path": "a.py"}}}),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)",
+            ("bubbleId:comp-1:b3", json.dumps({"type": 2, "text": "Saved the rule."})),
+        )
+        conn.commit()
+
+    monkeypatch.setenv("CURSOR_STATE_DB", str(db_path))
+    source = CursorTranscriptSource(projects)
+    discovered = source.discover()
+    assert len(discovered) == 2
+    assert source.session_id(discovered[0]) == "comp-1"
+    assert source.scan_region(discovered[0]) == "composer"
+    assert source.key(discovered[0]) == "composer/comp-1"
+    assert source.session_id(discovered[1]) == "cli-1"
+    assert source.scan_region(discovered[1]) == "agent-transcripts"
+
+    records = source.read_records(discovered[0])
+    assert [source.classify(rec) for rec in records] == [
+        RecordKind.MESSAGE,
+        RecordKind.TOOL,
+        RecordKind.MESSAGE,
+    ]
+    assert source.timestamp(records[0]) is not None
+
+    out_dir = tmp_path / "prepared"
+    pending = tmp_path / "pending.json"
+    assert prepare_transcripts(source, out_dir, tmp_path / "manifest.json", 10, pending) == 2
+    staged = json.loads(pending.read_text(encoding="utf-8"))
+    assert staged["composer/comp-1"]["lines"] == 3

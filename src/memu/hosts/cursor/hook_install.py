@@ -5,15 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from memu.hosts import installation as lifecycle
 from memu.hosts import instruction
-from memu.hosts.codex.prompt_hook_install import _atomic_write
 from memu.hosts.cursor import memorize_hook
 from memu.hosts.cursor.prompt_hook import prompt_hook, recall_settings
 from memu.hosts.cursor.sessions import SESSION_DIR
@@ -23,6 +24,57 @@ HOOK_EVENTS = {
     "beforeSubmitPrompt": "prompt-hook",
     "stop": "memorize-hook",
 }
+_PS_TOKEN_RE = re.compile(r"""'((?:[^']|'')*)'|"([^"]*)"|([^\s'"]+)""")
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _format_command(argv: list[str], *, windows: bool | None = None) -> str:
+    is_win = sys.platform == "win32" if windows is None else windows
+    if is_win:
+        return "& " + " ".join(_ps_quote(part) for part in argv)
+    return shlex.join(argv)
+
+
+def _tokenize_command(command: str) -> list[str] | None:
+    stripped = command.strip()
+    if stripped.startswith("&"):
+        rest = stripped[1:].lstrip()
+        tokens: list[str] = []
+        pos = 0
+        while pos < len(rest):
+            while pos < len(rest) and rest[pos].isspace():
+                pos += 1
+            if pos >= len(rest):
+                break
+            match = _PS_TOKEN_RE.match(rest, pos)
+            if match is None:
+                return None
+            if match.group(1) is not None:
+                tokens.append(match.group(1).replace("''", "'"))
+            elif match.group(2) is not None:
+                tokens.append(match.group(2))
+            else:
+                tokens.append(match.group(3))
+            pos = match.end()
+        return tokens
+    try:
+        return shlex.split(command, posix=True)
+    except ValueError:
+        return None
 
 
 def home() -> Path:
@@ -48,11 +100,8 @@ def owns(entry: dict[str, Any], subcommand: str) -> bool:
     command = entry.get("command")
     if not isinstance(command, str):
         return False
-    try:
-        words = shlex.split(command, posix=True)
-    except ValueError:
-        return False
-    if len(words) < 2:
+    words = _tokenize_command(command)
+    if not words or len(words) < 2:
         return False
     binary = words[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
     if binary in {"memu-cursor", "memu-cursor.exe"}:
@@ -78,7 +127,7 @@ def definitions(base: Path) -> dict[str, dict[str, str]]:
     resolved_sessions = str(Path(SESSION_DIR).expanduser().resolve()).replace("\\", "/")
     return {
         "beforeSubmitPrompt": {
-            "command": shlex.join([
+            "command": _format_command([
                 python,
                 "-I",
                 "-m",
@@ -89,7 +138,7 @@ def definitions(base: Path) -> dict[str, dict[str, str]]:
             ]),
         },
         "stop": {
-            "command": shlex.join([
+            "command": _format_command([
                 python,
                 "-I",
                 "-m",

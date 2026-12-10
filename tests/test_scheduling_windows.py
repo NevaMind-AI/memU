@@ -294,7 +294,7 @@ def test_pi_scheduler_does_not_copy_claude_auth_or_hermes_session_bake() -> None
 def test_cursor_headless_hook_carries_the_trust_flag() -> None:
     assert CURSOR.schedule_command == ""
     assert CURSOR.hook is not None
-    assert CURSOR.hook.agent.argv == ("cursor-agent", "--trust", "-p")
+    assert CURSOR.hook.agent.argv == ("cursor-agent", "--trust", "--output-format", "stream-json", "-p")
     spec = dataclasses.replace(CURSOR, schedule_command="cursor-agent --trust -p {prompt}")
     assert windows.agent_check_argv("C:\\ca.cmd", spec.schedule_command, "ping") == [
         "C:\\ca.cmd",

@@ -91,5 +91,4 @@ async def prompt_hook(args: argparse.Namespace) -> int:
     print(json.dumps(output, ensure_ascii=False))
     if trace["status"] == "failed":
         print(f"{trace['error_type']}: {trace['error']}", file=sys.stderr)
-        return 1
     return 0
