@@ -28,6 +28,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import sys
 import time
 import urllib.request
@@ -266,7 +267,9 @@ class HostSpec:
 
 
 def _layout(spec: HostSpec, args: argparse.Namespace) -> Layout:
-    return Layout.default(host=spec.host, base=args.base_dir)
+    layout = Layout.default(host=spec.host, base=args.base_dir)
+    run_id = getattr(args, "run_id", None)
+    return layout.with_run(run_id) if run_id else layout
 
 
 def _refresh_retrieval(spec: HostSpec) -> None:
@@ -331,19 +334,34 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
         )
     if own_session:
         skip_sessions = self_sessions.remember(layout.self_sessions, own_session)
-    num_sessions = await prepare(
-        source,
-        layout,
-        verify_command=f"{spec.verify_command} --base-dir {shlex.quote(str(layout.base))}",
-        max_jobs=args.max_jobs,
-        skip_sessions=skip_sessions,
-        # Carried purely so the `memory_list` event the store mirror records can
-        # name its platform and session, the same two strings `retrieve` carries.
-        host=spec.host,
-        session_id_env=spec.session_id_env,
-    )
+    allocated_dir: Path | None = None
+    run_id = getattr(args, "run_id", None)
+    if run_id is None:
+        allocated = layout.allocate_run()
+        run_id = allocated.run_id
+        allocated_dir = allocated.base
+        target_layout = layout.with_run(run_id)
+    else:
+        target_layout = layout
+
+    try:
+        num_sessions = await prepare(
+            source,
+            target_layout,
+            verify_command=f"{spec.verify_command} --base-dir {shlex.quote(str(layout.base))} --run-id {shlex.quote(run_id)}",
+            max_jobs=args.max_jobs,
+            skip_sessions=skip_sessions,
+            # Carried purely so the `memory_list` event the store mirror records can
+            # name its platform and session, the same two strings `retrieve` carries.
+            host=spec.host,
+            session_id_env=spec.session_id_env,
+        )
+    except Exception:
+        if allocated_dir is not None:
+            shutil.rmtree(allocated_dir, ignore_errors=True)
+        raise
     num_jobs = 2 * num_sessions + 1 if num_sessions else 0
-    print(f"prepared {num_sessions} session(s) -> {num_jobs} job(s) in {layout.jobs}")
+    print(f"prepared {num_sessions} session(s) -> {num_jobs} job(s) in {target_layout.jobs}")
     if num_sessions == 0:
         print("no new session turns since the last run; nothing to mine")
     _refresh_retrieval(spec)
@@ -756,11 +774,16 @@ async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     code = await _cmd_prepare(spec, args)
     if code:
         return code
-    if hooks.pending_jobs(layout):
+    run_id = getattr(args, "run_id", None) or layout.active_run_id()
+    run_layout = layout.with_run(run_id) if run_id else layout
+    commit_args = args
+    if run_id and not getattr(args, "run_id", None):
+        commit_args = argparse.Namespace(**vars(args), run_id=run_id)
+    if hooks.pending_jobs(run_layout):
         if args.console and hook.stream_output is None:
             raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
-        hooks.run_agent(hook.agent, layout, executable=args.agent, stream_output=hook.stream_output)
-    return await _cmd_commit(spec, args)
+        hooks.run_agent(hook.agent, run_layout, executable=args.agent, stream_output=hook.stream_output)
+    return await _cmd_commit(spec, commit_args)
 
 
 async def _cmd_schedule(spec: HostSpec, args: argparse.Namespace) -> int:
@@ -959,11 +982,13 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
     p.set_defaults(handler=bind(_cmd_prepare))
 
     p = with_base(sub.add_parser("commit", help="Submit what the self-evolve jobs produced back into memU"))
+    p.add_argument("--run-id", default=None, help="Target a specific run workspace created by prepare")
     p.set_defaults(handler=bind(_cmd_commit))
 
     p = with_base(
         sub.add_parser("verify-resources", help="Filter the touched-file log into the describe-me resource file")
     )
+    p.add_argument("--run-id", default=None, help="Target a specific run workspace created by prepare")
     p.set_defaults(handler=bind(_cmd_verify_resources))
 
     p = sub.add_parser(

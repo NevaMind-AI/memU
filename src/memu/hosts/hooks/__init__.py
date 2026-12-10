@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,18 @@ def pending_jobs(layout: Layout) -> list[Path]:
     return sorted(layout.jobs.glob("*.txt"))
 
 
+def _agent_base_dir(layout: Layout) -> Path:
+    if layout.run_id is not None or layout.active_run_id() is not None:
+        return Path(
+            os.path.commonpath([
+                str(layout.base),
+                str(layout.resolved_mirror_base),
+                str(layout.resolved_runs_base),
+            ])
+        )
+    return layout.base
+
+
 def run_agent(
     agent: HeadlessAgent,
     layout: Layout,
@@ -45,7 +58,8 @@ def run_agent(
     executable: str = "",
     stream_output: Callable[[list[str], Layout, str, int], None] | None = None,
 ) -> None:
-    argv = [token.replace("{base}", str(layout.base)) for token in agent.argv]
+    agent_base = _agent_base_dir(layout)
+    argv = [token.replace("{base}", str(agent_base)) for token in agent.argv]
     resolved = executable or shutil.which(argv[0])
     if not resolved:
         raise RuntimeError(f"`{argv[0]}` is not on PATH")  # noqa: TRY003

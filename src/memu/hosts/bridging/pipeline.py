@@ -12,8 +12,10 @@ Nothing here knows what a Codex is. The host arrives as a
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from collections.abc import Collection
+from pathlib import Path
 from typing import Any
 
 from memu import events
@@ -21,13 +23,140 @@ from memu.env import build_agentic_memory_backend_from_env
 from memu.hosts import templates
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
-from memu.hosts.bridging.layout import TRACK_DIRS, Layout
-from memu.hosts.bridging.manifest import diff_tracked, snapshot_tracked
-from memu.hosts.bridging.recall_files import finalize_recall_file, read_recall_file, write_recall_file
+from memu.hosts.bridging.layout import TRACK_DIRS, Layout, RunWorkspace
+from memu.hosts.bridging.manifest import diff_tracked, hash_file, load_manifest, save_manifest, snapshot_tracked
+from memu.hosts.bridging.recall_files import (
+    finalize_recall_file,
+    prune_recall_mirror,
+    read_recall_file,
+    write_recall_file,
+)
 from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
 from memu.hosts.bridging.transcripts import prepare_transcripts
 
 MAX_JOBS = 10
+
+
+def _ensure_run_workspace(layout: Layout, run_id: str | None) -> tuple[RunWorkspace, bool]:
+    target_id = run_id if run_id is not None else layout.run_id
+    if target_id is None:
+        return layout.allocate_run(), True
+    ws = layout.run_workspace(target_id)
+    created = not ws.base.exists()
+    ws.base.mkdir(parents=True, exist_ok=True)
+    if not ws.meta_file.exists():
+        from memu.hosts.bridging.layout import _atomic_write_json
+
+        _atomic_write_json(ws.meta_file, {"run_id": ws.run_id, "host": layout.host, "created_at": time.time()})
+    return ws, created
+
+
+async def _refresh_shared_mirror(
+    backend: Any,
+    mirror_base: Path,
+    *,
+    host: str,
+    session_id_env: str,
+) -> None:
+    started = time.monotonic()
+    listed = 0
+    cursor: str | None = None
+    kept: set[Path] = set()
+    try:
+        for subdir in TRACK_DIRS.values():
+            (mirror_base / subdir).mkdir(parents=True, exist_ok=True)
+        while True:
+            result = await backend.list_all_recall_files(cursor=cursor)
+            page = result["recall_files"]
+            listed += len(page)
+            for recall_file in page:
+                subdir = TRACK_DIRS.get(recall_file.get("track"))
+                if subdir is None:
+                    continue
+                written = write_recall_file(mirror_base, subdir, recall_file)
+                if written is not None:
+                    kept.add(written)
+            cursor = result.get("next_cursor")
+            if not cursor:
+                break
+        prune_recall_mirror(mirror_base, kept)
+    except Exception:
+        events.record_list(started=started, listed=listed, success=False, host=host, session_id_env=session_id_env)
+        raise
+    events.record_list(started=started, listed=listed, success=True, host=host, session_id_env=session_id_env)
+
+
+async def prepare_run(
+    source: TranscriptSource,
+    layout: Layout,
+    *,
+    verify_command: str,
+    max_jobs: int = MAX_JOBS,
+    skip_sessions: Collection[str] = (),
+    host: str = "",
+    session_id_env: str = "",
+    run_id: str | None = None,
+) -> tuple[int, str]:
+    """Allocate a run staging workspace, refresh the shared read mirror, and write jobs.
+
+    Returns ``(num_sessions, run_id)``.
+    """
+    workspace, created = _ensure_run_workspace(layout, run_id)
+    try:
+        num_sessions = prepare_transcripts(
+            source,
+            out_dir=workspace.sessions,
+            manifest_path=layout.session_manifest,
+            max_jobs=max_jobs,
+            pending_path=layout.session_manifest_pending,
+            skip_sessions=skip_sessions,
+        )
+
+        # Refresh only the shared read-only mirror (never the run's write dirs)
+        # so uncommitted edits inside any run-<id> workspace cannot be overwritten (#847).
+        backend = build_agentic_memory_backend_from_env()
+        await _refresh_shared_mirror(
+            backend,
+            layout.resolved_mirror_base,
+            host=host,
+            session_id_env=session_id_env,
+        )
+
+        for subdir in workspace.track_dirs:
+            (workspace.base / subdir).mkdir(parents=True, exist_ok=True)
+        if not workspace.memory_manifest.exists():
+            snapshot_tracked(workspace.base, workspace.track_dirs, workspace.memory_manifest)
+
+        workspace.resource_log.unlink(missing_ok=True)
+        workspace.resources.unlink(missing_ok=True)
+
+        prepare_instruction_jobs(
+            job_dir=workspace.jobs,
+            session_dir=workspace.sessions,
+            memory_dir=workspace.memory,
+            skill_dir=workspace.skill,
+            resource_log=workspace.resource_log,
+            num_sessions=num_sessions,
+            read_memory_dir=layout.mirror_memory,
+            read_skill_dir=layout.mirror_skill,
+            memory_template=templates.resolve(templates.MEMORY_JOB, MEMORY_JOB_TEMPLATE),
+            skill_template=templates.resolve(templates.SKILL_JOB, SKILL_JOB_TEMPLATE),
+        )
+        if num_sessions:
+            prepare_resource_job(
+                job_dir=workspace.jobs,
+                verify_command=verify_command,
+                resource_file=workspace.resources,
+                job_index=2 * num_sessions + 1,
+                template=templates.resolve(templates.RESOURCE_JOB, RESOURCE_JOB_TEMPLATE),
+            )
+    except Exception:
+        if created:
+            shutil.rmtree(workspace.base, ignore_errors=True)
+        raise
+
+    layout.set_active_run(workspace.run_id)
+    return num_sessions, workspace.run_id
 
 
 async def prepare(
@@ -40,142 +169,189 @@ async def prepare(
     host: str = "",
     session_id_env: str = "",
 ) -> int:
-    """Regenerate the job files from whatever the host has logged since last run.
-
-    ``skip_sessions`` are the bridging runs' own host sessions, which must not be
-    mined (#606); the caller collects them because only the CLI knows how this
-    host names the environment variable carrying them.
-
-    ``host`` and ``session_id_env`` are labels for the ``memory_list`` event the
-    store mirror below records, and nothing else — exactly as ``retrieval.register``
-    carries them for its own event. This module still knows nothing about what a
-    Codex *is*; it only knows what to call the platform it is running for.
-
-    Returns the number of sessions prepared. Zero is a correct, common outcome —
-    a scheduled run on a day with no new sessions has nothing to do.
-    """
-    num_sessions = prepare_transcripts(
+    """Regenerate the job files from whatever the host has logged since last run."""
+    num_sessions, _ = await prepare_run(
         source,
-        out_dir=layout.sessions,
-        manifest_path=layout.session_manifest,
+        layout,
+        verify_command=verify_command,
         max_jobs=max_jobs,
-        pending_path=layout.session_manifest_pending,
         skip_sessions=skip_sessions,
+        host=host,
+        session_id_env=session_id_env,
     )
-
-    # Mirror the store's current recall files to disk. The snapshot is only
-    # *bootstrapped* here (first contact, from store-derived — i.e. committed —
-    # content); afterwards it is re-taken by a successful commit and means
-    # "state as of the last commit". Re-snapshotting on every prepare would
-    # absorb files a crashed run wrote but never committed, making them
-    # undiffable — and therefore uncommittable — forever.
-    # list_all_recall_files returns one keyset page per call (ADR 0014); follow
-    # next_cursor to mirror every file, writing each page to disk as it arrives
-    # so the whole store is never held in memory at once.
-    # Reported as one `memory_list` action covering the whole sweep, not one per
-    # page: a page count is an implementation detail of ADR 0014's keyset paging,
-    # while "how long did mirroring the store take, and how much came back" is the
-    # thing that changes as a user's memory grows. Spooled only — `_cmd_prepare`
-    # flushes once at the end of the run, so this rides out with the rest of it.
-    backend = build_agentic_memory_backend_from_env()
-    started = time.monotonic()
-    listed = 0
-    cursor: str | None = None
-    try:
-        while True:
-            result = await backend.list_all_recall_files(cursor=cursor)
-            page = result["recall_files"]
-            listed += len(page)
-            for recall_file in page:
-                subdir = TRACK_DIRS.get(recall_file.get("track"))
-                if subdir is None:
-                    continue
-                write_recall_file(layout.base, subdir, recall_file)
-            cursor = result.get("next_cursor")
-            if not cursor:
-                break
-    except Exception:
-        events.record_list(started=started, listed=listed, success=False, host=host, session_id_env=session_id_env)
-        raise
-    events.record_list(started=started, listed=listed, success=True, host=host, session_id_env=session_id_env)
-
-    # Jobs enumerate both tracks even when the store has no files for one of them.
-    for subdir in layout.track_dirs:
-        (layout.base / subdir).mkdir(parents=True, exist_ok=True)
-
-    if not layout.memory_manifest.exists():
-        snapshot_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
-
-    # Start with fresh resource inputs. A zero-job run never recreates the
-    # resource list, so leaving it here would submit the previous run's data.
-    layout.resource_log.unlink(missing_ok=True)
-    layout.resources.unlink(missing_ok=True)
-
-    # Resolve job templates with a persistent 24-hour remote refresh cooldown,
-    # falling back to the last-good cache and then the embedded copy.
-    prepare_instruction_jobs(
-        job_dir=layout.jobs,
-        session_dir=layout.sessions,
-        memory_dir=layout.memory,
-        skill_dir=layout.skill,
-        resource_log=layout.resource_log,
-        num_sessions=num_sessions,
-        memory_template=templates.resolve(templates.MEMORY_JOB, MEMORY_JOB_TEMPLATE),
-        skill_template=templates.resolve(templates.SKILL_JOB, SKILL_JOB_TEMPLATE),
-    )
-    # The resource job describes files the skill jobs logged as touched. With no
-    # sessions there are no skill jobs, so the touched-file log stays empty and
-    # there is nothing to describe — skipping keeps a no-new-session run a true
-    # no-op instead of a pointless agent pass over an empty log.
-    if num_sessions:
-        prepare_resource_job(
-            job_dir=layout.jobs,
-            verify_command=verify_command,
-            resource_file=layout.resources,
-            job_index=2 * num_sessions + 1,
-            template=templates.resolve(templates.RESOURCE_JOB, RESOURCE_JOB_TEMPLATE),
-        )
     return num_sessions
 
 
-async def commit(layout: Layout) -> dict[str, Any]:
+def _workspace_has_pending_edits(
+    base_dir: Path, track_dirs: list[str], manifest_path: Path, resources_path: Path
+) -> bool:
+    if diff_tracked(base_dir, track_dirs, manifest_path):
+        return True
+    return bool(read_resources(resources_path))
+
+
+def _update_mirror_after_commit(
+    mirror_base: Path,
+    submitted: list[dict[str, Any]],
+    result: dict[str, Any],
+) -> None:
+    returned_by_key = {
+        (rf.get("track"), rf.get("name")): rf
+        for rf in result.get("recall_files", [])
+        if isinstance(rf, dict) and rf.get("track") and rf.get("name")
+    }
+    for recall_file in submitted:
+        target = returned_by_key.get((recall_file.get("track"), recall_file.get("name")), recall_file)
+        subdir = TRACK_DIRS.get(target.get("track") or "")
+        if subdir is not None:
+            write_recall_file(mirror_base, subdir, target)
+
+
+def _finalize_and_update_manifest(
+    base_dir: Path,
+    track_dirs: list[str],
+    manifest_path: Path,
+    changed: list[Path],
+    recall_files: list[dict[str, Any]],
+    submitted_hashes: list[str],
+) -> None:
+    new_manifest = {key: value for key, value in load_manifest(manifest_path).items() if (base_dir / key).is_file()}
+    for path, recall_file, pre_hash in zip(changed, recall_files, submitted_hashes, strict=True):
+        key = path.relative_to(base_dir).as_posix()
+        if path.is_file() and hash_file(path) == pre_hash:
+            finalize_recall_file(path, recall_file)
+            if path.is_file():
+                new_manifest[key] = hash_file(path)
+            else:
+                new_manifest.pop(key, None)
+        else:
+            # File changed mid-commit (#849): preserve the newer bytes on disk and
+            # leave it unmarked so the next commit picks it up.
+            new_manifest.pop(key, None)
+    # Also ensure track dirs without manifest won't fail on reload later.
+    _ = track_dirs
+    save_manifest(manifest_path, new_manifest)
+
+
+async def _commit_target(
+    *,
+    base_dir: Path,
+    jobs_dir: Path,
+    sessions_dir: Path,
+    manifest_path: Path,
+    resource_log: Path,
+    resources_path: Path,
+    track_dirs: list[str],
+    mirror_base: Path,
+    backend: Any,
+    cleanup_dir: bool,
+) -> tuple[dict[str, Any], bool]:
+    subdir_track = {subdir: track for track, subdir in TRACK_DIRS.items()}
+    changed = diff_tracked(base_dir, track_dirs, manifest_path)
+    recall_files = [read_recall_file(path, subdir_track[path.relative_to(base_dir).parts[0]]) for path in changed]
+    submitted_hashes = [hash_file(path) for path in changed]
+    submitted_resources_hash = hash_file(resources_path) if resources_path.is_file() else None
+    resources = read_resources(resources_path)
+
+    result: dict[str, Any] = await backend.commit_results(recall_files=recall_files, resource=resources)
+
+    if base_dir.resolve() != mirror_base.resolve():
+        _update_mirror_after_commit(mirror_base, recall_files, result)
+    _finalize_and_update_manifest(base_dir, track_dirs, manifest_path, changed, recall_files, submitted_hashes)
+
+    for stale in jobs_dir.glob("*.txt"):
+        stale.unlink()
+    for stale in sessions_dir.glob("*.jsonl"):
+        stale.unlink()
+    resource_log.unlink(missing_ok=True)
+    if (
+        resources_path.is_file()
+        and submitted_resources_hash is not None
+        and hash_file(resources_path) == submitted_resources_hash
+    ):
+        resources_path.unlink(missing_ok=True)
+
+    still_dirty = bool(diff_tracked(base_dir, track_dirs, manifest_path)) or resources_path.is_file()
+    cleaned = False
+    if cleanup_dir and not still_dirty:
+        shutil.rmtree(base_dir, ignore_errors=True)
+        cleaned = True
+    return result, cleaned
+
+
+async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backend: Any) -> dict[str, Any]:
+    committed_recall_files: list[dict[str, Any]] = []
+    committed_resources: list[dict[str, Any]] = []
+    dirty_targets = [
+        ws for ws in targets if _workspace_has_pending_edits(ws.base, ws.track_dirs, ws.memory_manifest, ws.resources)
+    ]
+    commit_list = dirty_targets or [targets[-1]]
+    clean_only = [ws for ws in targets if ws not in commit_list]
+
+    for ws in commit_list:
+        result, cleaned = await _commit_target(
+            base_dir=ws.base,
+            jobs_dir=ws.jobs,
+            sessions_dir=ws.sessions,
+            manifest_path=ws.memory_manifest,
+            resource_log=ws.resource_log,
+            resources_path=ws.resources,
+            track_dirs=ws.track_dirs,
+            mirror_base=layout.resolved_mirror_base,
+            backend=backend,
+            cleanup_dir=True,
+        )
+        committed_recall_files.extend(result.get("recall_files", []))
+        committed_resources.extend(result.get("resources", []))
+        if cleaned:
+            layout.clear_active_run(ws.run_id)
+
+    for ws in clean_only:
+        shutil.rmtree(ws.base, ignore_errors=True)
+        layout.clear_active_run(ws.run_id)
+
+    return {"recall_files": committed_recall_files, "resources": committed_resources}
+
+
+async def commit(layout: Layout, *, run_id: str | None = None) -> dict[str, Any]:
     """Submit whatever the agent created or changed, then make the run durable.
 
     State advances on durable success, not on intent (#518): the session
     cursor staged by ``prepare`` is promoted here, and the memory snapshot is
-    re-taken here — both strictly after the store accepted the submission. A
-    run that dies anywhere earlier leaves the previous cursor and snapshot in
-    force, so everything unfinished is re-offered next time: bounded re-work,
-    never silent loss.
+    updated selectively by pre-commit content hash so edits arriving while
+    ``commit_results`` is in flight are preserved for the next commit (#849).
     """
-    subdir_track = {subdir: track for track, subdir in TRACK_DIRS.items()}
-
-    changed = diff_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
-    recall_files = [read_recall_file(path, subdir_track[path.relative_to(layout.base).parts[0]]) for path in changed]
-    resources = read_resources(layout.resources)
-
     backend = build_agentic_memory_backend_from_env()
-    result: dict[str, Any] = await backend.commit_results(recall_files=recall_files, resource=resources)
+    target_run_id = run_id if run_id is not None else layout.run_id
 
-    for path, recall_file in zip(changed, recall_files, strict=True):
-        finalize_recall_file(path, recall_file)
+    if target_run_id is not None:
+        ws = layout.run_workspace(target_run_id)
+        result = await _commit_workspaces(layout, [ws], backend)
+    else:
+        pending = layout.pending_runs()
+        active_id = layout.active_run_id()
+        if active_id is not None and active_id not in {ws.run_id for ws in pending}:
+            pending.append(layout.run_workspace(active_id))
+        if pending:
+            result = await _commit_workspaces(layout, pending, backend)
+        elif (layout.base / ".memory_manifest.json").is_file() or (layout.base / "resources.md").is_file():
+            legacy = RunWorkspace(base=layout.base, run_id="legacy")
+            result, _ = await _commit_target(
+                base_dir=legacy.base,
+                jobs_dir=legacy.jobs,
+                sessions_dir=legacy.sessions,
+                manifest_path=legacy.memory_manifest,
+                resource_log=legacy.resource_log,
+                resources_path=legacy.resources,
+                track_dirs=legacy.track_dirs,
+                mirror_base=layout.resolved_mirror_base,
+                backend=backend,
+                cleanup_dir=False,
+            )
+        else:
+            result = await backend.commit_results(recall_files=[], resource=[])
 
-    snapshot_tracked(layout.base, layout.track_dirs, layout.memory_manifest)
-    pending = layout.session_manifest_pending
-    if pending.exists():
-        os.replace(pending, layout.session_manifest)
-
-    # The run is durable, so clear this run's ephemeral working files: the job
-    # instructions, the session slices they mine, and the resource files.
-    # Done strictly last — after the store accepted the submission and the
-    # cursor/snapshot advanced — so a crash anywhere earlier leaves jobs/ and
-    # sessions/ intact and the next run's LEFTOVERS step recovers them. Without
-    # this, a *successful* run's jobs survive too, and every following run
-    # re-mines already-committed sessions before prepare wipes them.
-    for stale in layout.jobs.glob("*.txt"):
-        stale.unlink()
-    for stale in layout.sessions.glob("*.jsonl"):
-        stale.unlink()
-    layout.resource_log.unlink(missing_ok=True)
-    layout.resources.unlink(missing_ok=True)
+    pending_cursor = layout.session_manifest_pending
+    if pending_cursor.exists():
+        os.replace(pending_cursor, layout.session_manifest)
     return result

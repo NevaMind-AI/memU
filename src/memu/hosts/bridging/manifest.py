@@ -12,14 +12,34 @@ bytes is correctly seen as unchanged.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 
-def _hash_file(path: Path) -> str:
+def hash_file(path: Path) -> str:
+    """Return the SHA-256 hex digest of ``path``."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+_hash_file = hash_file
+
+
+def _atomic_write_json(path: Path, payload: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2))
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _iter_tracked(base_dir: Path, subdirs: list[str]) -> Iterator[tuple[str, Path]]:
@@ -35,9 +55,20 @@ def _iter_tracked(base_dir: Path, subdirs: list[str]) -> Iterator[tuple[str, Pat
 
 def snapshot_tracked(base_dir: Path, subdirs: list[str], manifest_path: Path) -> None:
     """Record ``{relative-path: sha256}`` for the tracked files as they stand now."""
-    manifest = {key: _hash_file(path) for key, path in _iter_tracked(base_dir, subdirs)}
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest = {key: hash_file(path) for key, path in _iter_tracked(base_dir, subdirs)}
+    _atomic_write_json(manifest_path, manifest)
+
+
+def load_manifest(manifest_path: Path) -> dict[str, str]:
+    """Load the tracked manifest map, or return empty if none exists."""
+    if not manifest_path.exists():
+        return {}
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def save_manifest(manifest_path: Path, manifest: dict[str, str]) -> None:
+    """Persist a tracked manifest map atomically."""
+    _atomic_write_json(manifest_path, manifest)
 
 
 def diff_tracked(base_dir: Path, subdirs: list[str], manifest_path: Path) -> list[Path]:
@@ -47,10 +78,10 @@ def diff_tracked(base_dir: Path, subdirs: list[str], manifest_path: Path) -> lis
     from disk is dropped silently. Surface those separately if/when the submit
     API grows a removal path.
     """
-    baseline = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    baseline = load_manifest(manifest_path)
 
     changed: list[Path] = []
     for key, path in _iter_tracked(base_dir, subdirs):
-        if baseline.get(key) != _hash_file(path):
+        if baseline.get(key) != hash_file(path):
             changed.append(path)
     return changed

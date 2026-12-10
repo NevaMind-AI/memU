@@ -26,7 +26,7 @@ from typing import Any
 
 from memu import events
 from memu.env import LONG_QUERY_CHARS, QueryKind, build_agentic_memory_backend_from_env, retrieval_min_score
-from memu.hosts.bridging.layout import BASE_DIR, TRACK_DIRS
+from memu.hosts.bridging.layout import BASE_DIR, MIRROR_DIR_ENV, TRACK_DIRS
 from memu.hosts.bridging.recall_files import write_recall_file
 
 CONTEXT_PREFIX = (
@@ -83,6 +83,12 @@ async def retrieve(
     return shaped
 
 
+def _mirror_base() -> Path:
+    if override := os.environ.get(MIRROR_DIR_ENV, "").strip():
+        return Path(os.path.expanduser(override))
+    return Path(os.path.expanduser(BASE_DIR))
+
+
 def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     """Join matched text with source details so each hit is self-contained.
 
@@ -92,7 +98,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     not discard matched text. Mirrorable sources provide a path; others retain
     their content inline. Database IDs and scope fields stay internal.
     """
-    base = Path(os.path.expanduser(BASE_DIR))
+    base = _mirror_base()
     sources: dict[str, dict[str, Any]] = {}
     files = result.get("files", [])
     for file in files:
