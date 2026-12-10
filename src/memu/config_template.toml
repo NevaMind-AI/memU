@@ -57,6 +57,11 @@ recall_sync = true
 # false: skip blocking retrieval on submission.
 recall_sync = true
 
+[hosts.openclaw]
+# true: wait for before_prompt_build retrieval before submitting the prompt.
+# false: skip blocking retrieval on submission.
+recall_sync = true
+
 [hosts.cowork]
 # roots = ["/path/to/session/directory"]
 
