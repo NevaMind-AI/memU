@@ -1,25 +1,71 @@
-"""Cursor's agent transcripts: ``~/.cursor/projects/<escaped-cwd>/agent-transcripts/<id>/<id>.jsonl``.
+"""Cursor's session logs: CLI ``agent-transcripts`` JSONL and IDE Composer ``state.vscdb``.
 
 The whole of what makes this host Cursor. Everything the bridging task does with
 these records is host-agnostic and lives in :mod:`memu.hosts.bridging`.
 
-This is the **Cursor Agent** log (the CLI and background agents) — one directory
-per project (the project's absolute path with ``/`` flattened to ``-``), one
-transcript directory per session under ``agent-transcripts/``. The IDE's Composer
-chats live elsewhere, inside the editor's ``state.vscdb`` SQLite state, and are
-not read here.
+Cursor writes transcripts in two places:
+
+1. **Cursor Agent** (``cursor-agent`` CLI and background agents):
+   ``~/.cursor/projects/<escaped-cwd>/agent-transcripts/<id>/<id>.jsonl``
+2. **Cursor IDE Composer**: global SQLite KV store
+   ``<Cursor User Data>/globalStorage/state.vscdb`` (``cursorDiskKV`` entries
+   ``composerData:<id>`` and ``bubbleId:<id>:<bubbleId>``).
 """
 
 from __future__ import annotations
 
+import datetime
 import json
+import logging
 import os
+import sqlite3
+import sys
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
+
+logger = logging.getLogger(__name__)
 
 SESSION_DIR = "~/.cursor/projects"
+_COMPOSER_PREFIX = "composerData:"
+_BUBBLE_PREFIX = "bubbleId:"
+_COMPOSER_VIRTUAL_DIR = "__composer__"
+
+
+def composer_state_db_path() -> Path:
+    """Resolve the Cursor IDE global Composer store."""
+    explicit = os.environ.get("CURSOR_STATE_DB", "").strip()
+    if explicit:
+        return Path(os.path.expandvars(explicit)).expanduser()
+    user_data = os.environ.get("CURSOR_USER_DATA_DIR", "").strip()
+    if user_data:
+        return Path(os.path.expandvars(user_data)).expanduser() / "globalStorage" / "state.vscdb"
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "Cursor" / "User"
+    elif sys.platform == "win32":
+        appdata = os.environ.get("APPDATA", "").strip()
+        root = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        base = root / "Cursor" / "User"
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        config_root = Path(os.path.expanduser(xdg)) if xdg else Path.home() / ".config"
+        base = config_root / "Cursor" / "User"
+    return base / "globalStorage" / "state.vscdb"
+
+
+def _parse_epoch_seconds(value: object) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value) / 1000.0 if value > 1e12 else float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return 0.0
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.UTC)
+        return parsed.timestamp()
+    return 0.0
 
 
 class CursorTranscriptSource(TranscriptSource):
@@ -28,28 +74,225 @@ class CursorTranscriptSource(TranscriptSource):
     A record is a conversation turn when its content carries a ``text`` block
     (user queries, and the assistant's prose — which often shares a record with
     the ``tool_use`` blocks it narrates), and a tool record when it carries only
-    ``tool_use``/``tool_result`` blocks. Records carry no timestamps, so the
-    cursor manifest records ``null`` there — the line count alone drives
-    incremental scans.
+    ``tool_use``/``tool_result`` blocks. IDE Composer bubbles stored in
+    ``state.vscdb`` are projected into the same record shape so ``classify`` stays
+    container-agnostic.
     """
 
     name: ClassVar[str] = "cursor"
 
-    def __init__(self, session_dir: str | Path = SESSION_DIR) -> None:
-        self._root = Path(os.path.expanduser(str(session_dir)))
+    def __init__(self, session_dir: str | Path = SESSION_DIR, composer_db: str | Path | None = None) -> None:
+        target = Path(os.path.expanduser(str(session_dir)))
+        self._composer_paths: dict[Path, str] = {}
+        if target.suffix.casefold() in {".vscdb", ".db", ".sqlite"} or (
+            target.is_file() and target.name == "state.vscdb"
+        ):
+            self._root = target.parent
+            self._jsonl_enabled = False
+            self._composer_db: Path | None = target
+            return
+
+        self._root = target
+        self._jsonl_enabled = True
+        if composer_db is not None:
+            self._composer_db = Path(os.path.expanduser(str(composer_db)))
+        elif os.environ.get("CURSOR_STATE_DB", "").strip() or os.environ.get("CURSOR_USER_DATA_DIR", "").strip():
+            self._composer_db = composer_state_db_path()
+        elif (self._root / "state.vscdb").is_file():
+            self._composer_db = self._root / "state.vscdb"
+        elif self._root == Path(os.path.expanduser(SESSION_DIR)):
+            self._composer_db = composer_state_db_path()
+        else:
+            self._composer_db = None
 
     def root(self) -> Path:
         return self._root
 
-    def discover(self) -> list[Path]:
-        """Only ``agent-transcripts`` JSONL files — the project dirs also hold
-        canvases, terminal logs, and whatever Cursor adds next."""
-        root = self.root()
-        if not root.is_dir():
+    def exists(self) -> bool:
+        return (self._jsonl_enabled and self._root.is_dir()) or (
+            self._composer_db is not None and self._composer_db.is_file()
+        )
+
+    def scan_region(self, path: Path) -> str:
+        return "composer" if path in self._composer_paths else "agent-transcripts"
+
+    def key(self, path: Path) -> str:
+        composer_id = self._composer_paths.get(path)
+        if composer_id is not None:
+            return f"composer/{composer_id}"
+        return super().key(path)
+
+    def session_id(self, path: Path) -> str:
+        composer_id = self._composer_paths.get(path)
+        if composer_id is not None:
+            return composer_id
+        return path.stem
+
+    def _composer_virtual_path(self, composer_id: str) -> Path:
+        return self._root / _COMPOSER_VIRTUAL_DIR / f"{composer_id}.json"
+
+    def _connect(self, db: Path) -> sqlite3.Connection:
+        return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+
+    def _query(self, db: Path, sql: str, *args: object) -> list[tuple[Any, ...]]:
+        try:
+            conn = self._connect(db)
+        except sqlite3.Error as exc:
+            raise TranscriptReadError(db, exc) from exc
+        try:
+            return conn.execute(sql, args).fetchall()
+        except sqlite3.Error as exc:
+            raise TranscriptReadError(db, exc) from exc
+        finally:
+            conn.close()
+
+    def _discover_composers(self) -> list[tuple[float, Path]]:
+        db = self._composer_db
+        if db is None or not db.is_file():
             return []
-        files = [path for path in root.glob("*/agent-transcripts/**/*.jsonl") if path.is_file()]
-        files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-        return files
+        try:
+            rows = self._query(db, "SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'")
+        except TranscriptReadError as exc:
+            logger.warning("skipping unreadable Cursor Composer store %s: %s", db, exc.cause)
+            return []
+
+        db_mtime = db.stat().st_mtime
+        found: list[tuple[float, Path]] = []
+        for raw_key, raw_value in rows:
+            if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+                continue
+            try:
+                composer = json.loads(raw_value)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(composer, dict):
+                continue
+            composer_id = composer.get("composerId")
+            if not isinstance(composer_id, str) or not composer_id.strip():
+                composer_id = raw_key[len(_COMPOSER_PREFIX) :]
+            heads = composer.get("fullConversationHeadersOnly") or composer.get("conversation") or []
+            if not isinstance(heads, list) or not heads:
+                continue
+            ts = _parse_epoch_seconds(composer.get("lastUpdatedAt")) or _parse_epoch_seconds(composer.get("createdAt"))
+            vpath = self._composer_virtual_path(composer_id)
+            self._composer_paths[vpath] = composer_id
+            found.append((ts or db_mtime, vpath))
+        return found
+
+    def discover(self) -> list[Path]:
+        """Discover ``agent-transcripts`` JSONL files and IDE Composer chats, newest-first."""
+        entries: list[tuple[float, Path]] = []
+        if self._jsonl_enabled and self._root.is_dir():
+            for path in self._root.glob("*/agent-transcripts/**/*.jsonl"):
+                if path.is_file():
+                    entries.append((path.stat().st_mtime, path))
+
+        self._composer_paths = {}
+        entries.extend(self._discover_composers())
+        entries.sort(key=lambda item: item[0], reverse=True)
+        return [path for _, path in entries]
+
+    def _load_composer_bubbles(self, db: Path, composer_id: str, heads: list[Any]) -> dict[str, dict[str, Any]]:
+        if not any(isinstance(h, dict) and "text" not in h and isinstance(h.get("bubbleId"), str) for h in heads):
+            return {}
+        bubbles: dict[str, dict[str, Any]] = {}
+        bubble_rows = self._query(
+            db,
+            "SELECT key, value FROM cursorDiskKV WHERE key LIKE ?",
+            f"{_BUBBLE_PREFIX}{composer_id}:%",
+        )
+        for key, value in bubble_rows:
+            if not isinstance(key, str) or not isinstance(value, str):
+                continue
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                bubbles[key] = parsed
+        return bubbles
+
+    @staticmethod
+    def _composer_bubble_to_record(bubble: dict[str, Any]) -> str | None:
+        bubble_type = bubble.get("type")
+        if bubble_type == 1:
+            role = "user"
+        elif bubble_type == 2:
+            role = "assistant"
+        else:
+            return None
+
+        blocks: list[dict[str, Any]] = []
+        text = bubble.get("text")
+        if isinstance(text, str) and text.strip():
+            blocks.append({"type": "text", "text": text})
+        tool_data = bubble.get("toolFormerData")
+        if bubble_type == 2 and isinstance(tool_data, dict) and tool_data:
+            blocks.append({
+                "type": "tool_use",
+                "name": str(tool_data.get("name") or "tool"),
+                "input": tool_data.get("rawArgs") or tool_data.get("params") or {},
+            })
+        if not blocks:
+            return None
+
+        record: dict[str, Any] = {"role": role, "message": {"content": blocks}}
+        if bubble.get("createdAt") is not None:
+            record["timestamp"] = bubble["createdAt"]
+        return json.dumps(record, ensure_ascii=False)
+
+    def _read_composer_records(self, composer_id: str) -> list[str]:
+        db = self._composer_db
+        if db is None:
+            return []
+        composer_rows = self._query(
+            db,
+            "SELECT value FROM cursorDiskKV WHERE key = ?",
+            f"{_COMPOSER_PREFIX}{composer_id}",
+        )
+        if not composer_rows or not isinstance(composer_rows[0][0], str):
+            return []
+        try:
+            composer = json.loads(composer_rows[0][0])
+        except json.JSONDecodeError as exc:
+            raise TranscriptReadError(db, exc) from exc
+        if not isinstance(composer, dict):
+            return []
+
+        heads = composer.get("fullConversationHeadersOnly") or composer.get("conversation") or []
+        if not isinstance(heads, list):
+            return []
+
+        bubbles = self._load_composer_bubbles(db, composer_id, heads)
+        records: list[str] = []
+        for head in heads:
+            if not isinstance(head, dict):
+                continue
+            bubble = head if "text" in head else bubbles.get(f"{_BUBBLE_PREFIX}{composer_id}:{head.get('bubbleId')}")
+            if bubble is None:
+                continue
+            serialized = self._composer_bubble_to_record(bubble)
+            if serialized is not None:
+                records.append(serialized)
+        return records
+
+    def read_records(self, path: Path) -> list[str]:
+        composer_id = self._composer_paths.get(path)
+        if composer_id is not None:
+            return self._read_composer_records(composer_id)
+        return super().read_records(path)
+
+    def timestamp(self, record: str) -> str | None:
+        try:
+            value = json.loads(record).get("timestamp")
+        except (json.JSONDecodeError, AttributeError):
+            return None
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            seconds = float(value) / 1000.0 if value > 1e12 else float(value)
+            return datetime.datetime.fromtimestamp(seconds, tz=datetime.UTC).isoformat()
+        return None
 
     def classify(self, record: str) -> RecordKind:
         try:

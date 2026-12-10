@@ -52,6 +52,11 @@ debug = false
 # false: background recall is available at the next prompt, if ready.
 recall_sync = true
 
+[hosts.cursor]
+# true: wait for beforeSubmitPrompt retrieval before continuing the prompt.
+# false: skip blocking retrieval on submission.
+recall_sync = true
+
 [hosts.cowork]
 # roots = ["/path/to/session/directory"]
 
