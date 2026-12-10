@@ -304,9 +304,14 @@ class CursorTranscriptSource(TranscriptSource):
         previous_digest = checkpoint.get("content_sha256")
         digest = hashlib.sha256()
         content_lines = 0
-        # A line-only cursor or rewritten prefix cannot identify an old turn
-        # as fresh evidence. Only matching completed submissions can do that.
+        # A rewritten prefix needs a completed submission to identify an edit.
         start = 0 if previous is None else len(records)
+        if previous is not None and previous_count is None and previous_digest is None:
+            # Keep the legacy boundary for the first read so an unread suffix
+            # is still offered, without replaying the already-processed prefix.
+            legacy_lines = checkpoint.get("lines")
+            if isinstance(legacy_lines, int) and legacy_lines >= 0:
+                start = min(legacy_lines, len(records))
         for index, record in enumerate(records):
             # Cursor may replace trailing metadata when it appends a turn.
             if self.classify(record) is RecordKind.OTHER:

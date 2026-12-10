@@ -821,6 +821,36 @@ def test_cursor_prepare_upgrades_a_line_only_cursor(tmp_path: pathlib.Path) -> N
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
 
 
+def test_cursor_upgrade_keeps_unprocessed_turns_after_a_legacy_cursor(tmp_path: pathlib.Path) -> None:
+    historical = {"role": "user", "message": {"content": "Cedar now uses npm instead of Yarn."}}
+    older_reply = {"role": "assistant", "message": {"content": "Understood."}}
+    unread = {"role": "user", "message": {"content": "Run Cedar's smoke checks after deployment."}}
+    new_reply = {"role": "assistant", "message": {"content": "I'll run the smoke checks."}}
+    turn_ended = {"type": "turn_ended", "status": "success"}
+    path = _cursor_session(
+        tmp_path, "session", [historical, older_reply, turn_ended, unread, new_reply, turn_ended], 1000
+    )
+    source = CursorTranscriptSource(tmp_path)
+    out_dir = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    legacy = {source.key(path): {"lines": 3, "last_timestamp": None}}
+    manifest.write_text(json.dumps(legacy), encoding="utf-8")
+
+    assert prepare_transcripts(source, out_dir, manifest, 0, pending) == 0
+    assert json.loads(pending.read_text(encoding="utf-8")) == legacy
+    for _ in range(2):
+        assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
+        assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(unread), _line(new_reply)]
+        assert json.loads(manifest.read_text(encoding="utf-8")) == legacy
+
+    pending.replace(manifest)
+    checkpoint = json.loads(manifest.read_text(encoding="utf-8"))[source.key(path)]
+    assert checkpoint["lines"] == 6
+    assert checkpoint["content_sha256"]
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+
+
 def test_cursor_prepare_waits_for_the_matching_stop_and_transcript(tmp_path: pathlib.Path) -> None:
     original = {"role": "user", "message": {"content": "Use pnpm in Cedar."}}
     text = "Switch Cedar to Bun."
