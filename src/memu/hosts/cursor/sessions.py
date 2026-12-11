@@ -26,7 +26,7 @@ from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
 from memu.hosts.cursor.submissions import read_submissions, receipt_sessions
-from memu.hosts.cursor.turns import Turn, prompt_digest, transcript_turns
+from memu.hosts.cursor.turns import Turn, prompt_digest, transcript_turns, uses_end_markers
 
 logger = logging.getLogger(__name__)
 
@@ -339,8 +339,14 @@ class CursorTranscriptSource(TranscriptSource):
         return super().read_records(path)
 
     def submission_turn_keys(
-        self, session_id: str, transcript: object, prompt: str, *, answered_only: bool = False
-    ) -> list[str] | None:
+        self,
+        session_id: str,
+        transcript: object,
+        prompt: str,
+        *,
+        completed_only: bool = False,
+        requires_end: bool = False,
+    ) -> tuple[list[str], bool] | None:
         """Read the matching turns from the same transcript seen by the hook."""
         try:
             if isinstance(transcript, str) and transcript:
@@ -353,8 +359,12 @@ class CursorTranscriptSource(TranscriptSource):
         except (TranscriptReadError, ValueError) as exc:
             logger.warning("could not read Cursor transcript for a submission: %s", exc)
             return None
-        turns = transcript_turns(self._content_records(records), len(records))
-        return [turn.key for turn in turns if turn.prompt == prompt and (turn.answered or not answered_only)]
+        turns = transcript_turns(self._content_records(records), records)
+        requires_end = requires_end or uses_end_markers(turns)
+        keys = [
+            turn.key for turn in turns if turn.prompt == prompt and (not completed_only or turn.is_ready(requires_end))
+        ]
+        return keys, requires_end
 
     def _content_records(self, records: list[str]) -> list[tuple[int, str]]:
         return [(index, row) for index, row in enumerate(records) if self.classify(row) is not RecordKind.OTHER]
@@ -365,10 +375,10 @@ class CursorTranscriptSource(TranscriptSource):
         content = self._content_records(records)
         checkpoint = previous or {}
         start, content_digest, prefix_verified, legacy_boundary = _resume_offset(content, len(records), previous)
-        turns = transcript_turns(content, len(records))
+        turns = transcript_turns(content, records)
         handled = _checkpoint_set(checkpoint, "handled_turns")
         acknowledged = _checkpoint_set(checkpoint, "acknowledged_submissions")
-        edits, waiting, receipts = self._submission_turns(path, turns, acknowledged)
+        edits, waiting, receipts, waiting_for_end = self._submission_turns(path, turns, content, acknowledged)
         potential_edits = {turn.key for turn in edits + waiting}
 
         if "handled_turns" not in checkpoint and (prefix_verified or legacy_boundary):
@@ -389,8 +399,10 @@ class CursorTranscriptSource(TranscriptSource):
         waiting_for_rewrite = any(
             turn.start < start and turn.key not in handled and turn != continued_turn for turn in waiting
         )
-        if waiting_for_rewrite and previous is not None:
-            return TranscriptRead(records=records, start=len(records), cursor=previous, checkpoint_only=True)
+        if waiting_for_end or waiting_for_rewrite:
+            return TranscriptRead(
+                records=records, start=len(records), cursor=checkpoint, checkpoint_only=previous is not None
+            )
 
         selected: set[int] = set()
         for turn in edits:
@@ -427,13 +439,15 @@ class CursorTranscriptSource(TranscriptSource):
         )
 
     def _submission_turns(
-        self, path: Path, turns: list[Turn], acknowledged: set[str]
-    ) -> tuple[list[Turn], list[Turn], set[str]]:
+        self, path: Path, turns: list[Turn], content: list[tuple[int, str]], acknowledged: set[str]
+    ) -> tuple[list[Turn], list[Turn], set[str], bool]:
         if self._submissions_base is None:
-            return [], [], set()
+            return [], [], set(), False
         edits: list[Turn] = []
         waiting: list[Turn] = []
         receipts: set[str] = set()
+        waiting_for_end = False
+        transcript_has_end_markers = uses_end_markers(turns)
         for submission in read_submissions(self._submissions_base, self.session_id(path), path):
             ident = submission.path.stem
             if submission.path.suffix == ".json" and ident in acknowledged:
@@ -448,21 +462,30 @@ class CursorTranscriptSource(TranscriptSource):
             candidates = [
                 turn for turn in turns if turn.prompt == submission.prompt and turn.key not in submission.prior_turns
             ]
+            requires_end = submission.requires_end or transcript_has_end_markers
             if submission.turn is not None:
-                matched = [turn for turn in candidates if turn.key == submission.turn]
-                if not matched:
-                    waiting.extend(turn for turn in candidates if not turn.answered)
-                    continue
-                candidates = matched
+                candidates = self._match_bound_turn(candidates, submission.turn, content)
             if len(candidates) != 1:
                 continue
             turn = candidates[0]
-            if submission.path.suffix == ".json" and turn.answered:
+            completed = submission.path.suffix == ".json"
+            if completed and turn.is_ready(requires_end):
                 edits.append(turn)
+                receipts.add(ident)
+            elif completed and turn.end_status is not None:
+                # A terminal failure must not block later turns in this chat.
                 receipts.add(ident)
             else:
                 waiting.append(turn)
-        return edits, waiting, receipts
+                waiting_for_end |= completed and requires_end
+        return edits, waiting, receipts, waiting_for_end
+
+    @staticmethod
+    def _match_bound_turn(candidates: list[Turn], bound: str, content: list[tuple[int, str]]) -> list[Turn]:
+        exact = [turn for turn in candidates if turn.key == bound]
+        # An older receipt can contain a partial reply's digest. Keep it scoped
+        # to that exact prefix rather than matching by prompt text again.
+        return exact or [turn for turn in candidates if turn.extends(bound, content)]
 
     def timestamp(self, record: str) -> str | None:
         try:

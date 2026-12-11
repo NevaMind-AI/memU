@@ -12,6 +12,7 @@ _USER_QUERY = re.compile(
     r"(?:<timestamp>[^\n]*</timestamp>\s*)?<user_query>\s*"
     r"(?:\[t[0-9]+u\][ \t]*\r?\n)?([\s\S]*?)\s*</user_query>"
 )
+_NUMBERED_QUERY = re.compile(r"<user_query>\s*\[t[0-9]+u\][ \t]*\r?\n")
 
 
 def prompt_digest(prompt: str) -> str:
@@ -26,9 +27,30 @@ class Turn:
     key: str
     user_key: str
     answered: bool
+    end_status: str | None
+    numbered: bool
+
+    def is_ready(self, requires_end: bool) -> bool:
+        return self.answered and (not requires_end or self.end_status == "success")
+
+    def extends(self, fingerprint: str, content: list[tuple[int, str]]) -> bool:
+        """Recognize a receipt pinned to an earlier prefix of this reply."""
+        expected, _, _ = fingerprint.partition(":")
+        digest = hashlib.sha256()
+        for index, record in content:
+            if self.start <= index < self.end:
+                digest.update(record.encode("utf-8"))
+                digest.update(b"\n")
+                if digest.hexdigest() == expected:
+                    return True
+        return False
 
 
-def transcript_turns(records: list[tuple[int, str]], end: int) -> list[Turn]:
+def uses_end_markers(turns: list[Turn]) -> bool:
+    return any(turn.end_status is not None or turn.numbered for turn in turns)
+
+
+def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list[Turn]:
     """Hash conversation records, ignoring the volatile metadata between them."""
     turns: list[Turn] = []
     occurrences: Counter[str] = Counter()
@@ -37,7 +59,9 @@ def transcript_turns(records: list[tuple[int, str]], end: int) -> list[Turn]:
     digest = hashlib.sha256()
     answered = False
     user_key = ""
-    for index, record in records:
+    numbered = False
+    last_content = 0
+    for index, record in entries:
         entry = json.loads(record)
         if entry["role"] == "user":
             content = entry["message"]["content"]
@@ -49,7 +73,13 @@ def transcript_turns(records: list[tuple[int, str]], end: int) -> list[Turn]:
                 )
             if content.strip():
                 if prompt is not None:
-                    turns.append(_turn(start, index, prompt, digest.hexdigest(), user_key, answered, occurrences))
+                    status = _end_status(records[last_content + 1 : index])
+                    turns.append(
+                        _turn(
+                            start, index, prompt, digest.hexdigest(), user_key, answered, status, numbered, occurrences
+                        )
+                    )
+                numbered = bool(_NUMBERED_QUERY.search(content))
                 wrapped = _USER_QUERY.fullmatch(content.strip())
                 start, prompt = index, prompt_digest(wrapped[1] if wrapped else content)
                 user_key = hashlib.sha256(record.encode("utf-8")).hexdigest()
@@ -59,13 +89,41 @@ def transcript_turns(records: list[tuple[int, str]], end: int) -> list[Turn]:
             answered = True
         digest.update(record.encode("utf-8"))
         digest.update(b"\n")
+        last_content = index
     if prompt is not None:
-        turns.append(_turn(start, end, prompt, digest.hexdigest(), user_key, answered, occurrences))
+        status = _end_status(records[last_content + 1 :])
+        turns.append(
+            _turn(start, len(records), prompt, digest.hexdigest(), user_key, answered, status, numbered, occurrences)
+        )
     return turns
 
 
+def _end_status(records: list[str]) -> str | None:
+    for record in reversed(records):
+        if '"turn_ended"' not in record:
+            continue
+        try:
+            event = json.loads(record)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn_ended":
+            status = event.get("status")
+            return status if isinstance(status, str) else ""
+    return None
+
+
 def _turn(
-    start: int, end: int, prompt: str, fingerprint: str, user_key: str, answered: bool, occurrences: Counter[str]
+    start: int,
+    end: int,
+    prompt: str,
+    fingerprint: str,
+    user_key: str,
+    answered: bool,
+    end_status: str | None,
+    numbered: bool,
+    occurrences: Counter[str],
 ) -> Turn:
     occurrences[fingerprint] += 1
-    return Turn(start, end, prompt, f"{fingerprint}:{occurrences[fingerprint]}", user_key, answered)
+    return Turn(
+        start, end, prompt, f"{fingerprint}:{occurrences[fingerprint]}", user_key, answered, end_status, numbered
+    )

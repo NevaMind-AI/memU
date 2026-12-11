@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 from memu.hosts.cursor.turns import prompt_digest
 
 logger = logging.getLogger(__name__)
+_TRANSCRIPT_FLUSH_GRACE_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class Submission:
     prompt: str
     prior_turns: frozenset[str] | None
     turn: str | None
+    requires_end: bool
 
 
 def _session_dir(base: Path, session_id: str) -> Path:
@@ -52,15 +55,17 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
         return
     prompt_hash = prompt_digest(prompt)
     source = CursorTranscriptSource()
-    prior = source.submission_turn_keys(event["conversation_id"], event.get("transcript_path"), prompt_hash)
-    if prior is None:
+    snapshot = source.submission_turn_keys(event["conversation_id"], event.get("transcript_path"), prompt_hash)
+    if snapshot is None:
         return
+    prior, requires_end = snapshot
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_receipt(
         path,
         {
             "prompt_sha256": prompt_hash,
             "prior_turns": prior,
+            "requires_end": requires_end,
             "transcript_path": event.get("transcript_path"),
         },
     )
@@ -76,25 +81,28 @@ def _write_receipt(path: Path, receipt: dict[str, Any]) -> None:
         Path(temp).unlink(missing_ok=True)
 
 
-def finish_prompt(base: Path, event: dict[str, Any]) -> None:
+def finish_prompt(base: Path, event: dict[str, Any]) -> Path | None:
     path = _pending_path(base, event)
     if path is None:
-        return
+        return None
     if event.get("status") != "completed":
         path.unlink(missing_ok=True)
-        return
+        return None
     with contextlib.suppress(FileNotFoundError):
         try:
             receipt = json.loads(path.read_text(encoding="utf-8"))
         except (UnicodeError, json.JSONDecodeError):
             logger.warning("invalid Cursor submission receipt: %s", path)
-            return
+            return None
         if not isinstance(receipt, dict) or not isinstance(receipt.get("prompt_sha256"), str):
             logger.warning("invalid Cursor submission receipt: %s", path)
-            return
+            return None
         _bind_completed_turn(event["conversation_id"], receipt)
-        _write_receipt(path.with_suffix(".json"), receipt)
+        completed = path.with_suffix(".json")
+        _write_receipt(completed, receipt)
         path.unlink(missing_ok=True)
+        return completed
+    return None
 
 
 def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
@@ -104,12 +112,37 @@ def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
     if not isinstance(prior, list):
         return
     source = CursorTranscriptSource()
-    keys = source.submission_turn_keys(
-        session_id, receipt.get("transcript_path"), receipt["prompt_sha256"], answered_only=True
+    snapshot = source.submission_turn_keys(
+        session_id,
+        receipt.get("transcript_path"),
+        receipt["prompt_sha256"],
+        completed_only=True,
+        requires_end=receipt.get("requires_end") is True,
     )
-    changed = set(keys or ()) - set(prior)
+    if snapshot is None:
+        return
+    keys, requires_end = snapshot
+    receipt["requires_end"] = requires_end
+    changed = set(keys) - set(prior)
     if len(changed) == 1:
         receipt["turn"] = changed.pop()
+
+
+def wait_for_transcript(path: Path, session_id: str, *, timeout: float = _TRANSCRIPT_FLUSH_GRACE_SECONDS) -> None:
+    """Give a detached stop worker time to see a transcript still being flushed."""
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("prompt_sha256"), str):
+        return
+    deadline = time.monotonic() + timeout
+    while "turn" not in receipt and path.is_file():
+        _bind_completed_turn(session_id, receipt)
+        remaining = deadline - time.monotonic()
+        if "turn" in receipt or remaining <= 0:
+            return
+        time.sleep(min(0.05, remaining))
 
 
 def receipt_sessions(base: Path) -> set[str]:
@@ -134,7 +167,9 @@ def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[
             prior = receipt.get("prior_turns")
             keys = frozenset(key for key in prior if isinstance(key, str)) if isinstance(prior, list) else None
             turn = receipt.get("turn")
-            yield Submission(path, digest, keys, turn if isinstance(turn, str) else None)
+            yield Submission(
+                path, digest, keys, turn if isinstance(turn, str) else None, receipt.get("requires_end") is True
+            )
         except FileNotFoundError:
             # A stop hook may move a pending receipt while this scan is running.
             continue

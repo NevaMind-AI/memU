@@ -76,6 +76,14 @@ def launch_background(args: argparse.Namespace) -> Path:
     layout = Layout.default("cursor", args.base_dir)
     layout.base.mkdir(parents=True, exist_ok=True)
     log_path = worker.new_log_path(layout.base).resolve()
+    completion_args = []
+    if receipt := getattr(args, "completion_receipt", None):
+        completion_args = [
+            "--completion-receipt",
+            str(receipt.resolve()),
+            "--completion-session",
+            args.completion_session,
+        ]
     subprocess.Popen(  # noqa: S603
         [
             sys.executable,
@@ -90,6 +98,7 @@ def launch_background(args: argparse.Namespace) -> Path:
             agent,
             "--log-path",
             str(log_path),
+            *completion_args,
         ],
         cwd=layout.base,
         env=dict(os.environ),
@@ -117,7 +126,8 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
             return 0
         if event.get("hook_event_name") == "stop":
             try:
-                submissions.finish_prompt(Path(args.base_dir).expanduser(), event)
+                args.completion_receipt = submissions.finish_prompt(Path(args.base_dir).expanduser(), event)
+                args.completion_session = conversation_id
             except OSError as exc:
                 print(f"memU Cursor submission receipt failed: {exc}", file=sys.stderr)
         log_path = launch_background(args)
@@ -143,6 +153,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     for name in ("base-dir", "session-dir", "agent", "log-path"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--completion-receipt", type=Path)
+    parser.add_argument("--completion-session")
     args = parser.parse_args()
     code = 1
     with (
@@ -151,6 +163,8 @@ def main() -> int:
         contextlib.redirect_stderr(log),
     ):
         try:
+            if args.completion_receipt is not None and args.completion_session:
+                submissions.wait_for_transcript(args.completion_receipt, args.completion_session)
             code = run(
                 SPEC,
                 [

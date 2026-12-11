@@ -895,6 +895,42 @@ def _cursor_turn(prompt: str, answer: str) -> list[dict[str, object]]:
     ]
 
 
+@pytest.mark.parametrize("append", [False, True])
+def test_cursor_stop_waits_for_all_reply_records(tmp_path: pathlib.Path, *, append: bool) -> None:
+    original = _cursor_turn("Cedar uses npm.", "Noted.")
+    revised = _cursor_turn("Cedar uses pnpm.", "pnpm is the default.")
+    partial = {"role": "assistant", "message": {"content": "Checking the project settings."}}
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    committed = json.loads(manifest.read_text(encoding="utf-8"))[source.key(path)]["content_sha256"]
+    event = {"conversation_id": "session", "generation_id": "revision", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, "Cedar uses pnpm.")
+    prefix = original if append else []
+    _cursor_session(tmp_path, "session", [*prefix, revised[0], partial], 2000)
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+
+    # Even when a worker runs immediately, the partial reply is not consumed.
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+    assert json.loads(manifest.read_text(encoding="utf-8"))[source.key(path)]["content_sha256"] == committed
+
+    _cursor_session(tmp_path, "session", [*prefix, revised[0], partial, revised[1]], 3000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*prefix, revised[0], partial, *revised[1:]], 4000)
+    for _ in range(2):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [
+            _line(row) for row in (revised[0], partial, revised[1])
+        ]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
 def test_cursor_late_stop_does_not_replay_a_committed_turn(tmp_path: pathlib.Path) -> None:
     first = _cursor_turn("Use Yarn.", "Noted.")
     appended = _cursor_turn("Use npm now.", "Noted.")
