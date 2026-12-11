@@ -14,12 +14,26 @@ if TYPE_CHECKING:
     from memu.app.settings import EmbeddingConfig
 
 
+def _resolve_api_key(cfg: EmbeddingConfig) -> str:
+    """Resolve an env-var name in ``cfg.api_key`` to its value.
+
+    The field default and per-provider defaults are env-var *names*
+    (``OPENAI_API_KEY``, ``JINA_API_KEY``, ...), and ``memu --api-key`` accepts
+    a value or a name. Resolve through the shared config lookup (process
+    environment, then the dotenv carrier); a value that matches no variable
+    passes through unchanged as the literal credential.
+    """
+    from memu.env import env as memu_env
+
+    return memu_env(cfg.api_key, cfg.api_key) or cfg.api_key
+
+
 def _build_sdk_client(cfg: EmbeddingConfig) -> Any:
     from memu.embedding.openai_sdk import OpenAIEmbeddingSDKClient
 
     return OpenAIEmbeddingSDKClient(
         base_url=cfg.base_url,
-        api_key=cfg.api_key,
+        api_key=_resolve_api_key(cfg),
         embed_model=cfg.embed_model,
         batch_size=cfg.embed_batch_size,
     )
@@ -30,7 +44,7 @@ def _build_httpx_client(cfg: EmbeddingConfig) -> Any:
 
     return HTTPEmbeddingClient(
         base_url=cfg.base_url,
-        api_key=cfg.api_key,
+        api_key=_resolve_api_key(cfg),
         embed_model=cfg.embed_model,
         provider=cfg.provider,
         endpoint_overrides=cfg.endpoint_overrides,
