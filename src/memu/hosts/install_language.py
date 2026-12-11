@@ -14,6 +14,7 @@ _EN = {
     "   pi：{path}": "   pi: {path}",
     "未在 PATH 中找到 pi；请在可运行 pi 的终端中重新安装 memU。": "pi was not found on PATH; rerun memU installation in a terminal where pi is available.",
     "另一个 pi 扩展安装正在运行，请稍后重试。": "Another pi extension installation is running; retry later.",
+    "配置并检查 Hermes hooks": "Configuring and checking Hermes hooks",
     "pi 扩展回读验证失败，请重新运行安装。": "pi extension readback verification failed; rerun installation.",
     "在 pi 中运行 /reload 或重新打开会话，启用自动检索和后台记忆。": "Run /reload in pi or open a new session to enable automatic retrieval and background memory.",
     "配置并检查 Cursor hooks": "Configuring and checking Cursor hooks",

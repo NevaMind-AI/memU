@@ -141,6 +141,8 @@ extracted = 0.58
 | `telemetry.base_url` / `telemetry.spool` | `MEMU_EVENTS_BASE_URL` / `MEMU_EVENTS_SPOOL` |
 | `debug` | `MEMU_DEBUG` |
 | `hosts.cowork.roots` | `MEMU_COWORK_ROOTS`（TOML 中使用路径数组） |
+| `hosts.hermes.recall_sync` | `MEMU_HERMES_RECALL_SYNC`（默认 `false`：异步预取下一轮注入；设为 `true` 改为当轮同步注入） |
+| `hosts.{pi,cursor,openclaw,workbuddy}.recall_sync` | `MEMU_{PI,CURSOR,OPENCLAW,WORKBUDDY}_RECALL_SYNC` |
 | `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
 | —（工作区路径） | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR`（覆盖共享镜像根目录 `~/.memu` 与按次暂存根目录 `~/.memu/runs`） |
 

@@ -1,13 +1,17 @@
 """``memu-hermes`` — the Hermes Agent host adapter's command-line surface.
 
 The shared host-adapter verbs handle retrieval and session processing. Hermes
-installs on-demand retrieval in a managed SOUL.md block.
+installs native shell hooks (`pre_llm_call` for automatic retrieval with
+``recall_sync = false`` async prefetch default, and `on_session_end` for
+detached memorization) and removes legacy ``SOUL.md`` / ``skills/memu-retrieve``
+instructions during installation.
 
 Usage:
-    memu-hermes install              # configure backend and patch SOUL.md
-    memu-hermes uninstall            # remove managed instructions and legacy plugin
+    memu-hermes install              # configure backend, install hooks, clean legacy artifacts
+    memu-hermes uninstall            # remove memU hooks, legacy instructions, and legacy plugin
+    memu-hermes recall-settings      # inspect hosts.hermes.recall_sync (default false)
     memu-hermes retrieve "<query>"    # retrieve memory manually
-    memu-hermes install-instruction   # the inject seam — write the retrieve instruction into SOUL.md
+    memu-hermes remove-instruction   # remove legacy SOUL.md / memu-retrieve artifacts
     memu-hermes prepare               # slice new sessions into job files
     memu-hermes verify-resources      # filter the touched-file log (run by a job)
     memu-hermes commit                # submit what the agent produced back to memU

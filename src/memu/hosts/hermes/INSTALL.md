@@ -1,6 +1,6 @@
 # Install memU for Hermes Agent
 
-<!-- memu-hermes-install: soul-v1 -->
+<!-- memu-hermes-install: hook-v1 -->
 <!-- {{task_name}} | {{former_task_names}} | {{all_task_names}} -->
 
 Install Hermes and make `hermes` available on PATH, then run:
@@ -10,59 +10,58 @@ memu-hermes install --non-interactive --language en
 ```
 
 The installer checks CLI availability, configures and checks the memory backend,
-registers an `on_session_end` shell hook for detached memorization, and verifies
-that Hermes recognizes the hook. It then cleans verified legacy Windows schedules,
-removes a legacy managed memU plugin when present, and installs the complete
-retrieval procedure in one managed SOUL.md block. It reads the instruction and
-hook configuration back before reporting success. Repeating
-installation updates the block in place while preserving other SOUL.md content.
-The integration patches the instruction file and uses subprocess CLI commands;
-it does not load Hermes's Python modules or require Hermes v0.23.1.
+registers `on_session_end` (detached memorization) and `pre_llm_call` (automatic
+retrieval) shell hooks, approves only those exact event/command pairs in
+`shell-hooks-allowlist.json`, and verifies that Hermes recognizes both hooks. It
+then cleans verified legacy Windows schedules, removes a legacy managed
+`memu-memory` plugin when present, and removes verified owned retrieval
+instructions from `SOUL.md` and `skills/memu-retrieve/`. Repeating installation
+updates hook configuration in place while preserving unrelated hooks, approvals,
+and user `SOUL.md` content. The integration uses Hermes CLI commands and native
+shell hooks; it does not load Hermes's Python modules.
 
 For a new backend, pass `--backend cloud --cloud-api-key <key>` or
 `--backend local --db <absolute-path>` with embedding settings. See
 `memu-hermes install --help`.
 
-## Active profile and SOUL.md
+## Active profile
 
 All paths use the shared `hermes_home()` resolver. Hermes-launched subprocesses
 inherit the selected profile through `HERMES_HOME`, which takes precedence.
 Otherwise the platform default is `%LOCALAPPDATA%\hermes` on Windows and
 `~/.hermes` on Linux/macOS. Windows falls back to
 `%USERPROFILE%\AppData\Local\hermes` if LOCALAPPDATA is absent.
-`HERMES_DATA_DIR_SUFFIX` applies to platform defaults. The CLI resolves the home
-when invoked; SOUL.md is always relative to that home.
+`HERMES_DATA_DIR_SUFFIX` applies to platform defaults.
 
-Start a fresh Hermes session to load the updated SOUL.md. If a legacy plugin was
+Start a fresh Hermes session to load the updated hooks. If a legacy plugin was
 removed, restart running Hermes processes to unload its callbacks. Installation
 reports `restart_required=true`; it does not claim live gateway activation.
 
-## On-demand retrieval
+## Automatic retrieval (`pre_llm_call`) and `recall_sync`
 
-The agent decides whether prior preferences, decisions, or project history can
-resolve missing information. Greetings and self-contained tasks normally need
-no retrieval. The agent reads the whole request, forms a short query, and runs
-`memu-hermes retrieve "<query>"` as an ordinary tool call. It uses applicable
-results to continue the original task; empty or failed retrieval does not justify
-inventing prior decisions. The tool UI may display the result and the agent may
-wait for it. No separate extraction-model call is involved.
+Hermes registers a `pre_llm_call` shell hook that runs `memu-hermes prompt-hook`
+and injects relevant memories before the LLM call on the wire copy without
+mutating stored transcripts. Within one Hermes `turn_id`, repeated tool-loop
+LLM calls are deduplicated so retrieval runs at most once per turn.
 
-To manage only the instruction with an already-configured backend:
+By default, `hosts.hermes.recall_sync` (`MEMU_HERMES_RECALL_SYNC`) is **`false`**:
 
-```sh
-memu-hermes install-instruction --dry-run
-memu-hermes install-instruction
-memu-hermes remove-instruction
-```
-
-Default-path instruction installation removes a verified packaged legacy
-`memu-retrieve` skill after writing the inline procedure. Edited skills, extra
-files, or linked paths are preserved and require ownership review; full install
-and uninstall check this before changing lifecycle integration. `--path` can target a separate SOUL.md
-without cleaning another profile's skills. Full `install` also handles legacy
-plugin and schedule migration; `install-instruction` only patches instructions.
+- Each turn immediately consumes any prefetched result cached by the previous
+  turn without blocking waiting on network or embedding calls, then spawns a
+  detached `prefetch` worker for the current prompt so it is ready on the next
+  turn.
+- Set `MEMU_HERMES_RECALL_SYNC=true` (or `[hosts.hermes] recall_sync = true` in
+  `~/.memu/settings.toml`) to switch to synchronous per-turn injection.
+- Inspect the active setting with `memu-hermes recall-settings`. Direct manual
+  queries remain available via `memu-hermes retrieve "<query>"`.
 
 ## Legacy cleanup
+
+Installation inspects `SOUL.md` and `skills/memu-retrieve` ownership before
+making lifecycle changes and automatically removes verified memU-owned blocks and
+skills. Edited skills, edited managed blocks, extra files, or linked paths are
+preserved and block cleanup for manual inspection; `uninstall` performs the same
+verification and cleanup.
 
 On Windows, install and uninstall inspect tasks under `\memU\` using recognized
 task names, expected PowerShell wrapper action, and working directory. Errors
@@ -89,10 +88,11 @@ exit and report its diagnostic.
 ## Memorization
 
 Installation registers one managed `on_session_end` shell command in the profile's
-`hooks` configuration and approves only that exact event/command pair using
-Hermes's documented shell-hook allowlist. Other hooks and approvals are preserved;
-no global auto-accept setting is enabled. Hermes versions without shell-hook or
-structured CLI support fail the relevant operation instead of reporting success.
+`hooks` configuration alongside `pre_llm_call`, approving only those exact
+event/command pairs in `shell-hooks-allowlist.json`. Other hooks and approvals
+are preserved; no global auto-accept setting is enabled. Hermes versions without
+shell-hook or structured CLI support fail the relevant operation instead of
+reporting success.
 
 A completed, non-failed, non-interrupted turn starts a detached memU worker. The
 callback does not wait for prepare, model processing, or commit. The shared
@@ -106,4 +106,4 @@ configured Hermes provider.
 The CLI worker clears inherited user session identity, sets `MEMU_BRIDGING_RUN=1`,
 and uses `prepare`, ordered self-evolve jobs, and `commit`. Explicit `hook-run`
 uses the same admission and worker identity path. See `memu-hermes docs task` for
-bridging details. Autonomous retrieval coverage still requires broader evaluation.
+bridging details.
