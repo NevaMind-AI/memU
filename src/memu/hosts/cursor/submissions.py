@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from memu.hosts.cursor.turns import match_submission_identity, prompt_digest
+from memu.hosts.cursor.turns import NS_PER_MINUTE, match_submission_identity, prompt_digest
 
 logger = logging.getLogger(__name__)
 _TRANSCRIPT_FLUSH_GRACE_SECONDS = 3.0
@@ -29,6 +29,7 @@ class Submission:
     requires_end: bool
     submitted_ns: int
     observed_number: int | None
+    observed_users: frozenset[str] | None
 
 
 def _session_dir(base: Path, session_id: str) -> Path:
@@ -59,19 +60,22 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
     prompt_hash = prompt_digest(prompt)
     submitted_ns = time.time_ns()
     source = CursorTranscriptSource()
-    snapshot = source.submission_snapshot(event["conversation_id"], event.get("transcript_path"), prompt_hash)
+    snapshot = source.submission_snapshot(event["conversation_id"], event.get("transcript_path"))
     if snapshot is None:
         return
-    prior, requires_end, observed_number = snapshot
+    turns, requires_end, observed_number = snapshot
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_receipt(
         path,
         {
             "prompt_sha256": prompt_hash,
-            "prior_turns": [turn.key for turn in prior],
+            "prior_turns": [turn.key for turn in turns if turn.prompt == prompt_hash],
             "requires_end": requires_end,
             "submitted_ns": submitted_ns,
             "observed_number": observed_number,
+            "observed_users": sorted({
+                turn.user_key for turn in turns if turn.prompt_minute == submitted_ns // NS_PER_MINUTE
+            }),
             "transcript_path": event.get("transcript_path"),
         },
     )
@@ -118,14 +122,14 @@ def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
     if not isinstance(prior, list):
         return
     source = CursorTranscriptSource()
-    snapshot = source.submission_snapshot(session_id, receipt.get("transcript_path"), receipt["prompt_sha256"])
+    snapshot = source.submission_snapshot(session_id, receipt.get("transcript_path"))
     if snapshot is None:
         return
     turns, has_end_markers, _ = snapshot
     requires_end = receipt.get("requires_end") is True or has_end_markers
     receipt["requires_end"] = requires_end
     identity = receipt.get("identity")
-    candidates = [turn for turn in turns if turn.key not in prior]
+    candidates = [turn for turn in turns if turn.prompt == receipt["prompt_sha256"] and turn.key not in prior]
     if isinstance(identity, str):
         candidates = match_submission_identity(candidates, identity)
     if len(candidates) != 1:
@@ -156,6 +160,15 @@ def wait_for_transcript(path: Path, session_id: str, *, timeout: float = _TRANSC
         time.sleep(min(0.05, remaining))
 
 
+def discard_delivered_receipts(base: Path, session_id: str, delivered: set[str]) -> None:
+    """Remove completed receipts whose generations have a durable native cursor."""
+    keys = {prompt_digest(generation) for generation in delivered}
+    for path in _session_dir(base, session_id).glob("*.json"):
+        if path.stem in keys:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
 def receipt_sessions(base: Path) -> set[str]:
     return {path.parent.name for path in (base / ".cursor-submissions").glob("*/*.json")}
 
@@ -181,6 +194,7 @@ def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[
             identity = receipt.get("identity")
             submitted = receipt.get("submitted_ns")
             observed = receipt.get("observed_number")
+            users = receipt.get("observed_users")
             yield Submission(
                 path=path,
                 prompt=digest,
@@ -190,6 +204,9 @@ def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[
                 requires_end=receipt.get("requires_end") is True,
                 submitted_ns=submitted if isinstance(submitted, int) else 0,
                 observed_number=observed if isinstance(observed, int) else None,
+                observed_users=frozenset(key for key in users if isinstance(key, str))
+                if isinstance(users, list)
+                else None,
             )
         except FileNotFoundError:
             # A stop hook may move a pending receipt while this scan is running.

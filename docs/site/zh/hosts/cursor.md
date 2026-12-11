@@ -16,6 +16,8 @@ retrieve 命令完成后，工具输出进入上下文。Agent 在组织或继�
 
 安装指南通过 standalone `cursor-agent` CLI 配置 bridging 任务来处理会话历史。该任务按配置的计划写入记忆，不向当前对话注入上下文。新对话内容只有在处理和提交完成后才能检索。
 
+对于受支持的 Cursor 本地会话，memU 按会话中保存的提交顺序读取。IDE 和独立 Agent 窗口显示同一会话时，memU 只处理一次。
+
 ## 激活与验证 {#verify}
 
 ```sh

@@ -16,6 +16,8 @@ This depends on Cursor loading the project's `AGENTS.md` and the agent following
 
 The installation guide configures a bridging task to process session history using the standalone `cursor-agent` CLI. That task writes memory on its configured schedule; it does not inject context into the active conversation. New conversation content is searchable only after processing and commit complete.
 
+For supported local Cursor sessions, memU follows the saved conversation's submission order across the IDE and Agents Window. The two windows can show the same conversation, which is processed once.
+
 ## Activate and verify {#verify}
 
 ```sh

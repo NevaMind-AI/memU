@@ -7,12 +7,35 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 _USER_QUERY = re.compile(
     r"(?:<timestamp>[^\n]*</timestamp>\s*)?<user_query>\s*"
     r"(?:\[t[0-9]+u\][ \t]*\r?\n)?([\s\S]*?)\s*</user_query>"
 )
 _NUMBERED_QUERY = re.compile(r"<user_query>\s*\[t([0-9]{1,12})u\][ \t]*\r?\n")
+
+_TIMESTAMP_QUERY = re.compile(
+    r"^<timestamp>[^,\n]+, ([A-Za-z]{3} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M) "
+    r"\(UTC(?:([+-])(\d{1,2})(?::([0-5]\d))?)?\)</timestamp>"
+)
+NS_PER_MINUTE = 60_000_000_000
+
+
+def _prompt_minute(text: str) -> int | None:
+    """Read the agent's minute-resolution prompt time, including its UTC offset."""
+    match = _TIMESTAMP_QUERY.match(text)
+    if match is None:
+        return None
+    local, sign, hours, minutes = match.groups()
+    try:
+        instant = datetime.strptime(local, "%b %d, %Y, %I:%M %p").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    offset = int(hours or "0") * 60 + int(minutes or "0")
+    if offset >= 24 * 60:
+        return None
+    return int(instant.timestamp()) // 60 + (offset if sign == "-" else -offset)
 
 
 def prompt_digest(prompt: str) -> str:
@@ -30,6 +53,7 @@ class Turn:
     answered: bool
     end_status: str | None
     number: int | None
+    prompt_minute: int | None
 
     @property
     def numbered(self) -> bool:
@@ -73,6 +97,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
     answered = False
     user_key = ""
     number: int | None = None
+    minute: int | None = None
     last_content = -1
 
     def close(active_prompt: str, end: int, status: str | None) -> None:
@@ -89,6 +114,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
                 answered,
                 status,
                 number,
+                minute,
             )
         )
 
@@ -105,6 +131,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
                 numbered = _NUMBERED_QUERY.search(text)
                 number = int(numbered[1]) if numbered else None
                 wrapped = _USER_QUERY.fullmatch(text)
+                minute = _prompt_minute(text) if wrapped is not None and number is None else None
                 start, prompt = index, prompt_digest(wrapped[1] if wrapped else text)
                 user_key = hashlib.sha256(record.encode("utf-8")).hexdigest()
                 prompts[user_key] += 1

@@ -83,7 +83,7 @@ def prepare_transcripts(
         if source.session_id(path) in skip:
             continue
         key = source.key(path)
-        previous = manifest.get(key)
+        previous = source.previous_cursor(path, manifest)
 
         try:
             read = source.read_incremental(path, previous)
@@ -97,7 +97,7 @@ def prepare_transcripts(
             observed[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
         elif read.changed and len(pending) < max_jobs:
             pending.append((path, key, read))
-        elif not read.changed and previous is not None:
+        elif not read.changed and previous is not None and not read.retry_later:
             # Already recorded and unchanged; older sessions in this region cannot be newer.
             stopped_regions.add(region)
 

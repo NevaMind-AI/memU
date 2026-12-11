@@ -27,8 +27,16 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
-from memu.hosts.cursor.submissions import Submission, read_submissions, receipt_sessions
-from memu.hosts.cursor.turns import Turn, match_submission_identity, prompt_digest, transcript_turns, uses_end_markers
+from memu.hosts.cursor.ordered import OrderedTurn, read_ordered_turns, records_for_turn, supports_native_order
+from memu.hosts.cursor.submissions import Submission, discard_delivered_receipts, read_submissions, receipt_sessions
+from memu.hosts.cursor.turns import (
+    NS_PER_MINUTE,
+    Turn,
+    match_submission_identity,
+    prompt_digest,
+    transcript_turns,
+    uses_end_markers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +81,38 @@ def _parse_epoch_seconds(value: object) -> float:
     return 0.0
 
 
+def _reply_fingerprint(records: list[str]) -> str | None:
+    text: list[str] = []
+    for row in records:
+        try:
+            record = json.loads(row)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict) or record.get("role") != "assistant":
+            continue
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str):
+            text.append(content)
+        elif isinstance(content, list):
+            text.extend(
+                block["text"]
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+            )
+    normalized = " ".join(" ".join(text).split())
+    return prompt_digest(normalized) if normalized else None
+
+
+def _exchange_fingerprint(prompt_hash: str, records: list[str]) -> str | None:
+    reply = _reply_fingerprint(records)
+    return f"{prompt_hash}:{reply}" if reply is not None else None
+
+
+def _native_checkpoint_token(checkpoint: dict[str, object]) -> str:
+    return f"{checkpoint.get('native_through_ms')}:{checkpoint.get('native_export_anchor')}"
+
+
 def _checkpoint_set(checkpoint: dict[str, object], key: str) -> set[str]:
     values = checkpoint.get(key)
     return {value for value in values if isinstance(value, str)} if isinstance(values, list) else set()
@@ -113,6 +153,47 @@ def _resume_offset(
 
 
 @dataclass(frozen=True)
+class _DeliveredTurn:
+    """Last delivered timestamped prompt and its position in the transcript."""
+
+    identity: str
+    position: int
+    minute: int
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint: dict[str, object]) -> _DeliveredTurn | None:
+        value = checkpoint.get("unnumbered_tail")
+        if not isinstance(value, dict):
+            return None
+        identity, position, minute = value.get("identity"), value.get("position"), value.get("minute")
+        if isinstance(identity, str) and type(position) is int and position > 0 and type(minute) is int:
+            return cls(identity, position, minute)
+        return None
+
+    def checkpoint(self) -> dict[str, object]:
+        return {"identity": self.identity, "position": self.position, "minute": self.minute}
+
+
+def _delivered_turn(
+    checkpoint: dict[str, object], turns: list[Turn], handled: set[str], verified_offset: int
+) -> _DeliveredTurn | None:
+    saved = _DeliveredTurn.from_checkpoint(checkpoint)
+    if saved is not None:
+        return saved
+    # Fill in the boundary when upgrading an existing verified checkpoint.
+    for position in range(len(turns), 0, -1):
+        turn = turns[position - 1]
+        if (
+            turn.end <= verified_offset
+            and turn.key in handled
+            and turn.prompt_minute is not None
+            and turn.is_ready(requires_end=True)
+        ):
+            return _DeliveredTurn(turn.identity, position, turn.prompt_minute)
+    return None
+
+
+@dataclass(frozen=True)
 class _WaitingTurn:
     turn: Turn
     receipt: str
@@ -128,9 +209,28 @@ class _SubmissionRead:
     retired: set[str] = field(default_factory=set)
 
 
-def _is_older_submission(submission: Submission, turn: Turn, checkpoint: dict[str, object]) -> bool:
+def _is_older_submission(
+    submission: Submission,
+    turn: Turn,
+    checkpoint: dict[str, object],
+    tail: _DeliveredTurn | None,
+    anchor: Turn | None,
+) -> bool:
     if 0 < submission.submitted_ns < _checkpoint_int(checkpoint, "submitted_through", 0):
         return True
+    if tail is not None and turn.prompt_minute is not None and submission.submitted_ns > 0:
+        submitted_minute = submission.submitted_ns // NS_PER_MINUTE
+        if submitted_minute < tail.minute:
+            return True
+        # The log only has minute precision. If both turns landed in that
+        # minute, also check their order and what was visible before submission.
+        if (
+            submitted_minute == tail.minute
+            and anchor is not None
+            and submission.observed_users is not None
+            and anchor.user_key not in submission.observed_users
+        ):
+            return True
     number = _checkpoint_int(checkpoint, "numbered_through", -1)
     # A newer turn can be processed without a hook. The older receipt's
     # before-submit snapshot tells us whether that later turn was already visible.
@@ -143,22 +243,40 @@ def _is_older_submission(submission: Submission, turn: Turn, checkpoint: dict[st
 
 
 def _unhooked_suffix(
-    turns: list[Turn], checkpoint: dict[str, object], start: int, handled: set[str], excluded: set[str]
+    turns: list[Turn],
+    checkpoint: dict[str, object],
+    start: int,
+    handled: set[str],
+    excluded: set[str],
+    tail: _DeliveredTurn | None,
 ) -> list[Turn]:
     previous_number = _checkpoint_int(checkpoint, "numbered_through", -1)
     anchor = max(
         (turn.end for turn in turns if turn.user_key == checkpoint.get("last_delivered_user") and turn.key in handled),
         default=-1,
     )
+    rewrite_minute = next((turn.prompt_minute for turn in turns if turn.key not in handled), None)
     return [
         turn
-        for turn in turns
+        for position, turn in enumerate(turns, start=1)
         if turn.start < start
         and turn.key not in handled
         and turn.identity not in excluded
         and (
             (previous_number >= 0 and turn.number is not None and turn.number > previous_number)
             or (turn.number is None and anchor >= 0 and turn.start >= anchor)
+            # An edit may replace the anchor and truncate the old branch.
+            # A later timestamp then identifies appends even at reused slots.
+            or (
+                anchor < 0
+                and tail is not None
+                and turn.prompt_minute is not None
+                and turn.prompt_minute >= tail.minute
+                and (
+                    position > tail.position
+                    or (rewrite_minute is not None and turn.prompt_minute > max(tail.minute, rewrite_minute))
+                )
+            )
         )
     ]
 
@@ -171,13 +289,22 @@ def _save_turn_order(
     selected: set[int],
     start: int,
     submissions: _SubmissionRead,
+    tail: _DeliveredTurn | None,
 ) -> None:
     numbered = _checkpoint_int(checkpoint, "numbered_through", -1)
-    for turn in turns:
-        if turn.number is None or turn.identity in excluded or not turn.is_ready(requires_end=True):
+    for position, turn in enumerate(turns, start=1):
+        if turn.identity in excluded or not turn.is_ready(requires_end=True):
             continue
-        if turn.end > start or turn.start in selected:
+        if turn.end <= start and turn.start not in selected:
+            continue
+        if turn.number is not None:
             numbered = max(numbered, turn.number)
+        if turn.prompt_minute is not None and (
+            tail is None or (turn.prompt_minute, position) >= (tail.minute, tail.position)
+        ):
+            tail = _DeliveredTurn(turn.identity, position, turn.prompt_minute)
+    if tail is not None:
+        cursor["unnumbered_tail"] = tail.checkpoint()
     if numbered >= 0:
         cursor["numbered_through"] = numbered
     submitted = max(
@@ -194,12 +321,21 @@ def _excluded_turns(turns: list[Turn], retired: set[str], edits: list[Turn]) -> 
         return set()
     retired_records = {identity.rsplit(":", 1)[0] for identity in retired}
     confirmed = {turn.identity for turn in edits}
-    # A repeated numbered record can be a copy of a retired generation. An
-    # independently confirmed submission can still reuse the same raw prompt.
-    return retired | {
+    retired_replies = {
+        turn.key.rsplit(":", 1)[0]
+        for turn in turns
+        if turn.identity in retired and turn.prompt_minute is not None and turn.is_ready(requires_end=True)
+    }
+    # Numbered prompts identify a recorded generation. For unnumbered
+    # prompts in the same minute, only exclude exact copies of retired replies.
+    return (retired - confirmed) | {
         turn.identity
         for turn in turns
-        if turn.numbered and turn.user_key in retired_records and turn.identity not in confirmed
+        if turn.identity not in confirmed
+        and (
+            (turn.numbered and turn.user_key in retired_records)
+            or (turn.prompt_minute is not None and turn.key.rsplit(":", 1)[0] in retired_replies)
+        )
     }
 
 
@@ -281,9 +417,22 @@ class CursorTranscriptSource(TranscriptSource):
         composer_db: str | Path | None = None,
         *,
         submissions_base: Path | None = None,
+        daemon_root: Path | None = None,
     ) -> None:
         target = Path(os.path.expanduser(str(session_dir)))
         self._composer_paths: dict[Path, str] = {}
+        self._native_paths: dict[str, Path] = {}
+        self._unsupported_native_sessions: set[str] = set()
+        self._native_aliases: dict[str, Path] = {}
+        self._native_roots = (
+            (daemon_root,)
+            if daemon_root is not None
+            else tuple(Path.home() / root / "agent-host-daemon" for root in (".cursor", ".grok"))
+            if target == Path(os.path.expanduser(SESSION_DIR))
+            and composer_db is None
+            and not (os.environ.get("CURSOR_STATE_DB") or os.environ.get("CURSOR_USER_DATA_DIR"))
+            else ()
+        )
         self._submissions_base = submissions_base
         self._receipt_sessions: set[str] = set()
         if target.suffix.casefold() in {".vscdb", ".db", ".sqlite"} or (
@@ -314,11 +463,15 @@ class CursorTranscriptSource(TranscriptSource):
         self._submissions_base = base
 
     def exists(self) -> bool:
-        return (self._jsonl_enabled and self._root.is_dir()) or (
-            self._composer_db is not None and self._composer_db.is_file()
+        return (
+            any((root / "sessions").is_dir() for root in self._native_roots)
+            or (self._jsonl_enabled and self._root.is_dir())
+            or (self._composer_db is not None and self._composer_db.is_file())
         )
 
     def scan_region(self, path: Path) -> str:
+        if self._is_native(path):
+            return f"native:{path.parent.name}"
         if self._needs_receipts(path):
             # A receipt can arrive without changing transcript mtime. A quiet
             # session must not stop scanning the other receipt-bearing chats.
@@ -328,13 +481,42 @@ class CursorTranscriptSource(TranscriptSource):
     def _needs_receipts(self, path: Path) -> bool:
         return prompt_digest(self.session_id(path)) in self._receipt_sessions
 
+    def _is_native(self, path: Path) -> bool:
+        return self._native_paths.get(path.parent.name) == path
+
     def key(self, path: Path) -> str:
+        if self._is_native(path):
+            return f"native/{path.parent.name}"
         composer_id = self._composer_paths.get(path)
         if composer_id is not None:
             return f"composer/{composer_id}"
         return super().key(path)
 
+    def previous_cursor(self, path: Path, manifest: dict[str, dict[str, object]]) -> dict[str, object] | None:
+        session_id = self.session_id(path)
+        native = manifest.get(f"native/{session_id}")
+        legacy = self._legacy_cursor(path, manifest)
+        if native is None:
+            return legacy
+        if (
+            legacy is not None
+            and legacy.get("fallback_from_native") == _native_checkpoint_token(native)
+            and (self._is_native(path) or session_id in self._unsupported_native_sessions)
+        ):
+            return legacy
+        return native
+
+    def _legacy_cursor(self, path: Path, manifest: dict[str, dict[str, object]]) -> dict[str, object] | None:
+        if self._is_native(path):
+            alias = self._native_aliases.get(path.parent.name)
+            if alias is not None and super().key(alias) in manifest:
+                return manifest[super().key(alias)]
+            return manifest.get(f"composer/{path.parent.name}")
+        return super().previous_cursor(path, manifest)
+
     def session_id(self, path: Path) -> str:
+        if self._is_native(path):
+            return path.parent.name
         composer_id = self._composer_paths.get(path)
         if composer_id is not None:
             return composer_id
@@ -400,10 +582,41 @@ class CursorTranscriptSource(TranscriptSource):
                     entries.append((path.stat().st_mtime, path))
 
         self._composer_paths = {}
-        entries.extend(self._discover_composers())
+        composer_entries = self._discover_composers()
+        legacy_ids = {path.stem for _, path in entries}
+        legacy_ids.update(self._composer_paths.values())
+        native = self._discover_native(legacy_ids)
+        self._native_paths = {session_id: path for session_id, (_, path) in native.items()}
+        self._native_aliases = {path.stem: path for _, path in entries if path.stem in native}
+        entries.extend(composer_entries)
+        entries = [(stamp, path) for stamp, path in entries if self.session_id(path) not in native]
+        entries.extend(native.values())
         self._receipt_sessions = receipt_sessions(self._submissions_base) if self._submissions_base else set()
         entries.sort(key=lambda item: item[0], reverse=True)
         return [path for _, path in entries]
+
+    def _discover_native(self, legacy_ids: set[str]) -> dict[str, tuple[float, Path]]:
+        native: dict[str, tuple[float, Path]] = {}
+        self._unsupported_native_sessions.clear()
+        for root in self._native_roots:
+            for path in (root / "sessions").glob("*/session.sqlite"):
+                try:
+                    stamp = path.stat().st_mtime
+                except FileNotFoundError:
+                    continue
+                with contextlib.suppress(FileNotFoundError):
+                    stamp = max(stamp, path.with_name("session.sqlite-wal").stat().st_mtime)
+                session_id = path.parent.name
+                if session_id in legacy_ids:
+                    support = supports_native_order(path)
+                    if support is False:
+                        self._unsupported_native_sessions.add(session_id)
+                    if support is not True:
+                        continue
+                previous = native.get(session_id)
+                if previous is None or stamp > previous[0]:
+                    native[session_id] = (stamp, path)
+        return native
 
     def _load_composer_bubbles(self, db: Path, composer_id: str, heads: list[Any]) -> dict[str, dict[str, Any]]:
         if not any(isinstance(h, dict) and "text" not in h and isinstance(h.get("bubbleId"), str) for h in heads):
@@ -495,10 +708,8 @@ class CursorTranscriptSource(TranscriptSource):
             return self._read_composer_records(composer_id)
         return super().read_records(path)
 
-    def submission_snapshot(
-        self, session_id: str, transcript: object, prompt: str
-    ) -> tuple[list[Turn], bool, int] | None:
-        """Read matching turns from the same transcript seen by the hook."""
+    def submission_snapshot(self, session_id: str, transcript: object) -> tuple[list[Turn], bool, int] | None:
+        """Read the turns visible to the hook in the corresponding transcript."""
         try:
             if isinstance(transcript, str) and transcript:
                 path = Path(transcript)
@@ -512,20 +723,121 @@ class CursorTranscriptSource(TranscriptSource):
             return None
         turns = transcript_turns(self._content_records(records), records)
         number = max((turn.number for turn in turns if turn.number is not None), default=-1)
-        return [turn for turn in turns if turn.prompt == prompt], uses_end_markers(turns), number
+        return turns, uses_end_markers(turns), number
 
     def _content_records(self, records: list[str]) -> list[tuple[int, str]]:
         return [(index, row) for index, row in enumerate(records) if self.classify(row) is not RecordKind.OTHER]
 
+    def _native_boundary(self, path: Path, turns: list[OrderedTurn], previous: dict[str, object]) -> OrderedTurn | None:
+        """Resolve the last committed legacy turn against the active native branch."""
+        alias = self._native_aliases.get(path.parent.name)
+        raw = super().read_records(alias) if alias is not None else self._read_composer_records(path.parent.name)
+        content = self._content_records(raw)
+        offset, _, verified, legacy = _resume_offset(content, len(raw), previous)
+        handled = _checkpoint_set(previous, "handled_turns")
+        committed = next(
+            (
+                turn
+                for turn in reversed(transcript_turns(content, raw))
+                if turn.key in handled or ((verified or legacy) and turn.end <= offset)
+            ),
+            None,
+        )
+        if committed is None:
+            return None
+        fingerprint = _exchange_fingerprint(committed.prompt, raw[committed.start : committed.end])
+        if fingerprint is None:
+            return None
+        matches = [
+            turn
+            for turn in turns
+            if _exchange_fingerprint(prompt_digest(turn.prompt), records_for_turn(turn)) == fingerprint
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    def _read_native(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
+        turns = read_ordered_turns(path)
+        checkpoint = previous or {}
+        seen = _checkpoint_set(checkpoint, "native_seen")
+        if self._submissions_base is not None and seen:
+            discard_delivered_receipts(self._submissions_base, path.parent.name, seen)
+        latest = _checkpoint_int(checkpoint, "native_through_ms", 0)
+        export_anchor = checkpoint.get("native_export_anchor")
+        if "native_through_ms" not in checkpoint and _checkpoint_int(checkpoint, "lines", 0):
+            migration = self._native_boundary(path, turns, checkpoint)
+            if migration is None:
+                return TranscriptRead([], 0, checkpoint, retry_later=True)
+            latest = migration.submitted_ms
+            export_anchor = _exchange_fingerprint(prompt_digest(migration.prompt), records_for_turn(migration))
+            migration_index = turns.index(migration)
+            seen.update(
+                turn.generation
+                for index, turn in enumerate(turns)
+                if turn.submitted_ms < latest or (turn.submitted_ms == latest and index <= migration_index)
+            )
+
+        boundary = latest
+        anchor = max(
+            (index for index, turn in enumerate(turns) if turn.submitted_ms == boundary and turn.generation in seen),
+            default=len(turns),
+        )
+        records = []
+        for index, turn in sorted(enumerate(turns), key=lambda item: item[1].submitted_ms):
+            if turn.submitted_ms < boundary:
+                seen.add(turn.generation)
+            if turn.generation in seen:
+                continue
+            if turn.submitted_ms == boundary and index <= anchor:
+                continue
+            if batch := records_for_turn(turn):
+                seen.add(turn.generation)
+                latest = turn.submitted_ms
+                export_anchor = _exchange_fingerprint(prompt_digest(turn.prompt), batch)
+                records.extend(batch)
+        cursor: dict[str, object] = {"native_through_ms": latest, "native_seen": sorted(seen)}
+        if export_anchor is not None:
+            cursor["native_export_anchor"] = export_anchor
+        return TranscriptRead(
+            records, 0, cursor, checkpoint_only=not records and any(checkpoint.get(k) != v for k, v in cursor.items())
+        )
+
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
         """Resume a verified prefix and submit identifiable edits once."""
+        if self._is_native(path):
+            return self._read_native(path, previous)
+        if previous is not None and "native_through_ms" in previous:
+            if self.session_id(path) not in self._unsupported_native_sessions:
+                # A missing native store can leave a stale JSONL copy behind.
+                return TranscriptRead([], 0, previous, retry_later=True)
+            return self._resume_legacy_export(path, previous)
+        return self._read_export(path, previous, self.read_records(path))
+
+    def _resume_legacy_export(self, path: Path, native: dict[str, object]) -> TranscriptRead:
+        """Resume only after the exact turn already committed by the native reader."""
         records = self.read_records(path)
+        anchor = native.get("native_export_anchor")
+        matches = [
+            turn.end
+            for turn in transcript_turns(self._content_records(records), records)
+            if anchor is not None and _exchange_fingerprint(turn.prompt, records[turn.start : turn.end]) == anchor
+        ]
+        if len(matches) != 1:
+            return TranscriptRead([], 0, native, retry_later=True)
+        previous: dict[str, object] = {"lines": matches[0], "fallback_from_native": _native_checkpoint_token(native)}
+        read = self._read_export(path, previous, records)
+        if not read.changed:
+            return TranscriptRead([], 0, native, retry_later=True)
+        return read
+
+    def _read_export(self, path: Path, previous: dict[str, object] | None, records: list[str]) -> TranscriptRead:
         content = self._content_records(records)
         checkpoint = previous or {}
         start, content_digest, prefix_verified, legacy_boundary = _resume_offset(content, len(records), previous)
         turns = transcript_turns(content, records)
         handled = _checkpoint_set(checkpoint, "handled_turns")
-        submissions = self._submission_turns(path, turns, content, checkpoint)
+        tail = _delivered_turn(checkpoint, turns, handled, start if prefix_verified else 0)
+        anchor = next((turn for turn in turns if turn.identity == tail.identity), None) if tail is not None else None
+        submissions = self._submission_turns(path, turns, content, checkpoint, tail, anchor)
         edits, waiting = list(submissions.edits), submissions.waiting
         potential_edits = {turn.key for turn in edits} | {item.turn.key for item in waiting}
 
@@ -543,7 +855,19 @@ class CursorTranscriptSource(TranscriptSource):
             None,
         )
         retired = _checkpoint_set(checkpoint, "retired_turns") | submissions.retired
-        candidates = _unhooked_suffix(turns, checkpoint, start, handled, _excluded_turns(turns, retired, edits))
+        if tail is not None:
+            retired.update(
+                turn.identity
+                for turn in turns
+                if turn.prompt_minute is not None
+                and (
+                    turn.prompt_minute < tail.minute
+                    or (turn.prompt_minute == tail.minute and anchor is not None and turn.start < anchor.start)
+                )
+                and turn.key not in handled
+                and turn.key not in potential_edits
+            )
+        candidates = _unhooked_suffix(turns, checkpoint, start, handled, _excluded_turns(turns, retired, edits), tail)
         has_end_markers = uses_end_markers(turns)
         recovered = [turn for turn in candidates if turn.is_ready(has_end_markers)]
         waiting = [item for item in waiting if item.turn not in recovered]
@@ -555,7 +879,14 @@ class CursorTranscriptSource(TranscriptSource):
         # A complete rewrite still waits for its stop. An incomplete reply
         # retires once a newer complete turn can be delivered, so waiting on
         # the older reply cannot block or roll back that newer evidence.
-        if waiting_for_suffix or _must_wait_for_turn(waiting, excluded, handled, continued_turn, start):
+        # A rewrite alone is not a delivered snapshot. Preserve the durable
+        # position until a receipt or a recoverable suffix establishes progress.
+        unanchored_rewrite = tail is not None and anchor is None and not prefix_verified and not edits and not recovered
+        if (
+            unanchored_rewrite
+            or waiting_for_suffix
+            or _must_wait_for_turn(waiting, excluded, handled, continued_turn, start)
+        ):
             return TranscriptRead(
                 records=records, start=len(records), cursor=checkpoint, checkpoint_only=previous is not None
             )
@@ -579,15 +910,32 @@ class CursorTranscriptSource(TranscriptSource):
         if prefix_verified or legacy_boundary:
             handled.update(turn.key for turn in turns if turn.end > start and turn.answered)
 
+        # A recovered rewrite can have a second, still-streaming append
+        # after the complete turn. Commit only the prefix we really staged.
+        latest_selected = max(selected, default=-1)
+        checkpoint_end = min(
+            (
+                turn.start
+                for turn in candidates
+                if turn.start > latest_selected and turn.end_status is None and turn.prompt_minute is not None
+            ),
+            default=len(records),
+        )
+        checkpoint_content = content
+        if checkpoint_end < len(records):
+            checkpoint_content = [(index, row) for index, row in content if index < checkpoint_end]
+            _, content_digest, _, _ = _resume_offset(checkpoint_content, checkpoint_end, None)
+
         cursor: dict[str, object] = {
-            "lines": len(records),
-            "content_lines": len(content),
+            "lines": checkpoint_end,
+            "content_lines": len(checkpoint_content),
             "content_sha256": content_digest,
             "handled_turns": sorted(handled),
             "last_delivered_user": last_delivered_user,
             "acknowledged_submissions": sorted(submissions.receipts),
+            **{key: checkpoint[key] for key in ("fallback_from_native",) if key in checkpoint},
         }
-        _save_turn_order(cursor, checkpoint, turns, excluded, selected, start, submissions)
+        _save_turn_order(cursor, checkpoint, turns, excluded, selected, start, submissions, tail)
         if retired:
             cursor["retired_turns"] = sorted(retired)
         skipped = _excluded_records(turns, excluded, len(records))
@@ -607,7 +955,13 @@ class CursorTranscriptSource(TranscriptSource):
         )
 
     def _submission_turns(
-        self, path: Path, turns: list[Turn], content: list[tuple[int, str]], checkpoint: dict[str, object]
+        self,
+        path: Path,
+        turns: list[Turn],
+        content: list[tuple[int, str]],
+        checkpoint: dict[str, object],
+        tail: _DeliveredTurn | None,
+        anchor: Turn | None,
     ) -> _SubmissionRead:
         observed = _SubmissionRead()
         if self._submissions_base is None:
@@ -634,7 +988,7 @@ class CursorTranscriptSource(TranscriptSource):
                 continue
             turn = candidates[0]
             requires_end = submission.requires_end or transcript_has_end_markers
-            if _is_older_submission(submission, turn, checkpoint):
+            if _is_older_submission(submission, turn, checkpoint, tail, anchor):
                 observed.retired.add(turn.identity)
                 observed.receipts.add(ident)
             elif completed and turn.is_ready(requires_end):
