@@ -51,6 +51,14 @@ class OrderedTurn:
     output: tuple[dict[str, Any], ...]
 
 
+@dataclass(frozen=True)
+class _StoredTurn:
+    generation: str
+    submitted_ms: int
+    prompt: str
+    steps: tuple[bytes, ...]
+
+
 def _varint(data: bytes, offset: int) -> tuple[int, int]:
     number = 0
     for shift in range(0, 64, 7):
@@ -136,7 +144,7 @@ def _list_refs(db: sqlite3.Connection, name: str, indexes: range) -> list[bytes]
     return [value for _, value in rows]
 
 
-def _turn(db: sqlite3.Connection, ref: bytes | str) -> tuple[str, int, str]:
+def _turn(db: sqlite3.Connection, ref: bytes | str) -> _StoredTurn:
     # Turn field 3 is the generation UUID. The user record has the original
     # text and creation time, before any wrapped model prompt is constructed.
     fields = _fields(_one(_fields(_blob(db, ref)), 1, bytes))
@@ -147,7 +155,8 @@ def _turn(db: sqlite3.Connection, ref: bytes | str) -> tuple[str, int, str]:
     submitted_ms = _one(user, 25, int)
     if not generation or submitted_ms <= 0:
         _unsupported("empty submission identity or time")
-    return generation, submitted_ms, _one(user, 1, bytes).decode()
+    steps = tuple(ref for ref in fields.get(2, []) if isinstance(ref, bytes))
+    return _StoredTurn(generation, submitted_ms, _one(user, 1, bytes).decode(), steps)
 
 
 def _prompt_outputs(db: sqlite3.Connection, refs: list[bytes]) -> dict[str, list[dict[str, Any]]]:
@@ -162,7 +171,7 @@ def _prompt_outputs(db: sqlite3.Connection, refs: list[bytes]) -> dict[str, list
     return output
 
 
-def _active_turns(db: sqlite3.Connection, session_id: str) -> tuple[list[tuple[str, int, str]], range]:
+def _active_turns(db: sqlite3.Connection, session_id: str) -> tuple[list[_StoredTurn], int, range]:
     if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ItemTable'").fetchone() is None:
         _missing_manifest("missing manifest table")
     row = db.execute("SELECT value FROM ItemTable WHERE key = 'agentHost:sessionManifest'").fetchone()
@@ -183,9 +192,10 @@ def _active_turns(db: sqlite3.Connection, session_id: str) -> tuple[list[tuple[s
     if root.get("version") != 1:
         _unsupported("unsupported root version")
     refs: list[bytes | str] = list(_list_refs(db, "turns", _range(root, "turns")))
+    historical_count = len(refs)
     if root.get("lastTurn"):
         refs.append(root["lastTurn"])
-    return [_turn(db, ref) for ref in refs], _range(root, "body")
+    return [_turn(db, ref) for ref in refs], historical_count, _range(root, "body")
 
 
 def supports_native_order(path: Path) -> bool | None:
@@ -204,13 +214,31 @@ def supports_native_order(path: Path) -> bool | None:
     return True
 
 
-def _read_snapshot(db: sqlite3.Connection, session_id: str) -> list[OrderedTurn]:
-    turns, body = _active_turns(db, session_id)
-    outputs = _prompt_outputs(db, _list_refs(db, "prompt", body))
-    return [
-        OrderedTurn(generation, submitted, prompt, tuple(outputs.get(generation, [])))
-        for generation, submitted, prompt in turns
+def _historical_reply(db: sqlite3.Connection, turn: _StoredTurn) -> tuple[dict[str, Any], ...]:
+    """Read saved text steps for a turn outside the model's current context."""
+    steps = [_fields(_blob(db, ref)) for ref in turn.steps]
+    if not steps or 1 not in steps[-1]:
+        return ()
+    content = [
+        {"type": "text", "text": _one(_fields(_one(step, 1, bytes)), 1, bytes).decode()} for step in steps if 1 in step
     ]
+    if not content[-1]["text"].strip():
+        return ()
+    return ({"role": "assistant", "content": content},)
+
+
+def _read_snapshot(db: sqlite3.Connection, session_id: str) -> list[OrderedTurn]:
+    turns, historical_count, body = _active_turns(db, session_id)
+    outputs = _prompt_outputs(db, _list_refs(db, "prompt", body))
+    result = []
+    for index, turn in enumerate(turns):
+        output = tuple(outputs.get(turn.generation, []))
+        # The current turn can contain a partial answer. Only read saved
+        # text steps as a fallback for turns already in conversation history.
+        if index < historical_count and not _has_final_reply(output):
+            output = _historical_reply(db, turn) or output
+        result.append(OrderedTurn(turn.generation, turn.submitted_ms, turn.prompt, output))
+    return result
 
 
 def read_ordered_turns(path: Path) -> list[OrderedTurn]:

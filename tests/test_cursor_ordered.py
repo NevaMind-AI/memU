@@ -47,7 +47,12 @@ class NativeSession:
         db.execute("INSERT OR REPLACE INTO cursorDiskKV VALUES (?,?)", (f"agentKv:blob:{digest.hexdigest()}", value))
         return digest.digest()
 
-    def write(self, turns: list[tuple[str, int | None, str, str | list[dict[str, object]] | None]]) -> None:
+    def write(
+        self,
+        turns: list[tuple[str, int | None, str, str | list[dict[str, object]] | None]],
+        *,
+        compacted_rows: int = 0,
+    ) -> None:
         with sqlite3.connect(self.store) as db:
             body: list[dict[str, object]] = []
             refs = []
@@ -55,7 +60,12 @@ class NativeSession:
                 user = _field(1, prompt.encode())
                 if submitted is not None:
                     user += _number(25 * 8) + _number(submitted)
-                refs.append(self._put(db, _field(1, _field(1, self._put(db, user)) + _field(3, generation.encode()))))
+                steps = (
+                    _field(2, self._put(db, _field(1, _field(1, answer.encode())))) if isinstance(answer, str) else b""
+                )
+                refs.append(
+                    self._put(db, _field(1, _field(1, self._put(db, user)) + steps + _field(3, generation.encode())))
+                )
                 body.append({
                     "role": "user",
                     "content": [],
@@ -72,7 +82,7 @@ class NativeSession:
                 db.execute("INSERT OR REPLACE INTO cursorDiskKV VALUES (?,?)", (f"agentHost:turns:{index:012d}", ref))
             header = json.dumps({
                 "version": 1,
-                "body": [0, len(body)],
+                "body": [compacted_rows, len(body)],
                 "turns": [0, max(0, len(refs) - 1)],
                 "lastTurn": refs[-1].hex() if refs else None,
             }).encode()
@@ -321,4 +331,18 @@ def test_cursor_temporary_missing_native_store_does_not_replay_stale_export(tmp_
 
     unavailable.replace(session.store)
     session.write([("latest", 1796981240001, *head), ("older", 1796981240000, *stale)])
+    assert session.prepare() == []
+
+
+def test_cursor_recovers_completed_history_after_native_prompt_compaction(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    first = ("first", 1796981240000, "Always run smoke tests.", "Keep the smoke-test rule.")
+    second = ("second", 1796981240001, "Use Bun.", "Keep bun.lock.")
+    session.write([first, second], compacted_rows=2)
+
+    assert session.prepare() == ["Always run smoke tests.", "Use Bun."]
+    assert "Keep the smoke-test rule." in (session.out / "1.jsonl").read_text()
+    session.commit()
+
+    session.write([first, second])
     assert session.prepare() == []

@@ -1252,6 +1252,48 @@ def test_cursor_recovers_unnumbered_append_after_old_branch_is_truncated(tmp_pat
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
 
+def test_cursor_unanchored_rewrite_keeps_an_ambiguous_turn_pending(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    original = _timestamped_cursor_turn(18, "Use npm.", "Noted.")
+    removed = _timestamped_cursor_turn(19, "Keep package-lock.json.", "Noted.")
+    rewrite = _timestamped_cursor_turn(20, "Use pnpm.", "Noted.")
+    unread = _timestamped_cursor_turn(20, "Use Bun.", "Bun is the default.")
+    followup = _timestamped_cursor_turn(21, "Keep bun.lock.", "Noted.")
+    path = _cursor_session(tmp_path, "session", [*original, *removed], 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    saved = manifest.read_text()
+
+    delayed = tmp_path / "delayed"
+    event = {"conversation_id": "session", "generation_id": "unread", "transcript_path": str(path)}
+    submitted = int(datetime(2026, 12, 11, 6, 20, 10, tzinfo=UTC).timestamp()) * 10**9
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: submitted)
+    _cursor_session(tmp_path, "session", rewrite, 2000)
+    record_prompt(delayed, event, "Use Bun.")
+    _cursor_session(tmp_path, "session", [*rewrite, *unread], 3000)
+    receipt = finish_prompt(delayed, {**event, "status": "completed"})
+    assert receipt is not None
+
+    _cursor_session(tmp_path, "session", [*rewrite, *unread, *followup], 4000)
+    for _ in range(2):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+        pending.replace(manifest)
+        assert manifest.read_text() == saved
+
+    target = tmp_path / ".cursor-submissions" / receipt.parent.name / receipt.name
+    target.parent.mkdir(parents=True)
+    receipt.replace(target)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in unread[:2] + followup[:2]]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
 def test_cursor_migrates_unnumbered_checkpoint_and_recovers_two_appends(tmp_path: pathlib.Path) -> None:
     original = _timestamped_cursor_turn(20, "Use npm.", "Noted.")
     rewrite = _timestamped_cursor_turn(20, "Use pnpm.", "Noted.")

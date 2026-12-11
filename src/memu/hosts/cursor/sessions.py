@@ -281,6 +281,29 @@ def _unhooked_suffix(
     ]
 
 
+def _has_ambiguous_rewrite(
+    turns: list[Turn],
+    tail: _DeliveredTurn,
+    handled: set[str],
+    known: set[str],
+) -> bool:
+    # After a rewrite removed the last confirmed turn, the first changed
+    # slot may be an edit. With minute timestamps, another changed slot in
+    # that same minute can be a new append or part of the old branch.
+    replaced_slots = [turn for turn in turns[: tail.position] if turn.key not in handled]
+    if not replaced_slots:
+        return False
+    minute = replaced_slots[0].prompt_minute
+    return (
+        minute is not None
+        and minute >= tail.minute
+        and any(
+            turn.prompt_minute == minute and turn.end_status == "success" and turn.key not in known
+            for turn in replaced_slots[1:]
+        )
+    )
+
+
 def _save_turn_order(
     cursor: dict[str, object],
     checkpoint: dict[str, object],
@@ -881,14 +904,30 @@ class CursorTranscriptSource(TranscriptSource):
         # the older reply cannot block or roll back that newer evidence.
         # A rewrite alone is not a delivered snapshot. Preserve the durable
         # position until a receipt or a recoverable suffix establishes progress.
-        unanchored_rewrite = tail is not None and anchor is None and not prefix_verified and not edits and not recovered
+        unanchored_rewrite = tail is not None and anchor is None and not prefix_verified
+        # Retry an ambiguous rewrite before staging any later append.
+        ambiguous = (
+            tail is not None
+            and unanchored_rewrite
+            and _has_ambiguous_rewrite(
+                turns,
+                tail,
+                handled,
+                {turn.key for turn in edits} | {turn.key for turn in turns if turn.identity in excluded},
+            )
+        )
         if (
-            unanchored_rewrite
+            ambiguous
+            or (unanchored_rewrite and not edits and not recovered)
             or waiting_for_suffix
             or _must_wait_for_turn(waiting, excluded, handled, continued_turn, start)
         ):
             return TranscriptRead(
-                records=records, start=len(records), cursor=checkpoint, checkpoint_only=previous is not None
+                records=records,
+                start=len(records),
+                cursor=checkpoint,
+                checkpoint_only=previous is not None and not ambiguous,
+                retry_later=ambiguous,
             )
 
         selected: set[int] = set()
