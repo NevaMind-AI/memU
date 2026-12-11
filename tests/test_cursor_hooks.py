@@ -96,12 +96,15 @@ def test_cursor_hooks_confirm_user_submissions_even_when_recall_is_disabled(
     assert cli.main(["prompt-hook", "--base-dir", str(tmp_path)]) == 0
     assert json.loads(capsys.readouterr().out) == {"continue": True}
 
-    assert list(submissions.completed_prompts(tmp_path, "session", transcript, after=0)) == []
+    [pending] = submissions.read_submissions(tmp_path, "session", transcript)
+    assert pending.path.suffix == ".pending"
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, "hook_event_name": "stop", "status": status})))
     assert cli.main(["memorize-hook", "--base-dir", str(tmp_path)]) == 0
-    confirmed = list(submissions.completed_prompts(tmp_path, "session", transcript, after=0))
-    assert [digest for digest, _ in confirmed] == ([submissions.prompt_digest(prompt)] if status == "completed" else [])
-    assert list(submissions.completed_prompts(tmp_path, "session", tmp_path / "other.jsonl", after=0)) == []
+    confirmed = list(submissions.read_submissions(tmp_path, "session", transcript))
+    assert [(entry.path.suffix, entry.prompt) for entry in confirmed] == (
+        [(".json", submissions.prompt_digest(prompt))] if status == "completed" else []
+    )
+    assert list(submissions.read_submissions(tmp_path, "session", tmp_path / "other.jsonl")) == []
 
 
 def test_cursor_prompt_hook_returns_context_when_recall_sync_enabled(

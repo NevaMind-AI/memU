@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import logging
 import os
 import tempfile
-import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from memu.hosts.cursor.turns import prompt_digest
 
 logger = logging.getLogger(__name__)
 
 
-def prompt_digest(prompt: str) -> str:
-    return hashlib.sha256(prompt.strip().encode("utf-8")).hexdigest()
+@dataclass(frozen=True)
+class Submission:
+    path: Path
+    prompt: str
+    prior_turns: frozenset[str] | None
+    turn: str | None
 
 
 def _session_dir(base: Path, session_id: str) -> Path:
@@ -40,21 +45,32 @@ def record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
 
 
 def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
+    from memu.hosts.cursor.sessions import CursorTranscriptSource
+
     path = _pending_path(base, event)
-    if path is None or path.with_suffix(".json").exists():
+    if path is None or path.exists() or path.with_suffix(".json").exists():
+        return
+    prompt_hash = prompt_digest(prompt)
+    source = CursorTranscriptSource()
+    prior = source.submission_turn_keys(event["conversation_id"], event.get("transcript_path"), prompt_hash)
+    if prior is None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
+    _write_receipt(
+        path,
+        {
+            "prompt_sha256": prompt_hash,
+            "prior_turns": prior,
+            "transcript_path": event.get("transcript_path"),
+        },
+    )
+
+
+def _write_receipt(path: Path, receipt: dict[str, Any]) -> None:
     fd, temp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(
-                {
-                    "prompt_sha256": prompt_digest(prompt),
-                    "submitted_ns": time.time_ns(),
-                    "transcript_path": event.get("transcript_path"),
-                },
-                file,
-            )
+            json.dump(receipt, file)
         os.replace(temp, path)
     finally:
         Path(temp).unlink(missing_ok=True)
@@ -68,24 +84,59 @@ def finish_prompt(base: Path, event: dict[str, Any]) -> None:
         path.unlink(missing_ok=True)
         return
     with contextlib.suppress(FileNotFoundError):
-        path.replace(path.with_suffix(".json"))
-
-
-def completed_prompts(base: Path, session_id: str, transcript: Path, *, after: int) -> Iterator[tuple[str, int]]:
-    """Yield completed prompts newer than the durable session checkpoint."""
-    for path in _session_dir(base, session_id).glob("*.json"):
         try:
             receipt = json.loads(path.read_text(encoding="utf-8"))
-            submitted = receipt["submitted_ns"]
+        except (UnicodeError, json.JSONDecodeError):
+            logger.warning("invalid Cursor submission receipt: %s", path)
+            return
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("prompt_sha256"), str):
+            logger.warning("invalid Cursor submission receipt: %s", path)
+            return
+        _bind_completed_turn(event["conversation_id"], receipt)
+        _write_receipt(path.with_suffix(".json"), receipt)
+        path.unlink(missing_ok=True)
+
+
+def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
+    from memu.hosts.cursor.sessions import CursorTranscriptSource
+
+    prior = receipt.get("prior_turns")
+    if not isinstance(prior, list):
+        return
+    source = CursorTranscriptSource()
+    keys = source.submission_turn_keys(
+        session_id, receipt.get("transcript_path"), receipt["prompt_sha256"], answered_only=True
+    )
+    changed = set(keys or ()) - set(prior)
+    if len(changed) == 1:
+        receipt["turn"] = changed.pop()
+
+
+def receipt_sessions(base: Path) -> set[str]:
+    return {path.parent.name for path in (base / ".cursor-submissions").glob("*/*.json")}
+
+
+def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[Submission]:
+    """Leave each receipt available until its own turn is handled."""
+    for path in _session_dir(base, session_id).glob("*"):
+        if path.suffix == ".pending" and path.with_suffix(".json").exists():
+            continue
+        if path.suffix not in {".pending", ".json"}:
+            continue
+        try:
+            receipt = json.loads(path.read_text(encoding="utf-8"))
             digest = receipt["prompt_sha256"]
-            if not isinstance(submitted, int) or not isinstance(digest, str):
+            if not isinstance(digest, str):
                 continue
             target = receipt.get("transcript_path")
             if isinstance(target, str) and target and Path(target).resolve() != transcript.resolve():
                 continue
-            if submitted <= after:
-                path.unlink(missing_ok=True)
-            else:
-                yield digest, submitted
+            prior = receipt.get("prior_turns")
+            keys = frozenset(key for key in prior if isinstance(key, str)) if isinstance(prior, list) else None
+            turn = receipt.get("turn")
+            yield Submission(path, digest, keys, turn if isinstance(turn, str) else None)
+        except FileNotFoundError:
+            # A stop hook may move a pending receipt while this scan is running.
+            continue
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("could not read Cursor submission receipt %s: %s", path, exc)

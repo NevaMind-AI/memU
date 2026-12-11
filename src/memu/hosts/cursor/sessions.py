@@ -19,14 +19,14 @@ import hashlib
 import json
 import logging
 import os
-import re
 import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
-from memu.hosts.cursor.submissions import completed_prompts, prompt_digest
+from memu.hosts.cursor.submissions import read_submissions, receipt_sessions
+from memu.hosts.cursor.turns import Turn, prompt_digest, transcript_turns
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,6 @@ SESSION_DIR = "~/.cursor/projects"
 _COMPOSER_PREFIX = "composerData:"
 _BUBBLE_PREFIX = "bubbleId:"
 _COMPOSER_VIRTUAL_DIR = "__composer__"
-_USER_QUERY = re.compile(r"(?:<timestamp>[^\n]*</timestamp>\s*)?<user_query>\s*([\s\S]*?)\s*</user_query>")
 
 
 def composer_state_db_path() -> Path:
@@ -72,6 +71,40 @@ def _parse_epoch_seconds(value: object) -> float:
     return 0.0
 
 
+def _checkpoint_set(checkpoint: dict[str, object], key: str) -> set[str]:
+    values = checkpoint.get(key)
+    return {value for value in values if isinstance(value, str)} if isinstance(values, list) else set()
+
+
+def _resume_offset(
+    content: list[tuple[int, str]], num_records: int, previous: dict[str, object] | None
+) -> tuple[int, str, bool, bool]:
+    """Find committed content while ignoring trailing non-conversation records."""
+    checkpoint = previous or {}
+    previous_count = checkpoint.get("content_lines")
+    previous_digest = checkpoint.get("content_sha256")
+    digest = hashlib.sha256()
+    start = 0 if previous is None else num_records
+    prefix_verified = previous is None
+    legacy_boundary = False
+    if previous is not None and previous_count is None and previous_digest is None:
+        legacy_lines = checkpoint.get("lines")
+        if isinstance(legacy_lines, int) and legacy_lines >= 0:
+            start = min(legacy_lines, num_records)
+            legacy_boundary = True
+    for count, (index, record) in enumerate(content):
+        if count == previous_count and digest.hexdigest() == previous_digest:
+            start = index
+            prefix_verified = True
+        digest.update(record.encode("utf-8"))
+        digest.update(b"\n")
+
+    if len(content) == previous_count and digest.hexdigest() == previous_digest:
+        prefix_verified = True
+
+    return start, digest.hexdigest(), prefix_verified, legacy_boundary
+
+
 class CursorTranscriptSource(TranscriptSource):
     """Cursor writes one JSON object per line: ``{"role": …, "message": {"content": […]}}``.
 
@@ -95,6 +128,7 @@ class CursorTranscriptSource(TranscriptSource):
         target = Path(os.path.expanduser(str(session_dir)))
         self._composer_paths: dict[Path, str] = {}
         self._submissions_base = submissions_base
+        self._receipt_sessions: set[str] = set()
         if target.suffix.casefold() in {".vscdb", ".db", ".sqlite"} or (
             target.is_file() and target.name == "state.vscdb"
         ):
@@ -128,7 +162,14 @@ class CursorTranscriptSource(TranscriptSource):
         )
 
     def scan_region(self, path: Path) -> str:
+        if self._needs_receipts(path):
+            # A receipt can arrive without changing transcript mtime. A quiet
+            # session must not stop scanning the other receipt-bearing chats.
+            return f"receipt:{self.key(path)}"
         return "composer" if path in self._composer_paths else "agent-transcripts"
+
+    def _needs_receipts(self, path: Path) -> bool:
+        return prompt_digest(self.session_id(path)) in self._receipt_sessions
 
     def key(self, path: Path) -> str:
         composer_id = self._composer_paths.get(path)
@@ -203,6 +244,7 @@ class CursorTranscriptSource(TranscriptSource):
 
         self._composer_paths = {}
         entries.extend(self._discover_composers())
+        self._receipt_sessions = receipt_sessions(self._submissions_base) if self._submissions_base else set()
         entries.sort(key=lambda item: item[0], reverse=True)
         return [path for _, path in entries]
 
@@ -296,48 +338,86 @@ class CursorTranscriptSource(TranscriptSource):
             return self._read_composer_records(composer_id)
         return super().read_records(path)
 
-    def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
-        """Resume a verified prefix, or use completed submissions to recover edits."""
-        records = self.read_records(path)
-        checkpoint = previous or {}
-        previous_count = checkpoint.get("content_lines")
-        previous_digest = checkpoint.get("content_sha256")
-        digest = hashlib.sha256()
-        content_lines = 0
-        # A rewritten prefix needs a completed submission to identify an edit.
-        start = 0 if previous is None else len(records)
-        if previous is not None and previous_count is None and previous_digest is None:
-            # Keep the legacy boundary for the first read so an unread suffix
-            # is still offered, without replaying the already-processed prefix.
-            legacy_lines = checkpoint.get("lines")
-            if isinstance(legacy_lines, int) and legacy_lines >= 0:
-                start = min(legacy_lines, len(records))
-        for index, record in enumerate(records):
-            # Cursor may replace trailing metadata when it appends a turn.
-            if self.classify(record) is RecordKind.OTHER:
-                continue
-            if content_lines == previous_count and digest.hexdigest() == previous_digest:
-                start = index
-            digest.update(record.encode("utf-8"))
-            digest.update(b"\n")
-            content_lines += 1
+    def submission_turn_keys(
+        self, session_id: str, transcript: object, prompt: str, *, answered_only: bool = False
+    ) -> list[str] | None:
+        """Read the matching turns from the same transcript seen by the hook."""
+        try:
+            if isinstance(transcript, str) and transcript:
+                path = Path(transcript)
+                records = self.read_records(path) if path.is_file() else []
+            elif self._composer_db is not None and self._composer_db.is_file():
+                records = self._read_composer_records(session_id)
+            else:
+                return None
+        except (TranscriptReadError, ValueError) as exc:
+            logger.warning("could not read Cursor transcript for a submission: %s", exc)
+            return None
+        turns = transcript_turns(self._content_records(records), len(records))
+        return [turn.key for turn in turns if turn.prompt == prompt and (turn.answered or not answered_only)]
 
-        content_digest = digest.hexdigest()
-        if content_lines == previous_count and content_digest == previous_digest:
-            start = len(records)
-        after = checkpoint.get("submission_ns", 0)
-        after = after if isinstance(after, int) else 0
-        confirmed, confirmed_through = self._confirmed_turns(path, records, after)
+    def _content_records(self, records: list[str]) -> list[tuple[int, str]]:
+        return [(index, row) for index, row in enumerate(records) if self.classify(row) is not RecordKind.OTHER]
+
+    def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
+        """Resume a verified prefix and submit identifiable edits once."""
+        records = self.read_records(path)
+        content = self._content_records(records)
+        checkpoint = previous or {}
+        start, content_digest, prefix_verified, legacy_boundary = _resume_offset(content, len(records), previous)
+        turns = transcript_turns(content, len(records))
+        handled = _checkpoint_set(checkpoint, "handled_turns")
+        acknowledged = _checkpoint_set(checkpoint, "acknowledged_submissions")
+        edits, waiting, receipts = self._submission_turns(path, turns, acknowledged)
+        potential_edits = {turn.key for turn in edits + waiting}
+
+        if "handled_turns" not in checkpoint and (prefix_verified or legacy_boundary):
+            # A legacy checkpoint knows the delivered offset. A submission
+            # observed during migration can still identify a revision of it.
+            handled.update(turn.key for turn in turns if turn.end <= start and turn.key not in potential_edits)
+        last_delivered_user = checkpoint.get("last_delivered_user")
+        continued_turn = next(
+            (
+                turn
+                for turn in turns
+                if prefix_verified and turn.start < start < turn.end and turn.user_key == last_delivered_user
+            ),
+            None,
+        )
+        # Wait for a recognized rewrite before delivering later evidence from
+        # this session. A late stop must not put the older edit after it.
+        waiting_for_rewrite = any(
+            turn.start < start and turn.key not in handled and turn != continued_turn for turn in waiting
+        )
+        if waiting_for_rewrite and previous is not None:
+            return TranscriptRead(records=records, start=len(records), cursor=previous, checkpoint_only=True)
+
+        selected: set[int] = set()
+        for turn in edits:
+            if turn.key not in handled and turn != continued_turn:
+                selected.update(range(turn.start, turn.end))
+            handled.add(turn.key)
+        for turn in reversed(turns):
+            if turn.start >= start or turn.start in selected:
+                last_delivered_user = turn.user_key
+                break
+
+        # For a verified append, the records before start have already been
+        # offered. Track the full turn so a later stop cannot replay it.
+        if prefix_verified or legacy_boundary:
+            handled.update(turn.key for turn in turns if turn.end > start and turn.answered)
+
         cursor = {
             "lines": len(records),
-            "content_lines": content_lines,
+            "content_lines": len(content),
             "content_sha256": content_digest,
-            "submission_ns": confirmed_through,
+            "handled_turns": sorted(handled),
+            "last_delivered_user": last_delivered_user,
+            "acknowledged_submissions": sorted(receipts),
         }
-        if confirmed:
-            selected = [record for index, record in enumerate(records) if index >= start or index in confirmed]
-            return TranscriptRead(records=selected, start=0, cursor=cursor)
-
+        if selected:
+            records = [record for index, record in enumerate(records) if index >= start or index in selected]
+            start = 0
         return TranscriptRead(
             records=records,
             start=start,
@@ -346,48 +426,43 @@ class CursorTranscriptSource(TranscriptSource):
             and any(checkpoint.get(key) != value for key, value in cursor.items()),
         )
 
-    def _confirmed_turns(self, path: Path, records: list[str], after: int) -> tuple[set[int], int]:
+    def _submission_turns(
+        self, path: Path, turns: list[Turn], acknowledged: set[str]
+    ) -> tuple[list[Turn], list[Turn], set[str]]:
         if self._submissions_base is None:
-            return set(), after
-        receipts = list(completed_prompts(self._submissions_base, self.session_id(path), path, after=after))
-        if not receipts:
-            return set(), after
+            return [], [], set()
+        edits: list[Turn] = []
+        waiting: list[Turn] = []
+        receipts: set[str] = set()
+        for submission in read_submissions(self._submissions_base, self.session_id(path), path):
+            ident = submission.path.stem
+            if submission.path.suffix == ".json" and ident in acknowledged:
+                try:
+                    submission.path.unlink(missing_ok=True)
+                except OSError:
+                    receipts.add(ident)
+                continue
 
-        turns: list[tuple[int, str]] = []
-        for index, record in enumerate(records):
-            if self.classify(record) is not RecordKind.MESSAGE:
+            if submission.prior_turns is None:
                 continue
-            entry = json.loads(record)
-            if entry.get("role") != "user":
+            candidates = [
+                turn for turn in turns if turn.prompt == submission.prompt and turn.key not in submission.prior_turns
+            ]
+            if submission.turn is not None:
+                matched = [turn for turn in candidates if turn.key == submission.turn]
+                if not matched:
+                    waiting.extend(turn for turn in candidates if not turn.answered)
+                    continue
+                candidates = matched
+            if len(candidates) != 1:
                 continue
-            content = entry["message"]["content"]
-            text = (
-                content
-                if isinstance(content, str)
-                else "\n".join(
-                    block["text"]
-                    for block in content
-                    if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
-                )
-            )
-            wrapped = _USER_QUERY.fullmatch(text.strip())
-            turns.append((index, prompt_digest(wrapped[1] if wrapped else text)))
-
-        selected: set[int] = set()
-        for digest, submitted in receipts:
-            matches = [position for position, (_, turn_digest) in enumerate(turns) if turn_digest == digest]
-            if len(matches) != 1:
-                continue
-            position = matches[0]
-            start = turns[position][0]
-            end = turns[position + 1][0] if position + 1 < len(turns) else len(records)
-            # A stop receipt can arrive before the transcript flush. The next
-            # run must still be able to match the completed user/assistant pair.
-            if not any(self.classify(record) is not RecordKind.OTHER for record in records[start + 1 : end]):
-                continue
-            selected.update(range(start, end))
-            after = max(after, submitted)
-        return selected, after
+            turn = candidates[0]
+            if submission.path.suffix == ".json" and turn.answered:
+                edits.append(turn)
+                receipts.add(ident)
+            else:
+                waiting.append(turn)
+        return edits, waiting, receipts
 
     def timestamp(self, record: str) -> str | None:
         try:

@@ -887,6 +887,106 @@ def test_cursor_prepare_waits_for_the_matching_stop_and_transcript(tmp_path: pat
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
 
 
+def _cursor_turn(prompt: str, answer: str) -> list[dict[str, object]]:
+    return [
+        {"role": "user", "message": {"content": prompt}},
+        {"role": "assistant", "message": {"content": answer}},
+        {"type": "turn_ended", "status": "success"},
+    ]
+
+
+def test_cursor_late_stop_does_not_replay_a_committed_turn(tmp_path: pathlib.Path) -> None:
+    first = _cursor_turn("Use Yarn.", "Noted.")
+    appended = _cursor_turn("Use npm now.", "Noted.")
+    path = _cursor_session(tmp_path, "session", first, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "generation_id": "append", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, "Use npm now.")
+    _cursor_session(tmp_path, "session", [*first, *appended], 2000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+
+    for _ in range(3):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+        pending.replace(manifest)
+
+
+def test_cursor_can_append_an_answer_before_its_delayed_stop(tmp_path: pathlib.Path) -> None:
+    first = _cursor_turn("Use Yarn.", "Noted.")
+    appended = _cursor_turn("Use npm now.", "Noted.")
+    path = _cursor_session(tmp_path, "session", first, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "generation_id": "append", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, "Use npm now.")
+    _cursor_session(tmp_path, "session", [*first, appended[0]], 2000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*first, *appended], 3000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(appended[1])]
+    pending.replace(manifest)
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+def test_cursor_same_text_edit_delivers_only_the_changed_turn(tmp_path: pathlib.Path) -> None:
+    prompt = "Remember the current release day."
+    first = _cursor_turn(f"<timestamp>test</timestamp>\n<user_query>\n[t0u]\n{prompt}\n</user_query>", "Monday.")
+    original = _cursor_turn("Keep Monday.", "Noted.")
+    amended = _cursor_turn(f"<timestamp>test</timestamp>\n<user_query>\n[t1u]\n{prompt}\n</user_query>", "Friday.")
+    path = _cursor_session(tmp_path, "session", [*first, *original], 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "generation_id": "edit", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, prompt)
+    _cursor_session(tmp_path, "session", [*first, *amended], 2000)
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+
+    for _ in range(2):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in amended[:2]]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+def test_cursor_late_edit_is_processed_before_the_later_correction(tmp_path: pathlib.Path) -> None:
+    original = [*_cursor_turn("Use npm.", "Noted."), *_cursor_turn("Use Yarn.", "Noted.")]
+    first = _cursor_turn("Use pnpm.", "Noted.")
+    second = _cursor_turn("Use Bun.", "Noted.")
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    _cursor_session(tmp_path, "quiet", _cursor_turn("Quiet chat.", "Noted."), 4000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 2, pending) == 2
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "transcript_path": str(path)}
+    older = {**event, "generation_id": "first"}
+    newer = {**event, "generation_id": "second"}
+    record_prompt(tmp_path, older, "Use pnpm.")
+    _cursor_session(tmp_path, "session", [*first, *original[3:]], 2000)
+    record_prompt(tmp_path, newer, "Use Bun.")
+    _cursor_session(tmp_path, "session", [*first, *second], 3000)
+    finish_prompt(tmp_path, {**newer, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+
+    finish_prompt(tmp_path, {**older, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in first[:2] + second[:2]]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
 # ── OpenClaw ───────────────────────────────────────────────────────────────────
 
 
