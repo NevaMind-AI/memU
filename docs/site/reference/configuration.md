@@ -142,6 +142,7 @@ extracted = 0.58
 | `debug` | `MEMU_DEBUG` |
 | `hosts.cowork.roots` | `MEMU_COWORK_ROOTS` (TOML uses an array of paths) |
 | `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
+| — (workspace paths) | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR` (override shared `~/.memu` mirror and `~/.memu/runs` staging roots) |
 
 Use native TOML booleans, numbers and arrays. Empty `sources.docs` / `sources.templates` disable remote refresh; an empty `telemetry.base_url` disables event delivery. The legacy `MEMU_LLM_PROVIDER` alias remains readable; new configuration uses `embedding.provider`.
 

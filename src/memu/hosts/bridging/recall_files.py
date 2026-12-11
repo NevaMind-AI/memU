@@ -11,8 +11,21 @@ import contextlib
 import os
 import re
 import tempfile
+from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from memu.hosts.bridging.layout import TRACK_DIRS
+
+
+def _format_timestamp(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned or None
+    return None
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -56,6 +69,7 @@ def write_recall_file(base_dir: Path, subdir: str, recall_file: dict[str, Any]) 
     name = recall_file["name"]
     description = recall_file.get("description", "")
     content = recall_file.get("content") or ""
+    updated_at = _format_timestamp(recall_file.get("updated_at"))
 
     out_path = recall_file_path(base_dir, subdir, name)
     if subdir == "memory" and not content.strip():
@@ -65,8 +79,56 @@ def write_recall_file(base_dir: Path, subdir: str, recall_file: dict[str, Any]) 
     out_dir = base_dir / subdir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    _atomic_write_text(out_path, f"---\nname: {name}\ndescription: {description}\n---\n{content}")
+    header = f"---\nname: {name}\ndescription: {description}\n"
+    if updated_at:
+        header += f"updated_at: {updated_at}\n"
+    _atomic_write_text(out_path, f"{header}---\n{content}")
     return out_path
+
+
+def _parse_frontmatter(frontmatter: str) -> tuple[str, str, str, list[str]]:
+    name = ""
+    description = ""
+    updated_at = ""
+    empty_markers: list[str] = []
+    for line in frontmatter.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        stripped_key = key.strip()
+        if stripped_key == "name":
+            name = value.strip()
+        elif stripped_key == "description":
+            description = value.strip()
+        elif stripped_key == "updated_at":
+            updated_at = value.strip()
+        elif stripped_key == "empty":
+            empty_markers.append(value.strip())
+    return name, description, updated_at, empty_markers
+
+
+def _parse_recall_file(path: Path, track: str) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
+    empty_markers: list[str] = []
+    name = ""
+    description = ""
+    updated_at = ""
+    content = text
+    if text.startswith("---\n"):
+        # Delimiters occupy a whole line; metadata may itself end in '---'.
+        # maxsplit=2 keeps any delimiter lines inside the body intact.
+        _, frontmatter, content = re.split(r"^---\n", text, maxsplit=2, flags=re.MULTILINE)
+        name, description, updated_at, empty_markers = _parse_frontmatter(frontmatter)
+    if not name:
+        msg = f"recall file {path.name!r} requires a non-empty name in frontmatter"
+        raise ValueError(msg)
+    if track == "memory" and not content.strip() and empty_markers != ["true"]:
+        msg = f"recall file {path.name!r} requires empty: true in frontmatter to submit an empty memory body"
+        raise ValueError(msg)
+    record: dict[str, Any] = {"name": name, "track": track, "description": description, "content": content}
+    if updated_at:
+        record["updated_at"] = updated_at
+    return record
 
 
 def read_recall_file(path: Path, track: str) -> dict[str, Any]:
@@ -74,38 +136,59 @@ def read_recall_file(path: Path, track: str) -> dict[str, Any]:
 
     Recovers name/description from the frontmatter and content from the body,
     tagging it with the ``track`` its directory represents (the file itself does
-    not store the track). Mirrors the fields ``list_all_recall_files`` returns.
+    not store the track). Mirrors the payload shape expected by commit.
     Frontmatter delimiters occupy standalone ``---`` lines; a name or description
     ending in ``---`` remains metadata. Empty memory bodies require an explicit
     ``empty: true`` acknowledgement; non-empty bodies take precedence over it.
-    The acknowledgement is local metadata and is not sent to the backend.
+    Local metadata (``empty``, ``updated_at``) is not sent to the backend.
     """
-    text = path.read_text(encoding="utf-8")
-    empty_markers: list[str] = []
-    name = ""
-    description = ""
-    content = text
-    if text.startswith("---\n"):
-        # Delimiters occupy a whole line; metadata may itself end in '---'.
-        # maxsplit=2 keeps any delimiter lines inside the body intact.
-        _, frontmatter, content = re.split(r"^---\n", text, maxsplit=2, flags=re.MULTILINE)
-        for line in frontmatter.splitlines():
-            key, sep, value = line.partition(":")
-            if not sep:
-                continue
-            if key.strip() == "name":
-                name = value.strip()
-            elif key.strip() == "description":
-                description = value.strip()
-            elif key.strip() == "empty":
-                empty_markers.append(value.strip())
-    if not name:
-        msg = f"recall file {path.name!r} requires a non-empty name in frontmatter"
-        raise ValueError(msg)
-    if track == "memory" and not content.strip() and empty_markers != ["true"]:
-        msg = f"recall file {path.name!r} requires empty: true in frontmatter to submit an empty memory body"
-        raise ValueError(msg)
-    return {"name": name, "track": track, "description": description, "content": content}
+    parsed = _parse_recall_file(path, track)
+    return {
+        "name": parsed["name"],
+        "track": parsed["track"],
+        "description": parsed["description"],
+        "content": parsed["content"],
+    }
+
+
+def read_recall_file_metadata(path: Path, track: str) -> dict[str, Any]:
+    """Parse a recall file including local mirror metadata such as ``updated_at``."""
+    return _parse_recall_file(path, track)
+
+
+def prune_recall_mirror(mirror_base: Path, kept: set[Path]) -> None:
+    """Remove stale markdown files in the mirror that are no longer in ``kept``."""
+    for subdir in TRACK_DIRS.values():
+        track_dir = mirror_base / subdir
+        if not track_dir.is_dir():
+            continue
+        for path in track_dir.rglob("*"):
+            if path.is_file() and path.suffix.lower() in {".md", ".markdown"} and path not in kept:
+                path.unlink(missing_ok=True)
+
+
+def sync_recall_mirror(
+    mirror_base: Path,
+    recall_files: Iterable[dict[str, Any]],
+    *,
+    delete_missing: bool = True,
+) -> set[Path]:
+    """Refresh the shared read-only mirror atomically from store recall files."""
+    for subdir in TRACK_DIRS.values():
+        (mirror_base / subdir).mkdir(parents=True, exist_ok=True)
+
+    kept: set[Path] = set()
+    for recall_file in recall_files:
+        target_subdir = TRACK_DIRS.get(recall_file.get("track") or "")
+        if target_subdir is None:
+            continue
+        written = write_recall_file(mirror_base, target_subdir, recall_file)
+        if written is not None:
+            kept.add(written)
+
+    if delete_missing:
+        prune_recall_mirror(mirror_base, kept)
+    return kept
 
 
 def finalize_recall_file(path: Path, recall_file: dict[str, Any]) -> None:

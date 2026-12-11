@@ -65,8 +65,8 @@ RESOURCE_JOB = "resource-job"
 RETRIEVAL_SKILL = "retrieval-skill"
 
 REQUIRED_KEYS: dict[str, frozenset[str]] = {
-    MEMORY_JOB: frozenset({"input_path", "track_dir"}),
-    SKILL_JOB: frozenset({"input_path", "track_dir", "resource_log"}),
+    MEMORY_JOB: frozenset({"input_path", "read_dir", "track_dir"}),
+    SKILL_JOB: frozenset({"input_path", "read_dir", "track_dir", "resource_log"}),
     RESOURCE_JOB: frozenset({"verify_command", "resource_file"}),
     RETRIEVAL_SKILL: frozenset({"binary"}),
 }

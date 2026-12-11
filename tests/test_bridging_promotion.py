@@ -113,8 +113,8 @@ async def test_prepare_removes_empty_memory_mirror(rig, monkeypatch, content) ->
     import memu.hosts.bridging.pipeline as pipeline
 
     source, layout, service = rig
-    layout.memory.mkdir(parents=True)
-    old = layout.memory / "empty.md"
+    layout.mirror_memory.mkdir(parents=True)
+    old = layout.mirror_memory / "empty.md"
     old.write_text("old local content", encoding="utf-8")
     monkeypatch.setattr(pipeline.templates, "resolve", lambda _key, fallback: fallback)
     monkeypatch.setattr(
@@ -133,8 +133,10 @@ async def test_prepare_removes_empty_memory_mirror(rig, monkeypatch, content) ->
     )
     await prepare(source, layout, verify_command="x verify-resources")
     assert not old.exists()
-    assert not (layout.memory / "new-empty.md").exists()
-    assert (layout.skill / "empty.md").exists()
+    assert not (layout.mirror_memory / "new-empty.md").exists()
+    assert (layout.mirror_skill / "empty.md").exists()
+    assert list(layout.memory.iterdir()) == []
+    assert list(layout.skill.iterdir()) == []
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -146,6 +148,9 @@ async def test_commit_removes_submitted_empty_memory_only_after_success(rig, mon
     source, layout, service = rig
     monkeypatch.setattr(pipeline.templates, "resolve", lambda _key, fallback: fallback)
     await prepare(source, layout, verify_command="x verify-resources")
+    run_id = layout.active_run_id()
+    assert run_id is not None
+    run_dir = layout.run_workspace(run_id).base
     memory = layout.memory / "different-filename.md"
     memory.write_text("---\nname: empty\ndescription: keep\nempty: true\n---\n \t\n", encoding="utf-8")
     skill = layout.skill / "empty.md"
@@ -156,16 +161,18 @@ async def test_commit_removes_submitted_empty_memory_only_after_success(rig, mon
         with pytest.raises(RuntimeError, match="backend failed"):
             await commit(layout)
         assert memory.exists()
+        assert skill.exists()
         assert layout.memory_manifest.read_bytes() == before
         assert layout.session_manifest_pending.exists()
     else:
         await commit(layout)
         assert not memory.exists()
-        assert "memory/different-filename.md" not in json.loads(layout.memory_manifest.read_text())
+        assert not run_dir.exists()
+        assert not (layout.mirror_memory / "empty.md").exists()
+        assert (layout.mirror_skill / "empty.md").exists()
         assert service.committed[0]["recall_files"][0]["name"] == "empty"
         await commit(layout)
         assert service.committed[1]["recall_files"] == []
-    assert skill.exists()
 
 
 async def test_missing_local_memory_does_not_submit_a_clear(rig, monkeypatch) -> None:
@@ -177,7 +184,7 @@ async def test_missing_local_memory_does_not_submit_a_clear(rig, monkeypatch) ->
     path = layout.memory / "note.md"
     path.write_text("---\nname: note\n---\nremember this", encoding="utf-8")
     await commit(layout)
-    path.unlink()
+    (layout.mirror_memory / "note.md").unlink()
     await commit(layout)
     assert service.committed[1]["recall_files"] == []
 

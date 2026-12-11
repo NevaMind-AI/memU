@@ -30,7 +30,7 @@ pi workers use a shared workspace lock and a 30-minute cooldown. Allow the curre
 
 If a JSONL session file cannot be opened, or a complete line contains invalid UTF-8, `prepare` logs a `skipping unreadable transcript` warning and continues with other eligible sessions. The skipped session keeps its previous progress so it can be picked up when the file becomes readable again.
 
-If a host commit fails before saving resource descriptions, retry that `commit` before starting a new `prepare`. The generated `resources.md` is kept for the retry. Both a successful commit and the start of a new run clear that list.
+If a host commit fails before saving edits or resource descriptions, retry `commit` (or target that run directly with `commit --run-id <run-id>`). Uncommitted files and `resources.md` stay preserved inside that run's `~/.memu/runs/run-<id>/` workspace even if another `retrieve` or `prepare` runs in between; a clean commit removes the finished run directory.
 
 ## Authentication or connection fails
 

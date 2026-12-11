@@ -7,7 +7,7 @@ skills, and commit the result. A host contributes only a
 snapshot/diff, and the commit are all here and are not reimplemented per host.
 """
 
-from memu.hosts.bridging.layout import Layout
+from memu.hosts.bridging.layout import Layout, RunWorkspace
 from memu.hosts.bridging.pipeline import commit, prepare
 
-__all__ = ["Layout", "commit", "prepare"]
+__all__ = ["Layout", "RunWorkspace", "commit", "prepare"]

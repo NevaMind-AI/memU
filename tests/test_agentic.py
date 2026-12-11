@@ -601,10 +601,6 @@ async def test_recall_commit_ignores_non_markdown_files(
     service: MemoryService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_point: str
 ) -> None:
     base = tmp_path / "mirror"
-    (base / "memory").mkdir(parents=True)
-    (base / "skill").mkdir()
-    image = base / "skill" / "pixel.png"
-    image.write_bytes(b"\x89PNG\r\n\x1a\n")
     monkeypatch.setattr(pipeline.templates, "resolve", lambda _name, embedded: embedded)
     if entry_point == "bridge":
         layout = Layout(base=base, host="fixture")
@@ -614,36 +610,44 @@ async def test_recall_commit_ignores_non_markdown_files(
         monkeypatch.setattr(pipeline, "build_agentic_memory_backend_from_env", lambda: service)
         await pipeline.prepare(_LocalTranscriptSource(logs), layout, verify_command="memu verify")
         manifest = layout.memory_manifest
+        work_root = manifest.parent
     else:
         workspace = lifecycle.MemorizeWorkspace(base)
+        (base / "memory").mkdir(parents=True)
+        (base / "skill").mkdir()
         session = MemorizeInput(items=[MessageInput(role="user", content="fixture")])
         await lifecycle.prepare_memorize(session, workspace, service, verify_command="memu verify")
         manifest = workspace.manifest
+        work_root = base
 
+    image = work_root / "skill" / "pixel.png"
     image_bytes = b"\x89PNG\r\n\x1a\nupdated"
     image.write_bytes(image_bytes)
-    sidecar = base / "memory" / ".gitkeep"
+    sidecar = work_root / "memory" / ".gitkeep"
     sidecar.touch()
-    note = base / "memory" / "notes.MD"
+    note = work_root / "memory" / "notes.MD"
     note.write_text("---\nname: notes\n---\nremember this\n", encoding="utf-8")
-    skill = base / "skill" / "checks.markdown"
+    skill = work_root / "skill" / "checks.markdown"
     skill.write_text("---\nname: checks\n---\ncheck this\n", encoding="utf-8")
 
     if entry_point == "bridge":
         result = await pipeline.commit(layout)
         assert layout.session_manifest.exists()
         assert not layout.session_manifest_pending.exists()
+        assert not work_root.exists()
+        assert (layout.mirror_memory / "notes.md").is_file()
+        assert (layout.mirror_skill / "checks.md").is_file()
     else:
         result = await lifecycle.commit_memorize(workspace, service)
         assert not workspace.active_run.exists()
+        assert set(json.loads(manifest.read_text(encoding="utf-8"))) == {"memory/notes.MD", "skill/checks.markdown"}
+        assert sidecar.read_bytes() == b""
+        assert image.read_bytes() == image_bytes
 
     assert {file["name"]: file["content"] for file in result["recall_files"]} == {
         "notes": "remember this",
         "checks": "check this",
     }
-    assert set(json.loads(manifest.read_text(encoding="utf-8"))) == {"memory/notes.MD", "skill/checks.markdown"}
-    assert sidecar.read_bytes() == b""
-    assert image.read_bytes() == image_bytes
 
 
 @pytest.mark.parametrize("entry_point", ["bridge", "developer"])
@@ -733,10 +737,13 @@ async def test_nameless_mirror_preserves_uncommitted_state_and_can_be_retried(
     assert updated["content"] == "new body"
     assert len(result["recall_files"]) == 2
     assert len(result["resources"]) == 1
-    assert diff_tracked(base, ["memory", "skill"], manifest) == []
     assert not pending.exists()
-    assert list(jobs.iterdir()) == []
-    assert list(inputs.iterdir()) == []
+    if entry_point == "bridge":
+        assert not base.exists()
+    else:
+        assert diff_tracked(base, ["memory", "skill"], manifest) == []
+        assert list(jobs.iterdir()) == []
+        assert list(inputs.iterdir()) == []
 
 
 @pytest.mark.parametrize("track", ["memory", "skill"])
