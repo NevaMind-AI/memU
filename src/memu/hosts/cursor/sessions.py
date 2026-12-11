@@ -159,6 +159,7 @@ class _DeliveredTurn:
     identity: str
     position: int
     minute: int
+    submitted_ns: int = 0
 
     @classmethod
     def from_checkpoint(cls, checkpoint: dict[str, object]) -> _DeliveredTurn | None:
@@ -167,11 +168,15 @@ class _DeliveredTurn:
             return None
         identity, position, minute = value.get("identity"), value.get("position"), value.get("minute")
         if isinstance(identity, str) and type(position) is int and position > 0 and type(minute) is int:
-            return cls(identity, position, minute)
+            submitted_ns = value.get("submitted_ns")
+            return cls(identity, position, minute, submitted_ns if type(submitted_ns) is int else 0)
         return None
 
     def checkpoint(self) -> dict[str, object]:
-        return {"identity": self.identity, "position": self.position, "minute": self.minute}
+        value: dict[str, object] = {"identity": self.identity, "position": self.position, "minute": self.minute}
+        if self.submitted_ns:
+            value["submitted_ns"] = self.submitted_ns
+        return value
 
 
 def _delivered_turn(
@@ -226,6 +231,7 @@ def _is_older_submission(
         # minute, also check their order and what was visible before submission.
         if (
             submitted_minute == tail.minute
+            and not 0 < tail.submitted_ns < submission.submitted_ns
             and anchor is not None
             and submission.observed_users is not None
             and anchor.user_key not in submission.observed_users
@@ -242,12 +248,23 @@ def _is_older_submission(
     )
 
 
+def _follows_delivered_turn(submission: Submission, tail: _DeliveredTurn) -> bool:
+    minute = submission.submitted_ns // NS_PER_MINUTE
+    if minute != tail.minute:
+        return minute > tail.minute
+    if tail.submitted_ns:
+        return submission.submitted_ns > tail.submitted_ns
+    user_key = tail.identity.rsplit(":", 1)[0]
+    return submission.observed_users is not None and user_key in submission.observed_users
+
+
 def _unhooked_suffix(
     turns: list[Turn],
     checkpoint: dict[str, object],
     start: int,
     handled: set[str],
     excluded: set[str],
+    deferred: set[str],
     tail: _DeliveredTurn | None,
 ) -> list[Turn]:
     previous_number = _checkpoint_int(checkpoint, "numbered_through", -1)
@@ -256,6 +273,7 @@ def _unhooked_suffix(
         default=-1,
     )
     rewrite_minute = next((turn.prompt_minute for turn in turns if turn.key not in handled), None)
+    deferred_minutes = {turn.prompt_minute for turn in turns if turn.user_key in deferred}
     return [
         turn
         for position, turn in enumerate(turns, start=1)
@@ -273,7 +291,7 @@ def _unhooked_suffix(
                 and turn.prompt_minute is not None
                 and turn.prompt_minute >= tail.minute
                 and (
-                    position > tail.position
+                    (position > tail.position and turn.prompt_minute not in deferred_minutes)
                     or (rewrite_minute is not None and turn.prompt_minute > max(tail.minute, rewrite_minute))
                 )
             )
@@ -281,27 +299,45 @@ def _unhooked_suffix(
     ]
 
 
-def _has_ambiguous_rewrite(
+def _deferred_rewrite_users(
+    checkpoint: dict[str, object],
     turns: list[Turn],
-    tail: _DeliveredTurn,
+    unanchored: _DeliveredTurn | None,
     handled: set[str],
-    known: set[str],
-) -> bool:
+    retired: set[str],
+    edits: list[Turn],
+) -> set[str]:
+    deferred = _checkpoint_set(checkpoint, "deferred_rewrite_users")
+    if unanchored is None:
+        return deferred
     # After a rewrite removed the last confirmed turn, the first changed
     # slot may be an edit. With minute timestamps, another changed slot in
     # that same minute can be a new append or part of the old branch.
-    replaced_slots = [turn for turn in turns[: tail.position] if turn.key not in handled]
+    # Keep those prompts separate from any later confirmed work, even if
+    # Cursor copies them to a different position on the next write.
+    replaced_slots = [turn for turn in turns[: unanchored.position] if turn.key not in handled]
     if not replaced_slots:
-        return False
-    minute = replaced_slots[0].prompt_minute
-    return (
+        return deferred
+    first = replaced_slots[0]
+    minute = first.prompt_minute
+    classified = handled | {turn.key for turn in edits} | {turn.key for turn in turns if turn.identity in retired}
+    if (
         minute is not None
-        and minute >= tail.minute
-        and any(
-            turn.prompt_minute == minute and turn.end_status == "success" and turn.key not in known
-            for turn in replaced_slots[1:]
+        and minute >= unanchored.minute
+        and (
+            any(turn.prompt_minute == minute and turn.key not in classified for turn in replaced_slots[1:])
+            or any(turn.prompt_minute == minute and turn.start > first.start for turn in edits)
         )
-    )
+    ):
+        deferred.update(turn.user_key for turn in turns if turn.prompt_minute == minute and turn.key not in classified)
+    return deferred
+
+
+def _excluded_export_turns(turns: list[Turn], retired: set[str], edits: list[Turn], deferred: set[str]) -> set[str]:
+    confirmed = {turn.identity for turn in edits}
+    return _excluded_turns(turns, retired, edits) | {
+        turn.identity for turn in turns if turn.user_key in deferred and turn.identity not in confirmed
+    }
 
 
 def _save_turn_order(
@@ -315,6 +351,7 @@ def _save_turn_order(
     tail: _DeliveredTurn | None,
 ) -> None:
     numbered = _checkpoint_int(checkpoint, "numbered_through", -1)
+    delivered = tail
     for position, turn in enumerate(turns, start=1):
         if turn.identity in excluded or not turn.is_ready(requires_end=True):
             continue
@@ -322,10 +359,14 @@ def _save_turn_order(
             continue
         if turn.number is not None:
             numbered = max(numbered, turn.number)
+        stamp = submissions.edits.get(turn, 0)
         if turn.prompt_minute is not None and (
-            tail is None or (turn.prompt_minute, position) >= (tail.minute, tail.position)
+            tail is None
+            or (turn.prompt_minute, position) >= (tail.minute, tail.position)
+            # A confirmed edit can truncate a branch and reuse an earlier slot.
+            or (tail == delivered and turn.prompt_minute == tail.minute and stamp // NS_PER_MINUTE >= tail.minute)
         ):
-            tail = _DeliveredTurn(turn.identity, position, turn.prompt_minute)
+            tail = _DeliveredTurn(turn.identity, position, turn.prompt_minute, stamp)
     if tail is not None:
         cursor["unnumbered_tail"] = tail.checkpoint()
     if numbered >= 0:
@@ -368,11 +409,11 @@ def _retire_incomplete_turns(
     waiting: list[_WaitingTurn],
     handled: set[str],
     retired: set[str],
+    excluded: set[str],
     start: int,
 ) -> set[str]:
     """Only retire an incomplete reply when newer complete evidence can be delivered."""
     confirmed = {turn.start for turn in edits}
-    excluded = _excluded_turns(turns, retired, edits)
     newest = max(
         (
             turn.start
@@ -890,44 +931,35 @@ class CursorTranscriptSource(TranscriptSource):
                 and turn.key not in handled
                 and turn.key not in potential_edits
             )
-        candidates = _unhooked_suffix(turns, checkpoint, start, handled, _excluded_turns(turns, retired, edits), tail)
+        unanchored = tail if anchor is None and not prefix_verified else None
+        deferred = _deferred_rewrite_users(checkpoint, turns, unanchored, handled, retired, edits)
+        deferred_cursor = {"deferred_rewrite_users": sorted(deferred)} if deferred else {}
+        excluded = _excluded_export_turns(turns, retired, edits, deferred)
+        candidates = _unhooked_suffix(turns, checkpoint, start, handled, excluded, deferred, tail)
         has_end_markers = uses_end_markers(turns)
         recovered = [turn for turn in candidates if turn.is_ready(has_end_markers)]
-        waiting = [item for item in waiting if item.turn not in recovered]
+        waiting = [item for item in waiting if item.turn not in recovered and item.turn.identity not in excluded]
         submissions.receipts.update(
-            _retire_incomplete_turns(turns, edits + recovered, waiting, handled, retired, start)
+            _retire_incomplete_turns(turns, edits + recovered, waiting, handled, retired, excluded, start)
         )
-        excluded = _excluded_turns(turns, retired, edits)
+        excluded = _excluded_export_turns(turns, retired, edits, deferred)
         waiting_for_suffix = any(turn.end_status is None for turn in candidates) and not recovered and not edits
         # A complete rewrite still waits for its stop. An incomplete reply
         # retires once a newer complete turn can be delivered, so waiting on
         # the older reply cannot block or roll back that newer evidence.
         # A rewrite alone is not a delivered snapshot. Preserve the durable
         # position until a receipt or a recoverable suffix establishes progress.
-        unanchored_rewrite = tail is not None and anchor is None and not prefix_verified
-        # Retry an ambiguous rewrite before staging any later append.
-        ambiguous = (
-            tail is not None
-            and unanchored_rewrite
-            and _has_ambiguous_rewrite(
-                turns,
-                tail,
-                handled,
-                {turn.key for turn in edits} | {turn.key for turn in turns if turn.identity in excluded},
-            )
-        )
         if (
-            ambiguous
-            or (unanchored_rewrite and not edits and not recovered)
+            (unanchored is not None and not edits and not recovered)
             or waiting_for_suffix
             or _must_wait_for_turn(waiting, excluded, handled, continued_turn, start)
         ):
             return TranscriptRead(
                 records=records,
                 start=len(records),
-                cursor=checkpoint,
-                checkpoint_only=previous is not None and not ambiguous,
-                retry_later=ambiguous,
+                cursor={**checkpoint, **deferred_cursor},
+                checkpoint_only=previous is not None,
+                retry_later=bool(deferred),
             )
 
         selected: set[int] = set()
@@ -947,7 +979,9 @@ class CursorTranscriptSource(TranscriptSource):
         # For a verified append, the records before start have already been
         # offered. Track the full turn so a later stop cannot replay it.
         if prefix_verified or legacy_boundary:
-            handled.update(turn.key for turn in turns if turn.end > start and turn.answered)
+            handled.update(
+                turn.key for turn in turns if turn.end > start and turn.answered and turn.identity not in excluded
+            )
 
         # A recovered rewrite can have a second, still-streaming append
         # after the complete turn. Commit only the prefix we really staged.
@@ -972,6 +1006,7 @@ class CursorTranscriptSource(TranscriptSource):
             "handled_turns": sorted(handled),
             "last_delivered_user": last_delivered_user,
             "acknowledged_submissions": sorted(submissions.receipts),
+            **deferred_cursor,
             **{key: checkpoint[key] for key in ("fallback_from_native",) if key in checkpoint},
         }
         _save_turn_order(cursor, checkpoint, turns, excluded, selected, start, submissions, tail)
@@ -1006,6 +1041,7 @@ class CursorTranscriptSource(TranscriptSource):
         if self._submissions_base is None:
             return observed
         acknowledged = _checkpoint_set(checkpoint, "acknowledged_submissions")
+        deferred = _checkpoint_set(checkpoint, "deferred_rewrite_users")
         observed.receipts.update(acknowledged)
         transcript_has_end_markers = uses_end_markers(turns)
         for submission in read_submissions(self._submissions_base, self.session_id(path), path):
@@ -1020,8 +1056,6 @@ class CursorTranscriptSource(TranscriptSource):
                         observed.receipts.discard(ident)
                 continue
 
-            if submission.prior_turns is None:
-                continue
             candidates = self._turn_candidates(turns, submission, content)
             if len(candidates) != 1:
                 continue
@@ -1030,6 +1064,10 @@ class CursorTranscriptSource(TranscriptSource):
             if _is_older_submission(submission, turn, checkpoint, tail, anchor):
                 observed.retired.add(turn.identity)
                 observed.receipts.add(ident)
+            elif turn.user_key in deferred and tail is not None and not _follows_delivered_turn(submission, tail):
+                # A stop confirms completion, but an ambiguous old reply also
+                # needs proof that it was submitted after the last delivered turn.
+                continue
             elif completed and turn.is_ready(requires_end):
                 observed.edits[turn] = max(submission.submitted_ns, observed.edits.get(turn, 0))
                 observed.receipts.add(ident)
@@ -1041,7 +1079,9 @@ class CursorTranscriptSource(TranscriptSource):
         return observed
 
     def _turn_candidates(self, turns: list[Turn], submission: Submission, content: list[tuple[int, str]]) -> list[Turn]:
-        prior = submission.prior_turns or ()
+        prior = submission.prior_turns
+        if prior is None:
+            return []
         candidates = [turn for turn in turns if turn.prompt == submission.prompt and turn.key not in prior]
         if submission.identity is not None:
             candidates = match_submission_identity(candidates, submission.identity)

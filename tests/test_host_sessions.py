@@ -1279,18 +1279,136 @@ def test_cursor_unanchored_rewrite_keeps_an_ambiguous_turn_pending(
     receipt = finish_prompt(delayed, {**event, "status": "completed"})
     assert receipt is not None
 
-    _cursor_session(tmp_path, "session", [*rewrite, *unread, *followup], 4000)
+    _cursor_session(tmp_path, "session", [*rewrite, *unread], 3500)
     for _ in range(2):
         assert prepare_transcripts(source, out, manifest, 1, pending) == 0
         pending.replace(manifest)
-        assert manifest.read_text() == saved
+        old = json.loads(saved)[source.key(path)]
+        current = json.loads(manifest.read_text())[source.key(path)]
+        assert current["content_sha256"] == old["content_sha256"]
+        assert current["handled_turns"] == old["handled_turns"]
 
     target = tmp_path / ".cursor-submissions" / receipt.parent.name / receipt.name
     target.parent.mkdir(parents=True)
     receipt.replace(target)
+    _cursor_session(tmp_path, "session", [*rewrite, *unread, *followup], 4000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
     assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in unread[:2] + followup[:2]]
     pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+@pytest.mark.parametrize(("minute", "hooked"), [(20, True), (21, False)])
+@pytest.mark.parametrize("old_reply_complete", [True, False])
+def test_cursor_ambiguous_rewrite_allows_later_turn_without_replaying_old_reply(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, minute: int, *, hooked: bool, old_reply_complete: bool
+) -> None:
+    from datetime import UTC, datetime
+
+    initial = _timestamped_cursor_turn(18, "Use npm.", "npm is the default.")
+    removed = _timestamped_cursor_turn(19, "Keep package-lock.json.", "Noted.")
+    rewrite = _timestamped_cursor_turn(20, "Review the toolchain.", "Noted.")
+    older = _timestamped_cursor_turn(20, "Use pnpm.", "pnpm was the default.")
+    newer = _timestamped_cursor_turn(minute, "Use Bun.", "Bun is the default.")
+    path = _cursor_session(tmp_path, "session", [*initial, *removed], 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+
+    def prepare(max_jobs: int = 1) -> int:
+        return prepare_transcripts(source, out, manifest, max_jobs, pending)
+
+    assert prepare() == 1
+    pending.replace(manifest)
+    delayed = tmp_path / "delayed"
+    event = {"conversation_id": "session", "transcript_path": str(path)}
+    earlier = {**event, "generation_id": "earlier"}
+    newer_event = {**event, "generation_id": "newer"}
+    _cursor_session(tmp_path, "session", rewrite, 2000)
+    earlier_ns = int(datetime(2026, 12, 11, 6, 20, 2, tzinfo=UTC).timestamp()) * 10**9
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: earlier_ns)
+    record_prompt(delayed, earlier, "Use pnpm.")
+    _cursor_session(tmp_path, "session", [*rewrite, *older], 3000)
+    receipt = finish_prompt(delayed, {**earlier, "status": "completed"})
+    assert receipt is not None
+    visible_older = older if old_reply_complete else older[:2]
+    _cursor_session(tmp_path, "session", [*rewrite, *visible_older], 3500)
+    assert prepare() == 0
+    pending.replace(manifest)
+
+    # A third slot at the same minute still has no proof of order once the
+    # old prefix was replaced. Persisting the cursor must not consume it.
+    unknown = _timestamped_cursor_turn(20, "Use Yarn.", "Yarn was the default.")
+    _cursor_session(tmp_path, "session", [*rewrite, *visible_older, *unknown], 3750)
+    assert prepare() == 0
+    pending.replace(manifest)
+
+    newer_ns = int(datetime(2026, 12, 11, 6, minute, 30, tzinfo=UTC).timestamp()) * 10**9
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: newer_ns)
+    if hooked:
+        record_prompt(tmp_path, newer_event, "Use Bun.")
+    _cursor_session(tmp_path, "session", [*rewrite, *visible_older, *newer], 4000)
+    if hooked:
+        assert finish_prompt(tmp_path, {**newer_event, "status": "completed"}) is not None
+    committed = manifest.read_text()
+    assert prepare(0) == 0
+    assert pending.read_text() == committed
+    for _ in range(2):
+        assert prepare() == 1
+        assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in newer[:2]]
+    pending.replace(manifest)
+
+    # Deliver the same old turn again, now at the end of the rewritten log.
+    _cursor_session(tmp_path, "session", [*newer, *older], 5000)
+    assert prepare() == 0
+    pending.replace(manifest)
+    target = tmp_path / ".cursor-submissions" / receipt.parent.name / receipt.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    receipt.replace(target)
+    assert prepare() == 0
+    pending.replace(manifest)
+
+    # The user can still deliberately switch back with a newer submission.
+    later = {**event, "generation_id": "switch-back"}
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: newer_ns + 15 * 10**9)
+    if hooked:
+        # Cursor may drop the last delivered prompt before writing the edit.
+        # An exact submit time is still enough to prove the user's intent.
+        _cursor_session(tmp_path, "session", older, 5500)
+    record_prompt(tmp_path, later, "Use pnpm.")
+    explicit = _timestamped_cursor_turn(minute, "Use pnpm.", "pnpm is the new default.")
+    _cursor_session(tmp_path, "session", explicit, 6000)
+    assert finish_prompt(tmp_path, {**later, "status": "completed"}) is not None
+    assert prepare() == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in explicit[:2]]
+    pending.replace(manifest)
+    assert prepare() == 0
+
+
+def test_cursor_defers_an_unconfirmed_rewrite_seen_with_a_confirmed_followup(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    original = _timestamped_cursor_turn(20, "Use npm.", "Noted.")
+    older = _timestamped_cursor_turn(20, "Use pnpm.", "pnpm was the default.")
+    newer = _timestamped_cursor_turn(20, "Use Bun.", "Bun is the default.")
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    submitted = int(datetime(2026, 12, 11, 6, 20, 30, tzinfo=UTC).timestamp()) * 10**9
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: submitted)
+    event = {"conversation_id": "session", "transcript_path": str(path), "generation_id": "new"}
+    record_prompt(tmp_path, event, "Use Bun.")
+    _cursor_session(tmp_path, "session", [*older, *newer], 2000)
+    assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in newer[:2]]
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*older, *newer, *older], 3000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
 
