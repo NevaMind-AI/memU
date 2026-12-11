@@ -14,6 +14,7 @@ Cursor writes transcripts in two places:
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -26,8 +27,8 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
-from memu.hosts.cursor.submissions import read_submissions, receipt_sessions
-from memu.hosts.cursor.turns import Turn, prompt_digest, transcript_turns, uses_end_markers
+from memu.hosts.cursor.submissions import Submission, read_submissions, receipt_sessions
+from memu.hosts.cursor.turns import Turn, match_submission_identity, prompt_digest, transcript_turns, uses_end_markers
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,20 @@ class _WaitingTurn:
     requires_end: bool
 
 
+def _excluded_turns(turns: list[Turn], retired: set[str], edits: list[Turn]) -> set[str]:
+    if not retired:
+        return set()
+    retired_records = {identity.rsplit(":", 1)[0] for identity in retired}
+    confirmed = {turn.identity for turn in edits}
+    # A repeated numbered record can be a copy of a retired generation. An
+    # independently confirmed submission can still reuse the same raw prompt.
+    return retired | {
+        turn.identity
+        for turn in turns
+        if turn.numbered and turn.user_key in retired_records and turn.identity not in confirmed
+    }
+
+
 def _retire_incomplete_turns(
     turns: list[Turn],
     edits: list[Turn],
@@ -124,11 +139,12 @@ def _retire_incomplete_turns(
 ) -> set[str]:
     """Only retire an incomplete reply when newer complete evidence can be delivered."""
     confirmed = {turn.start for turn in edits}
+    excluded = _excluded_turns(turns, retired, edits)
     newest = max(
         (
             turn.start
             for turn in turns
-            if turn.identity not in retired
+            if turn.identity not in excluded
             and turn.key not in handled
             and turn.is_ready(requires_end=True)
             and (turn.start >= start or turn.start in confirmed)
@@ -145,10 +161,10 @@ def _retire_incomplete_turns(
 
 
 def _must_wait_for_turn(
-    waiting: list[_WaitingTurn], retired: set[str], handled: set[str], continued_turn: Turn | None, start: int
+    waiting: list[_WaitingTurn], excluded: set[str], handled: set[str], continued_turn: Turn | None, start: int
 ) -> bool:
     return any(
-        item.turn.identity not in retired
+        item.turn.identity not in excluded
         and (
             (item.completed and item.requires_end)
             or (item.turn.start < start and item.turn.key not in handled and item.turn != continued_turn)
@@ -157,12 +173,12 @@ def _must_wait_for_turn(
     )
 
 
-def _retired_records(turns: list[Turn], retired: set[str], num_records: int) -> set[int]:
-    if not retired:
+def _excluded_records(turns: list[Turn], excluded: set[str], num_records: int) -> set[int]:
+    if not excluded:
         return set()
     skipped: set[int] = set()
     for index, turn in enumerate(turns):
-        if turn.identity in retired:
+        if turn.identity in excluded:
             skipped.update(range(turn.start, turn.end))
         if turn.end_status is not None:
             # Assistant records after a terminal marker and before another
@@ -405,16 +421,8 @@ class CursorTranscriptSource(TranscriptSource):
             return self._read_composer_records(composer_id)
         return super().read_records(path)
 
-    def submission_turn_keys(
-        self,
-        session_id: str,
-        transcript: object,
-        prompt: str,
-        *,
-        completed_only: bool = False,
-        requires_end: bool = False,
-    ) -> tuple[list[str], bool] | None:
-        """Read the matching turns from the same transcript seen by the hook."""
+    def submission_snapshot(self, session_id: str, transcript: object, prompt: str) -> tuple[list[Turn], bool] | None:
+        """Read matching turns from the same transcript seen by the hook."""
         try:
             if isinstance(transcript, str) and transcript:
                 path = Path(transcript)
@@ -427,11 +435,7 @@ class CursorTranscriptSource(TranscriptSource):
             logger.warning("could not read Cursor transcript for a submission: %s", exc)
             return None
         turns = transcript_turns(self._content_records(records), records)
-        requires_end = requires_end or uses_end_markers(turns)
-        keys = [
-            turn.key for turn in turns if turn.prompt == prompt and (not completed_only or turn.is_ready(requires_end))
-        ]
-        return keys, requires_end
+        return [turn for turn in turns if turn.prompt == prompt], uses_end_markers(turns)
 
     def _content_records(self, records: list[str]) -> list[tuple[int, str]]:
         return [(index, row) for index, row in enumerate(records) if self.classify(row) is not RecordKind.OTHER]
@@ -463,24 +467,25 @@ class CursorTranscriptSource(TranscriptSource):
         )
         retired = _checkpoint_set(checkpoint, "retired_turns")
         receipts.update(_retire_incomplete_turns(turns, edits, waiting, handled, retired, start))
+        excluded = _excluded_turns(turns, retired, edits)
         # A complete rewrite still waits for its stop. An incomplete reply
         # retires once a newer complete turn can be delivered, so waiting on
         # the older reply cannot block or roll back that newer evidence.
-        if _must_wait_for_turn(waiting, retired, handled, continued_turn, start):
+        if _must_wait_for_turn(waiting, excluded, handled, continued_turn, start):
             return TranscriptRead(
                 records=records, start=len(records), cursor=checkpoint, checkpoint_only=previous is not None
             )
 
         selected: set[int] = set()
         for turn in edits:
-            if turn.key not in handled and turn != continued_turn and turn.identity not in retired:
+            if turn.key not in handled and turn != continued_turn and turn.identity not in excluded:
                 selected.update(range(turn.start, turn.end))
             handled.add(turn.key)
         last_delivered_user = next(
             (
                 turn.user_key
                 for turn in reversed(turns)
-                if turn.identity not in retired and (turn.start >= start or turn.start in selected)
+                if turn.identity not in excluded and (turn.start >= start or turn.start in selected)
             ),
             last_delivered_user,
         )
@@ -500,7 +505,7 @@ class CursorTranscriptSource(TranscriptSource):
         }
         if retired:
             cursor["retired_turns"] = sorted(retired)
-        skipped = _retired_records(turns, retired, len(records))
+        skipped = _excluded_records(turns, excluded, len(records))
         if selected or skipped:
             records = [
                 record
@@ -523,25 +528,23 @@ class CursorTranscriptSource(TranscriptSource):
             return [], [], set()
         edits: list[Turn] = []
         waiting: list[_WaitingTurn] = []
-        receipts: set[str] = set()
+        receipts = acknowledged.copy()
         transcript_has_end_markers = uses_end_markers(turns)
         for submission in read_submissions(self._submissions_base, self.session_id(path), path):
             ident = submission.path.stem
-            if submission.path.suffix == ".json" and ident in acknowledged:
-                try:
-                    submission.path.unlink(missing_ok=True)
-                except OSError:
-                    receipts.add(ident)
+            if ident in acknowledged:
+                # A retired submission can still be pending. Keep its
+                # acknowledgement until its eventual stop has been consumed.
+                if submission.path.suffix == ".json":
+                    with contextlib.suppress(OSError):
+                        submission.path.unlink(missing_ok=True)
+                        receipts.discard(ident)
                 continue
 
             if submission.prior_turns is None:
                 continue
-            candidates = [
-                turn for turn in turns if turn.prompt == submission.prompt and turn.key not in submission.prior_turns
-            ]
+            candidates = self._turn_candidates(turns, submission, content)
             requires_end = submission.requires_end or transcript_has_end_markers
-            if submission.turn is not None:
-                candidates = self._match_bound_turn(candidates, submission.turn, content)
             if len(candidates) != 1:
                 continue
             turn = candidates[0]
@@ -555,6 +558,15 @@ class CursorTranscriptSource(TranscriptSource):
             else:
                 waiting.append(_WaitingTurn(turn, ident, completed, requires_end))
         return edits, waiting, receipts
+
+    def _turn_candidates(self, turns: list[Turn], submission: Submission, content: list[tuple[int, str]]) -> list[Turn]:
+        prior = submission.prior_turns or ()
+        candidates = [turn for turn in turns if turn.prompt == submission.prompt and turn.key not in prior]
+        if submission.identity is not None:
+            candidates = match_submission_identity(candidates, submission.identity)
+        if submission.turn is not None:
+            candidates = self._match_bound_turn(candidates, submission.turn, content)
+        return candidates
 
     @staticmethod
     def _match_bound_turn(candidates: list[Turn], bound: str, content: list[tuple[int, str]]) -> list[Turn]:

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from memu.hosts.cursor.turns import prompt_digest
+from memu.hosts.cursor.turns import match_submission_identity, prompt_digest
 
 logger = logging.getLogger(__name__)
 _TRANSCRIPT_FLUSH_GRACE_SECONDS = 3.0
@@ -25,6 +25,7 @@ class Submission:
     prompt: str
     prior_turns: frozenset[str] | None
     turn: str | None
+    identity: str | None
     requires_end: bool
 
 
@@ -55,7 +56,7 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
         return
     prompt_hash = prompt_digest(prompt)
     source = CursorTranscriptSource()
-    snapshot = source.submission_turn_keys(event["conversation_id"], event.get("transcript_path"), prompt_hash)
+    snapshot = source.submission_snapshot(event["conversation_id"], event.get("transcript_path"), prompt_hash)
     if snapshot is None:
         return
     prior, requires_end = snapshot
@@ -64,7 +65,7 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
         path,
         {
             "prompt_sha256": prompt_hash,
-            "prior_turns": prior,
+            "prior_turns": [turn.key for turn in prior],
             "requires_end": requires_end,
             "transcript_path": event.get("transcript_path"),
         },
@@ -112,20 +113,25 @@ def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
     if not isinstance(prior, list):
         return
     source = CursorTranscriptSource()
-    snapshot = source.submission_turn_keys(
-        session_id,
-        receipt.get("transcript_path"),
-        receipt["prompt_sha256"],
-        completed_only=True,
-        requires_end=receipt.get("requires_end") is True,
-    )
+    snapshot = source.submission_snapshot(session_id, receipt.get("transcript_path"), receipt["prompt_sha256"])
     if snapshot is None:
         return
-    keys, requires_end = snapshot
+    turns, has_end_markers = snapshot
+    requires_end = receipt.get("requires_end") is True or has_end_markers
     receipt["requires_end"] = requires_end
-    changed = set(keys) - set(prior)
-    if len(changed) == 1:
-        receipt["turn"] = changed.pop()
+    identity = receipt.get("identity")
+    candidates = [turn for turn in turns if turn.key not in prior]
+    if isinstance(identity, str):
+        candidates = match_submission_identity(candidates, identity)
+    if len(candidates) != 1:
+        return
+    turn = candidates[0]
+    # The prompt is stable while Cursor is still writing the reply. Keep the
+    # occurrence it showed at stop, even if its final reply hash isn't ready.
+    if turn.numbered:
+        receipt["identity"] = turn.identity
+    if turn.is_ready(requires_end):
+        receipt["turn"] = turn.key
 
 
 def wait_for_transcript(path: Path, session_id: str, *, timeout: float = _TRANSCRIPT_FLUSH_GRACE_SECONDS) -> None:
@@ -167,8 +173,14 @@ def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[
             prior = receipt.get("prior_turns")
             keys = frozenset(key for key in prior if isinstance(key, str)) if isinstance(prior, list) else None
             turn = receipt.get("turn")
+            identity = receipt.get("identity")
             yield Submission(
-                path, digest, keys, turn if isinstance(turn, str) else None, receipt.get("requires_end") is True
+                path=path,
+                prompt=digest,
+                prior_turns=keys,
+                turn=turn if isinstance(turn, str) else None,
+                identity=identity if isinstance(identity, str) else None,
+                requires_end=receipt.get("requires_end") is True,
             )
         except FileNotFoundError:
             # A stop hook may move a pending receipt while this scan is running.

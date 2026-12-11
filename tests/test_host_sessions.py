@@ -990,6 +990,88 @@ def test_cursor_complete_followup_retires_older_incomplete_reply(tmp_path: pathl
     assert prepare() == 0
 
 
+@pytest.mark.parametrize("timing", ["before_new_commit", "after_new_commit", "after_delayed_stop"])
+def test_cursor_filters_full_replay_of_retired_numbered_turn(tmp_path: pathlib.Path, timing: str) -> None:
+    original = _cursor_turn("Use npm.", "Noted.")
+    prompt = "Use pnpm."
+    numbered_prompt = f"<timestamp>test</timestamp>\n<user_query>\n[t1u]\n{prompt}\n</user_query>"
+    older = _cursor_turn(numbered_prompt, "pnpm is the default.")
+    newer = _cursor_turn("Use Bun.", "Bun is the default.")
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+
+    def prepare() -> int:
+        return prepare_transcripts(source, out, manifest, 1, pending)
+
+    assert prepare() == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "transcript_path": str(path)}
+    abandoned = {**event, "generation_id": "older"}
+    followup = {**event, "generation_id": "newer"}
+    record_prompt(tmp_path, abandoned, prompt)
+    _cursor_session(tmp_path, "session", older[:2], 2000)
+    if timing != "after_delayed_stop":
+        finish_prompt(tmp_path, {**abandoned, "status": "completed"})
+
+    record_prompt(tmp_path, followup, "Use Bun.")
+    transcript = [*older[:2], *newer]
+    replayed = [*transcript, *older]
+    initial = replayed if timing == "before_new_commit" else transcript
+    _cursor_session(tmp_path, "session", initial, 3000)
+    finish_prompt(tmp_path, {**followup, "status": "completed"})
+    assert prepare() == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newer[:2]]
+    pending.replace(manifest)
+    assert prepare() == 0
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", replayed, 4000)
+    if timing == "after_delayed_stop":
+        finish_prompt(tmp_path, {**abandoned, "status": "completed"})
+    assert prepare() == 0
+    pending.replace(manifest)
+
+    # The same raw numbered prompt and answer can also be a real resubmission.
+    # Its own receipt distinguishes it from the copied generation.
+    genuine = {**event, "generation_id": "new-switch-back"}
+    record_prompt(tmp_path, genuine, prompt)
+    _cursor_session(tmp_path, "session", [*replayed, *older], 5000)
+    finish_prompt(tmp_path, {**genuine, "status": "completed"})
+    assert prepare() == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in older[:2]]
+    pending.replace(manifest)
+    assert prepare() == 0
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+def test_cursor_early_stop_still_matches_when_rewrite_removes_a_duplicate_prompt(
+    tmp_path: pathlib.Path, *, numbered: bool
+) -> None:
+    prompt = "Keep a package manager preference."
+    raw = f"<timestamp>test</timestamp>\n<user_query>\n[t1u]\n{prompt}\n</user_query>" if numbered else prompt
+    old = _cursor_turn(raw, "Keep npm.")
+    new = _cursor_turn(raw, "Keep Bun.")
+    path = _cursor_session(tmp_path, "session", old, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    event = {"conversation_id": "session", "generation_id": "revision", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, prompt)
+    _cursor_session(tmp_path, "session", [*old, new[0]], 2000)
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", new, 3000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in new[:2]]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
 def test_cursor_committed_later_history_does_not_retire_a_new_edit(tmp_path: pathlib.Path) -> None:
     original = _cursor_turn("Cedar uses npm.", "Noted.")
     later_history = _cursor_turn("Save the release checklist.", "Noted.")

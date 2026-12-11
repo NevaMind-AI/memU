@@ -47,6 +47,13 @@ class Turn:
         return False
 
 
+def match_submission_identity(turns: list[Turn], identity: str) -> list[Turn]:
+    """Prefer the captured occurrence, allowing a rewrite to move that raw prompt."""
+    exact = [turn for turn in turns if turn.identity == identity]
+    user_key, _, _ = identity.rpartition(":")
+    return exact or [turn for turn in turns if turn.user_key == user_key]
+
+
 def uses_end_markers(turns: list[Turn]) -> bool:
     return any(turn.end_status is not None or turn.numbered for turn in turns)
 
