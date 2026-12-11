@@ -17,7 +17,7 @@ In the table, “current turn” means the answer to this request. A “follow-u
 | [Codex](codex.md) | **On submit**, searching in the background | Search runs in the background. Results inform the current answer if they arrive in time; otherwise, the next turn |
 | [Claude Code](claude-code.md) | **On submit**, searching in the background | Results wake the agent when ready; if the initial answer has finished, it continues answering |
 | [pi](pi.md) | **On submit**, searching in the background | Results arrive when ready: use them while answering, or automatically continue for another turn if the answer has finished |
-| [Hermes](hermes.md) | **After submit**, when the agent decides memory would help | Current turn: read results when needed, then continue the answer or task |
+| [Hermes](hermes.md) | **Before LLM call (`pre_llm_call`)**, async prefetch by default (`recall_sync = false`) | Consumes prefetched context from the previous turn while prefetching the current prompt in the background (`recall_sync = true` switches to synchronous blocking on the current turn) |
 | [Cursor](cursor.md) | **After submit**, instructed to search before answering | Current turn: read results, then answer; depends on the agent following the instruction |
 | [OpenClaw](openclaw.md) | **After submit**, instructed to search before answering | Current turn: read results, then answer; depends on the agent following the instruction |
 | [WorkBuddy](workbuddy.md) | **After submit**, instructed to search before answering | Current turn: read results, then answer; depends on the agent following the instruction |
@@ -32,7 +32,7 @@ Codex, Claude Code and pi share the hook query policy:
 2. With `retrieval.extract_query = true`, inputs of 801–32,000 characters can use a separate host-model call to extract a short topic query. Extraction is limited to 12 seconds and falls back to the prefix on failure, timeout or invalid output. Inputs above 32,000 characters use the prefix directly.
 3. Successful extraction selects the `extracted` cutoff. Otherwise the original prompt is `long` at 200 or more non-whitespace characters, and `short` below that boundary. This classification is separate from the 800-character extraction threshold.
 
-Extraction is optional host logic; `MemoryService` remains embedding-only. [Configuration](../reference/configuration.md#retrieval) covers the switch and score cutoffs. Hermes, Cursor, OpenClaw and WorkBuddy form queries as part of the agent's ordinary reasoning; they do not use this hook extractor.
+Extraction is optional host logic; `MemoryService` remains embedding-only. [Configuration](../reference/configuration.md#retrieval) covers the switch and score cutoffs. Hermes sends the `user_message` prefix directly (no extractor call) via `pre_llm_call`, while Cursor, OpenClaw and WorkBuddy form queries as part of the agent's ordinary reasoning.
 
 ## What the agent receives {#results}
 
@@ -57,6 +57,6 @@ The second form reads a UTF-8 query from standard input until EOF, useful for mu
 
 ## Verify delivery {#verify}
 
-First run `config show`, `doctor`, and manual retrieval for a known saved topic. Then send a real message in a session that has loaded the integration. For Codex, Claude Code and pi, retrieval traces normally live under `~/.memu/hosts/<host>/log/hooks/retrieve/` (`<host>` is `codex`, `claude-code` or `pi`); custom `--base-dir` moves the directory. Traces may contain queries and memory text: redact them before sharing.
+First run `config show`, `doctor`, and manual retrieval for a known saved topic. Then send a real message in a session that has loaded the integration. For Codex, Claude Code, pi, and Hermes, retrieval traces normally live under `~/.memu/hosts/<host>/log/hooks/retrieve/` (`<host>` is `codex`, `claude-code`, `pi`, or `hermes`); custom `--base-dir` moves the directory. Traces may contain queries and memory text: redact them before sharing.
 
 Check `query_source`, `extraction_status`, returned counts and failure diagnostics. A backend success proves access, a hook trace proves execution, and observed context use verifies delivery in the host. For instruction-based hosts, inspect the loaded instruction and actual retrieve tool call. See [Troubleshooting](../troubleshooting/index.md).

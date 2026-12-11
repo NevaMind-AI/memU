@@ -141,6 +141,8 @@ extracted = 0.58
 | `telemetry.base_url` / `telemetry.spool` | `MEMU_EVENTS_BASE_URL` / `MEMU_EVENTS_SPOOL` |
 | `debug` | `MEMU_DEBUG` |
 | `hosts.cowork.roots` | `MEMU_COWORK_ROOTS` (TOML uses an array of paths) |
+| `hosts.hermes.recall_sync` | `MEMU_HERMES_RECALL_SYNC` (defaults to `false`: async next-turn prefetch; set `true` for sync per-turn) |
+| `hosts.{pi,cursor,openclaw,workbuddy}.recall_sync` | `MEMU_{PI,CURSOR,OPENCLAW,WORKBUDDY}_RECALL_SYNC` |
 | `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
 | — (workspace paths) | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR` (override shared `~/.memu` mirror and `~/.memu/runs` staging roots) |
 
