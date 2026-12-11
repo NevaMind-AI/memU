@@ -12,7 +12,7 @@ _USER_QUERY = re.compile(
     r"(?:<timestamp>[^\n]*</timestamp>\s*)?<user_query>\s*"
     r"(?:\[t[0-9]+u\][ \t]*\r?\n)?([\s\S]*?)\s*</user_query>"
 )
-_NUMBERED_QUERY = re.compile(r"<user_query>\s*\[t[0-9]+u\][ \t]*\r?\n")
+_NUMBERED_QUERY = re.compile(r"<user_query>\s*\[t([0-9]{1,12})u\][ \t]*\r?\n")
 
 
 def prompt_digest(prompt: str) -> str:
@@ -29,7 +29,11 @@ class Turn:
     identity: str
     answered: bool
     end_status: str | None
-    numbered: bool
+    number: int | None
+
+    @property
+    def numbered(self) -> bool:
+        return self.number is not None
 
     def is_ready(self, requires_end: bool) -> bool:
         return self.answered and (not requires_end or self.end_status == "success")
@@ -68,7 +72,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
     digest = hashlib.sha256()
     answered = False
     user_key = ""
-    numbered = False
+    number: int | None = None
     last_content = -1
 
     def close(active_prompt: str, end: int, status: str | None) -> None:
@@ -84,7 +88,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
                 f"{user_key}:{prompts[user_key]}",
                 answered,
                 status,
-                numbered,
+                number,
             )
         )
 
@@ -98,7 +102,8 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
             if text:
                 if prompt is not None:
                     close(prompt, index, None)
-                numbered = bool(_NUMBERED_QUERY.search(text))
+                numbered = _NUMBERED_QUERY.search(text)
+                number = int(numbered[1]) if numbered else None
                 wrapped = _USER_QUERY.fullmatch(text)
                 start, prompt = index, prompt_digest(wrapped[1] if wrapped else text)
                 user_key = hashlib.sha256(record.encode("utf-8")).hexdigest()

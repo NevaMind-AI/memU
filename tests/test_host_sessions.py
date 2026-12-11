@@ -1072,6 +1072,130 @@ def test_cursor_early_stop_still_matches_when_rewrite_removes_a_duplicate_prompt
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
 
+def _numbered_cursor_turn(number: int, prompt: str, answer: str) -> list[dict[str, object]]:
+    return _cursor_turn(f"<user_query>\n[t{number}u]\n{prompt}\n</user_query>", answer)
+
+
+def test_cursor_recovers_unhooked_append_after_historical_rewrite(tmp_path: pathlib.Path) -> None:
+    baseline = _numbered_cursor_turn(0, "Use npm.", "Noted.")
+    historical_edit = _numbered_cursor_turn(0, "Use pnpm.", "Historical answer.")
+    newest = _numbered_cursor_turn(1, "Use Bun.", "Bun is the new default.")
+    _cursor_session(tmp_path, "session", baseline, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    original = json.loads(manifest.read_text(encoding="utf-8"))
+    _cursor_session(tmp_path, "session", [*historical_edit, *newest[:2]], 2000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+    assert json.loads(manifest.read_text(encoding="utf-8")) == original
+
+    _cursor_session(tmp_path, "session", [*historical_edit, *newest], 3000)
+    assert prepare_transcripts(source, out, manifest, 0, pending) == 0
+    for _ in range(2):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+        assert json.loads(manifest.read_text(encoding="utf-8")) == original
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+@pytest.mark.parametrize("with_new_receipt", [False, True])
+def test_cursor_drops_older_turn_first_visible_after_new_correction(
+    tmp_path: pathlib.Path, *, with_new_receipt: bool
+) -> None:
+    baseline = _numbered_cursor_turn(0, "Use npm.", "Noted.")
+    stale = _numbered_cursor_turn(0, "Use pnpm.", "pnpm is the default.")
+    newest = _numbered_cursor_turn(1, "Use Bun.", "Bun is the new default.")
+    path = _cursor_session(tmp_path, "session", baseline, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "transcript_path": str(path)}
+    older = {**event, "generation_id": "old"}
+    later = {**event, "generation_id": "new"}
+    record_prompt(tmp_path, older, "Use pnpm.")
+    finish_prompt(tmp_path, {**older, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    if with_new_receipt:
+        record_prompt(tmp_path, later, "Use Bun.")
+    _cursor_session(tmp_path, "session", [*baseline, *newest], 2000)
+    if with_new_receipt:
+        finish_prompt(tmp_path, {**later, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*stale, *newest], 3000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+    _cursor_session(tmp_path, "session", [*stale, *newest, *stale], 4000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+
+    # An edit submitted after the correction was visible is new evidence even
+    # when it deliberately edits an earlier numbered slot.
+    explicit = {**event, "generation_id": "latest-edit"}
+    edit = _numbered_cursor_turn(0, "Switch back to pnpm.", "New preference confirmed.")
+    record_prompt(tmp_path, explicit, "Switch back to pnpm.")
+    _cursor_session(tmp_path, "session", [*edit, *newest], 5000)
+    finish_prompt(tmp_path, {**explicit, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in edit[:2]]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+def test_cursor_delayed_older_edit_does_not_reuse_a_committed_turn_number(tmp_path: pathlib.Path) -> None:
+    baseline = _numbered_cursor_turn(0, "Use npm.", "Noted.")
+    stale = _numbered_cursor_turn(0, "Use pnpm.", "pnpm is the default.")
+    newest = _numbered_cursor_turn(0, "Use Bun.", "Bun is the new default.")
+    path = _cursor_session(tmp_path, "session", baseline, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "transcript_path": str(path)}
+    older = {**event, "generation_id": "old"}
+    later = {**event, "generation_id": "new"}
+    record_prompt(tmp_path, older, "Use pnpm.")
+    finish_prompt(tmp_path, {**older, "status": "completed"})
+    record_prompt(tmp_path, later, "Use Bun.")
+    _cursor_session(tmp_path, "session", newest, 2000)
+    finish_prompt(tmp_path, {**later, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*stale, *newest], 3000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+def test_cursor_recovers_unhooked_legacy_append_after_a_known_tail(tmp_path: pathlib.Path) -> None:
+    original = _cursor_turn("Use npm.", "Noted.")
+    edited = _cursor_turn("Use pnpm.", "Historical edit.")
+    anchor = _cursor_turn("Release on Friday.", "Noted.")
+    newest = _cursor_turn("Post the deployment report.", "I will post it.")
+    _cursor_session(tmp_path, "session", [*original, *anchor], 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*edited, *anchor, *newest], 2000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
 def test_cursor_committed_later_history_does_not_retire_a_new_edit(tmp_path: pathlib.Path) -> None:
     original = _cursor_turn("Cedar uses npm.", "Noted.")
     later_history = _cursor_turn("Save the release checklist.", "Noted.")

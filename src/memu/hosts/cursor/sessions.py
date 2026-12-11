@@ -22,7 +22,7 @@ import logging
 import os
 import sqlite3
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -78,6 +78,11 @@ def _checkpoint_set(checkpoint: dict[str, object], key: str) -> set[str]:
     return {value for value in values if isinstance(value, str)} if isinstance(values, list) else set()
 
 
+def _checkpoint_int(checkpoint: dict[str, object], key: str, default: int) -> int:
+    value = checkpoint.get(key)
+    return value if isinstance(value, int) else default
+
+
 def _resume_offset(
     content: list[tuple[int, str]], num_records: int, previous: dict[str, object] | None
 ) -> tuple[int, str, bool, bool]:
@@ -113,6 +118,75 @@ class _WaitingTurn:
     receipt: str
     completed: bool
     requires_end: bool
+
+
+@dataclass
+class _SubmissionRead:
+    edits: dict[Turn, int] = field(default_factory=dict)
+    waiting: list[_WaitingTurn] = field(default_factory=list)
+    receipts: set[str] = field(default_factory=set)
+    retired: set[str] = field(default_factory=set)
+
+
+def _is_older_submission(submission: Submission, turn: Turn, checkpoint: dict[str, object]) -> bool:
+    if 0 < submission.submitted_ns < _checkpoint_int(checkpoint, "submitted_through", 0):
+        return True
+    number = _checkpoint_int(checkpoint, "numbered_through", -1)
+    # A newer turn can be processed without a hook. The older receipt's
+    # before-submit snapshot tells us whether that later turn was already visible.
+    return (
+        submission.observed_number is not None
+        and submission.observed_number < number
+        and turn.number is not None
+        and turn.number < number
+    )
+
+
+def _unhooked_suffix(
+    turns: list[Turn], checkpoint: dict[str, object], start: int, handled: set[str], excluded: set[str]
+) -> list[Turn]:
+    previous_number = _checkpoint_int(checkpoint, "numbered_through", -1)
+    anchor = max(
+        (turn.end for turn in turns if turn.user_key == checkpoint.get("last_delivered_user") and turn.key in handled),
+        default=-1,
+    )
+    return [
+        turn
+        for turn in turns
+        if turn.start < start
+        and turn.key not in handled
+        and turn.identity not in excluded
+        and (
+            (previous_number >= 0 and turn.number is not None and turn.number > previous_number)
+            or (turn.number is None and anchor >= 0 and turn.start >= anchor)
+        )
+    ]
+
+
+def _save_turn_order(
+    cursor: dict[str, object],
+    checkpoint: dict[str, object],
+    turns: list[Turn],
+    excluded: set[str],
+    selected: set[int],
+    start: int,
+    submissions: _SubmissionRead,
+) -> None:
+    numbered = _checkpoint_int(checkpoint, "numbered_through", -1)
+    for turn in turns:
+        if turn.number is None or turn.identity in excluded or not turn.is_ready(requires_end=True):
+            continue
+        if turn.end > start or turn.start in selected:
+            numbered = max(numbered, turn.number)
+    if numbered >= 0:
+        cursor["numbered_through"] = numbered
+    submitted = max(
+        (stamp for turn, stamp in submissions.edits.items() if turn.identity not in excluded),
+        default=0,
+    )
+    submitted = max(submitted, _checkpoint_int(checkpoint, "submitted_through", 0))
+    if submitted:
+        cursor["submitted_through"] = submitted
 
 
 def _excluded_turns(turns: list[Turn], retired: set[str], edits: list[Turn]) -> set[str]:
@@ -421,7 +495,9 @@ class CursorTranscriptSource(TranscriptSource):
             return self._read_composer_records(composer_id)
         return super().read_records(path)
 
-    def submission_snapshot(self, session_id: str, transcript: object, prompt: str) -> tuple[list[Turn], bool] | None:
+    def submission_snapshot(
+        self, session_id: str, transcript: object, prompt: str
+    ) -> tuple[list[Turn], bool, int] | None:
         """Read matching turns from the same transcript seen by the hook."""
         try:
             if isinstance(transcript, str) and transcript:
@@ -435,7 +511,8 @@ class CursorTranscriptSource(TranscriptSource):
             logger.warning("could not read Cursor transcript for a submission: %s", exc)
             return None
         turns = transcript_turns(self._content_records(records), records)
-        return [turn for turn in turns if turn.prompt == prompt], uses_end_markers(turns)
+        number = max((turn.number for turn in turns if turn.number is not None), default=-1)
+        return [turn for turn in turns if turn.prompt == prompt], uses_end_markers(turns), number
 
     def _content_records(self, records: list[str]) -> list[tuple[int, str]]:
         return [(index, row) for index, row in enumerate(records) if self.classify(row) is not RecordKind.OTHER]
@@ -448,8 +525,8 @@ class CursorTranscriptSource(TranscriptSource):
         start, content_digest, prefix_verified, legacy_boundary = _resume_offset(content, len(records), previous)
         turns = transcript_turns(content, records)
         handled = _checkpoint_set(checkpoint, "handled_turns")
-        acknowledged = _checkpoint_set(checkpoint, "acknowledged_submissions")
-        edits, waiting, receipts = self._submission_turns(path, turns, content, acknowledged)
+        submissions = self._submission_turns(path, turns, content, checkpoint)
+        edits, waiting = list(submissions.edits), submissions.waiting
         potential_edits = {turn.key for turn in edits} | {item.turn.key for item in waiting}
 
         if "handled_turns" not in checkpoint and (prefix_verified or legacy_boundary):
@@ -465,19 +542,26 @@ class CursorTranscriptSource(TranscriptSource):
             ),
             None,
         )
-        retired = _checkpoint_set(checkpoint, "retired_turns")
-        receipts.update(_retire_incomplete_turns(turns, edits, waiting, handled, retired, start))
+        retired = _checkpoint_set(checkpoint, "retired_turns") | submissions.retired
+        candidates = _unhooked_suffix(turns, checkpoint, start, handled, _excluded_turns(turns, retired, edits))
+        has_end_markers = uses_end_markers(turns)
+        recovered = [turn for turn in candidates if turn.is_ready(has_end_markers)]
+        waiting = [item for item in waiting if item.turn not in recovered]
+        submissions.receipts.update(
+            _retire_incomplete_turns(turns, edits + recovered, waiting, handled, retired, start)
+        )
         excluded = _excluded_turns(turns, retired, edits)
+        waiting_for_suffix = any(turn.end_status is None for turn in candidates) and not recovered and not edits
         # A complete rewrite still waits for its stop. An incomplete reply
         # retires once a newer complete turn can be delivered, so waiting on
         # the older reply cannot block or roll back that newer evidence.
-        if _must_wait_for_turn(waiting, excluded, handled, continued_turn, start):
+        if waiting_for_suffix or _must_wait_for_turn(waiting, excluded, handled, continued_turn, start):
             return TranscriptRead(
                 records=records, start=len(records), cursor=checkpoint, checkpoint_only=previous is not None
             )
 
         selected: set[int] = set()
-        for turn in edits:
+        for turn in edits + recovered:
             if turn.key not in handled and turn != continued_turn and turn.identity not in excluded:
                 selected.update(range(turn.start, turn.end))
             handled.add(turn.key)
@@ -495,14 +579,15 @@ class CursorTranscriptSource(TranscriptSource):
         if prefix_verified or legacy_boundary:
             handled.update(turn.key for turn in turns if turn.end > start and turn.answered)
 
-        cursor = {
+        cursor: dict[str, object] = {
             "lines": len(records),
             "content_lines": len(content),
             "content_sha256": content_digest,
             "handled_turns": sorted(handled),
             "last_delivered_user": last_delivered_user,
-            "acknowledged_submissions": sorted(receipts),
+            "acknowledged_submissions": sorted(submissions.receipts),
         }
+        _save_turn_order(cursor, checkpoint, turns, excluded, selected, start, submissions)
         if retired:
             cursor["retired_turns"] = sorted(retired)
         skipped = _excluded_records(turns, excluded, len(records))
@@ -522,42 +607,45 @@ class CursorTranscriptSource(TranscriptSource):
         )
 
     def _submission_turns(
-        self, path: Path, turns: list[Turn], content: list[tuple[int, str]], acknowledged: set[str]
-    ) -> tuple[list[Turn], list[_WaitingTurn], set[str]]:
+        self, path: Path, turns: list[Turn], content: list[tuple[int, str]], checkpoint: dict[str, object]
+    ) -> _SubmissionRead:
+        observed = _SubmissionRead()
         if self._submissions_base is None:
-            return [], [], set()
-        edits: list[Turn] = []
-        waiting: list[_WaitingTurn] = []
-        receipts = acknowledged.copy()
+            return observed
+        acknowledged = _checkpoint_set(checkpoint, "acknowledged_submissions")
+        observed.receipts.update(acknowledged)
         transcript_has_end_markers = uses_end_markers(turns)
         for submission in read_submissions(self._submissions_base, self.session_id(path), path):
             ident = submission.path.stem
+            completed = submission.path.suffix == ".json"
             if ident in acknowledged:
                 # A retired submission can still be pending. Keep its
                 # acknowledgement until its eventual stop has been consumed.
-                if submission.path.suffix == ".json":
+                if completed:
                     with contextlib.suppress(OSError):
                         submission.path.unlink(missing_ok=True)
-                        receipts.discard(ident)
+                        observed.receipts.discard(ident)
                 continue
 
             if submission.prior_turns is None:
                 continue
             candidates = self._turn_candidates(turns, submission, content)
-            requires_end = submission.requires_end or transcript_has_end_markers
             if len(candidates) != 1:
                 continue
             turn = candidates[0]
-            completed = submission.path.suffix == ".json"
-            if completed and turn.is_ready(requires_end):
-                edits.append(turn)
-                receipts.add(ident)
+            requires_end = submission.requires_end or transcript_has_end_markers
+            if _is_older_submission(submission, turn, checkpoint):
+                observed.retired.add(turn.identity)
+                observed.receipts.add(ident)
+            elif completed and turn.is_ready(requires_end):
+                observed.edits[turn] = max(submission.submitted_ns, observed.edits.get(turn, 0))
+                observed.receipts.add(ident)
             elif completed and turn.end_status is not None:
                 # A terminal failure must not block later turns in this chat.
-                receipts.add(ident)
+                observed.receipts.add(ident)
             else:
-                waiting.append(_WaitingTurn(turn, ident, completed, requires_end))
-        return edits, waiting, receipts
+                observed.waiting.append(_WaitingTurn(turn, ident, completed, requires_end))
+        return observed
 
     def _turn_candidates(self, turns: list[Turn], submission: Submission, content: list[tuple[int, str]]) -> list[Turn]:
         prior = submission.prior_turns or ()

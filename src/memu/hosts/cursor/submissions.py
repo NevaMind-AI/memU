@@ -27,6 +27,8 @@ class Submission:
     turn: str | None
     identity: str | None
     requires_end: bool
+    submitted_ns: int
+    observed_number: int | None
 
 
 def _session_dir(base: Path, session_id: str) -> Path:
@@ -55,11 +57,12 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
     if path is None or path.exists() or path.with_suffix(".json").exists():
         return
     prompt_hash = prompt_digest(prompt)
+    submitted_ns = time.time_ns()
     source = CursorTranscriptSource()
     snapshot = source.submission_snapshot(event["conversation_id"], event.get("transcript_path"), prompt_hash)
     if snapshot is None:
         return
-    prior, requires_end = snapshot
+    prior, requires_end, observed_number = snapshot
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_receipt(
         path,
@@ -67,6 +70,8 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
             "prompt_sha256": prompt_hash,
             "prior_turns": [turn.key for turn in prior],
             "requires_end": requires_end,
+            "submitted_ns": submitted_ns,
+            "observed_number": observed_number,
             "transcript_path": event.get("transcript_path"),
         },
     )
@@ -116,7 +121,7 @@ def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
     snapshot = source.submission_snapshot(session_id, receipt.get("transcript_path"), receipt["prompt_sha256"])
     if snapshot is None:
         return
-    turns, has_end_markers = snapshot
+    turns, has_end_markers, _ = snapshot
     requires_end = receipt.get("requires_end") is True or has_end_markers
     receipt["requires_end"] = requires_end
     identity = receipt.get("identity")
@@ -174,6 +179,8 @@ def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[
             keys = frozenset(key for key in prior if isinstance(key, str)) if isinstance(prior, list) else None
             turn = receipt.get("turn")
             identity = receipt.get("identity")
+            submitted = receipt.get("submitted_ns")
+            observed = receipt.get("observed_number")
             yield Submission(
                 path=path,
                 prompt=digest,
@@ -181,6 +188,8 @@ def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[
                 turn=turn if isinstance(turn, str) else None,
                 identity=identity if isinstance(identity, str) else None,
                 requires_end=receipt.get("requires_end") is True,
+                submitted_ns=submitted if isinstance(submitted, int) else 0,
+                observed_number=observed if isinstance(observed, int) else None,
             )
         except FileNotFoundError:
             # A stop hook may move a pending receipt while this scan is running.
