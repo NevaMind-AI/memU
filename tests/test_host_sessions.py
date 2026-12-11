@@ -1412,6 +1412,97 @@ def test_cursor_defers_an_unconfirmed_rewrite_seen_with_a_confirmed_followup(
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("earlier_branch", [False, True])
+def test_cursor_reads_same_minute_append_after_confirmed_rewrite(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, *, streaming: bool, earlier_branch: bool
+) -> None:
+    from datetime import UTC, datetime
+
+    original = _timestamped_cursor_turn(18, "Use npm.", "Noted.")
+    older = _timestamped_cursor_turn(20, "Use pnpm.", "pnpm was the default.")
+    rewrite = _timestamped_cursor_turn(19, "Check the setup.", "I checked it.") if earlier_branch else []
+    correction = _timestamped_cursor_turn(20, "Use Bun.", "Bun is the default.")
+    followup = _timestamped_cursor_turn(20, "Keep bun.lock.", "I will keep bun.lock.")
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", [*rewrite, *older], 2000)
+    submitted = int(datetime(2026, 12, 11, 6, 20, 10, tzinfo=UTC).timestamp()) * 10**9
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: submitted)
+    event = {"conversation_id": "session", "transcript_path": str(path), "generation_id": "correction"}
+    record_prompt(tmp_path, event, "Use Bun.")
+    # The old turn was already visible at submit time. It can reappear after
+    # the confirmed turn, where its position alone would look like an append.
+    _cursor_session(
+        tmp_path, "session", [*rewrite, *correction, *older, *(followup[:2] if streaming else followup)], 3000
+    )
+    assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    expected = correction[:2] if streaming else correction[:2] + followup[:2]
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in expected]
+    pending.replace(manifest)
+
+    if streaming:
+        # The earlier prepare must leave enough of the cursor to recover the
+        # user prompt as well as its reply once the end marker arrives.
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+        pending.replace(manifest)
+        _cursor_session(tmp_path, "session", [*rewrite, *correction, *older, *followup], 4000)
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+        assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in followup[:2]]
+        pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+@pytest.mark.parametrize("newer_minute", [20, 21])
+@pytest.mark.parametrize("unhooked_followup", [False, True])
+def test_cursor_stages_reversed_replies_in_submission_order(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, newer_minute: int, *, unhooked_followup: bool
+) -> None:
+    from datetime import UTC, datetime
+
+    original = _timestamped_cursor_turn(18, "Use npm.", "Noted.")
+    older = _timestamped_cursor_turn(20, "Use pnpm.", "pnpm was the default.")
+    newer = _timestamped_cursor_turn(newer_minute, "Use Bun.", "Bun is the default.")
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    def submit(generation: str, minute: int, second: int, prompt: str) -> dict[str, str]:
+        stamp = int(datetime(2026, 12, 11, 6, minute, second, tzinfo=UTC).timestamp()) * 10**9
+        monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: stamp)
+        event = {"conversation_id": "session", "transcript_path": str(path), "generation_id": generation}
+        record_prompt(tmp_path, event, prompt)
+        return event
+
+    old_event = submit("old", 20, 2, "Use pnpm.")
+    new_event = submit("new", newer_minute, 15, "Use Bun.")
+    followup = _timestamped_cursor_turn(newer_minute, "Keep bun.lock.", "I will keep bun.lock.")
+    visible_followup = followup if unhooked_followup else []
+    _cursor_session(tmp_path, "session", [*newer, *visible_followup, *older], 2000)
+    for event in (new_event, old_event):
+        assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
+
+    for _ in range(2):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+        expected = [_line(row) for row in older[:2] + newer[:2] + visible_followup[:2]]
+        assert (out / "1.jsonl").read_text().splitlines() == expected
+        assert (out / "1_full.jsonl").read_text().splitlines() == expected
+        checkpoint = json.loads(pending.read_text())[source.key(path)]
+        assert checkpoint["unnumbered_tail"]["position"] == (2 if unhooked_followup else 1)
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+    _cursor_session(tmp_path, "session", [*newer, *visible_followup, *older, *older], 3000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
 def test_cursor_migrates_unnumbered_checkpoint_and_recovers_two_appends(tmp_path: pathlib.Path) -> None:
     original = _timestamped_cursor_turn(20, "Use npm.", "Noted.")
     rewrite = _timestamped_cursor_turn(20, "Use pnpm.", "Noted.")

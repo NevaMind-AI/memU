@@ -209,6 +209,7 @@ class _WaitingTurn:
 @dataclass
 class _SubmissionRead:
     edits: dict[Turn, int] = field(default_factory=dict)
+    visible_before: set[str] = field(default_factory=set)
     waiting: list[_WaitingTurn] = field(default_factory=list)
     receipts: set[str] = field(default_factory=set)
     retired: set[str] = field(default_factory=set)
@@ -266,6 +267,7 @@ def _unhooked_suffix(
     excluded: set[str],
     deferred: set[str],
     tail: _DeliveredTurn | None,
+    confirmed: Turn | None,
 ) -> list[Turn]:
     previous_number = _checkpoint_int(checkpoint, "numbered_through", -1)
     anchor = max(
@@ -283,6 +285,12 @@ def _unhooked_suffix(
         and (
             (previous_number >= 0 and turn.number is not None and turn.number > previous_number)
             or (turn.number is None and anchor >= 0 and turn.start >= anchor)
+            or (
+                confirmed is not None
+                and turn.prompt_minute is not None
+                and turn.prompt_minute == confirmed.prompt_minute
+                and turn.start >= confirmed.end
+            )
             # An edit may replace the anchor and truncate the old branch.
             # A later timestamp then identifies appends even at reused slots.
             or (
@@ -305,11 +313,25 @@ def _deferred_rewrite_users(
     unanchored: _DeliveredTurn | None,
     handled: set[str],
     retired: set[str],
-    edits: list[Turn],
+    submissions: _SubmissionRead,
+    confirmed: Turn | None,
 ) -> set[str]:
     deferred = _checkpoint_set(checkpoint, "deferred_rewrite_users")
     if unanchored is None:
         return deferred
+    classified = (
+        handled | {turn.key for turn in submissions.edits} | {turn.key for turn in turns if turn.identity in retired}
+    )
+    if confirmed is not None:
+        # A prompt that was already visible at submit time is not part of
+        # the confirmed turn's append, even if it moved behind that turn.
+        deferred.update(
+            turn.user_key
+            for turn in turns
+            if turn.prompt_minute == confirmed.prompt_minute
+            and turn.key not in classified
+            and turn.user_key in submissions.visible_before
+        )
     # After a rewrite removed the last confirmed turn, the first changed
     # slot may be an edit. With minute timestamps, another changed slot in
     # that same minute can be a new append or part of the old branch.
@@ -320,16 +342,26 @@ def _deferred_rewrite_users(
         return deferred
     first = replaced_slots[0]
     minute = first.prompt_minute
-    classified = handled | {turn.key for turn in edits} | {turn.key for turn in turns if turn.identity in retired}
+    boundary = confirmed if confirmed is not None and confirmed.prompt_minute == minute else None
     if (
         minute is not None
         and minute >= unanchored.minute
         and (
-            any(turn.prompt_minute == minute and turn.key not in classified for turn in replaced_slots[1:])
-            or any(turn.prompt_minute == minute and turn.start > first.start for turn in edits)
+            boundary is not None
+            or any(turn.prompt_minute == minute and turn.key not in classified for turn in replaced_slots[1:])
+            or any(turn.prompt_minute == minute and turn.start > first.start for turn in submissions.edits)
         )
     ):
-        deferred.update(turn.user_key for turn in turns if turn.prompt_minute == minute and turn.key not in classified)
+        # A confirmed replacement gives the rewritten branch a new boundary.
+        # A same-minute prompt can follow it unless it was already visible
+        # before submission or is a prompt we had previously deferred.
+        deferred.update(
+            turn.user_key
+            for turn in turns
+            if turn.prompt_minute == minute
+            and turn.key not in classified
+            and (boundary is None or turn.start < boundary.end)
+        )
     return deferred
 
 
@@ -344,19 +376,18 @@ def _save_turn_order(
     cursor: dict[str, object],
     checkpoint: dict[str, object],
     turns: list[Turn],
+    ordered: list[Turn],
     excluded: set[str],
-    selected: set[int],
-    start: int,
     submissions: _SubmissionRead,
     tail: _DeliveredTurn | None,
 ) -> None:
     numbered = _checkpoint_int(checkpoint, "numbered_through", -1)
     delivered = tail
-    for position, turn in enumerate(turns, start=1):
-        if turn.identity in excluded or not turn.is_ready(requires_end=True):
+    positions = {turn: position for position, turn in enumerate(turns, start=1)}
+    for turn in ordered:
+        if not turn.is_ready(requires_end=True):
             continue
-        if turn.end <= start and turn.start not in selected:
-            continue
+        position = positions[turn]
         if turn.number is not None:
             numbered = max(numbered, turn.number)
         stamp = submissions.edits.get(turn, 0)
@@ -364,7 +395,10 @@ def _save_turn_order(
             tail is None
             or (turn.prompt_minute, position) >= (tail.minute, tail.position)
             # A confirmed edit can truncate a branch and reuse an earlier slot.
-            or (tail == delivered and turn.prompt_minute == tail.minute and stamp // NS_PER_MINUTE >= tail.minute)
+            or (
+                turn.prompt_minute == tail.minute
+                and (0 < tail.submitted_ns < stamp or (tail == delivered and stamp // NS_PER_MINUTE >= tail.minute))
+            )
         ):
             tail = _DeliveredTurn(turn.identity, position, turn.prompt_minute, stamp)
     if tail is not None:
@@ -460,6 +494,65 @@ def _excluded_records(turns: list[Turn], excluded: set[str], num_records: int) -
             next_prompt = turns[index + 1].start if index + 1 < len(turns) else num_records
             skipped.update(range(turn.end, next_prompt))
     return skipped
+
+
+def _submission_order(turns: list[Turn], submissions: dict[Turn, int]) -> list[Turn]:
+    exact = [submissions[turn] for turn in turns if submissions.get(turn, 0) > 0]
+    if exact == sorted(exact):
+        return turns
+
+    # Keep an unhooked follow-up after the confirmed turn it follows within
+    # that minute. Across minutes, the transcript timestamp bounds its order.
+    stamps: dict[Turn, int] = {}
+    previous = 0
+    for turn in turns:
+        stamp = submissions.get(turn, 0)
+        if not stamp and turn.prompt_minute is not None:
+            minute_start = turn.prompt_minute * NS_PER_MINUTE
+            stamp = previous if previous // NS_PER_MINUTE == turn.prompt_minute else minute_start
+        previous = stamp or previous
+        stamps[turn] = previous
+    return sorted(turns, key=stamps.__getitem__)
+
+
+def _stage_export_records(
+    records: list[str],
+    start: int,
+    raw: list[Turn],
+    ordered: list[Turn],
+    selected: set[Turn],
+    skipped: set[int],
+) -> list[str]:
+    staged: list[str] = []
+    offset = start
+    for slot, turn in zip(raw, ordered, strict=True):
+        staged.extend(records[index] for index in range(offset, slot.start) if index not in skipped)
+        begin = turn.start if turn in selected else max(start, turn.start)
+        staged.extend(records[index] for index in range(begin, turn.end) if index not in skipped)
+        offset = max(offset, slot.end)
+    staged.extend(records[index] for index in range(offset, len(records)) if index not in skipped)
+    return staged
+
+
+def _export_checkpoint_end(
+    num_records: int, start: int, turns: list[Turn], candidates: list[Turn], selected: set[Turn], excluded: set[str]
+) -> int:
+    latest_selected_end = max((turn.end for turn in selected), default=0)
+    pending = candidates
+    if turns and uses_end_markers(turns):
+        last = turns[-1]
+        if last.start >= start and last.identity not in excluded:
+            pending = [*pending, last]
+    # A still-streaming append can remain visible after the earlier turns
+    # have committed. Keep its whole prompt and reply behind the checkpoint.
+    return min(
+        (
+            turn.start
+            for turn in pending
+            if turn.start >= latest_selected_end and turn.end_status is None and turn.prompt_minute is not None
+        ),
+        default=num_records,
+    )
 
 
 class CursorTranscriptSource(TranscriptSource):
@@ -932,10 +1025,15 @@ class CursorTranscriptSource(TranscriptSource):
                 and turn.key not in potential_edits
             )
         unanchored = tail if anchor is None and not prefix_verified else None
-        deferred = _deferred_rewrite_users(checkpoint, turns, unanchored, handled, retired, edits)
+        confirmed = max(
+            (turn for turn, stamp in submissions.edits.items() if unanchored is not None and stamp > 0),
+            key=submissions.edits.__getitem__,
+            default=None,
+        )
+        deferred = _deferred_rewrite_users(checkpoint, turns, unanchored, handled, retired, submissions, confirmed)
         deferred_cursor = {"deferred_rewrite_users": sorted(deferred)} if deferred else {}
         excluded = _excluded_export_turns(turns, retired, edits, deferred)
-        candidates = _unhooked_suffix(turns, checkpoint, start, handled, excluded, deferred, tail)
+        candidates = _unhooked_suffix(turns, checkpoint, start, handled, excluded, deferred, tail, confirmed)
         has_end_markers = uses_end_markers(turns)
         recovered = [turn for turn in candidates if turn.is_ready(has_end_markers)]
         waiting = [item for item in waiting if item.turn not in recovered and item.turn.identity not in excluded]
@@ -962,40 +1060,32 @@ class CursorTranscriptSource(TranscriptSource):
                 retry_later=bool(deferred),
             )
 
-        selected: set[int] = set()
-        for turn in edits + recovered:
-            if turn.key not in handled and turn != continued_turn and turn.identity not in excluded:
-                selected.update(range(turn.start, turn.end))
-            handled.add(turn.key)
+        selected = {
+            turn
+            for turn in edits + recovered
+            if turn.key not in handled and turn != continued_turn and turn.identity not in excluded
+        }
+        handled.update(turn.key for turn in edits + recovered)
+        checkpoint_end = _export_checkpoint_end(len(records), start, turns, candidates, selected, excluded)
+        staged = [
+            turn
+            for turn in turns
+            if turn.identity not in excluded and (start < turn.end <= checkpoint_end or turn in selected)
+        ]
+        ordered = _submission_order(staged, submissions.edits)
         last_delivered_user = next(
-            (
-                turn.user_key
-                for turn in reversed(turns)
-                if turn.identity not in excluded and (turn.start >= start or turn.start in selected)
-            ),
+            (turn.user_key for turn in reversed(ordered) if turn.start >= start or turn in selected),
             last_delivered_user,
         )
 
         # For a verified append, the records before start have already been
         # offered. Track the full turn so a later stop cannot replay it.
         if prefix_verified or legacy_boundary:
-            handled.update(
-                turn.key for turn in turns if turn.end > start and turn.answered and turn.identity not in excluded
-            )
+            handled.update(turn.key for turn in staged if turn.end > start and turn.answered)
 
-        # A recovered rewrite can have a second, still-streaming append
-        # after the complete turn. Commit only the prefix we really staged.
-        latest_selected = max(selected, default=-1)
-        checkpoint_end = min(
-            (
-                turn.start
-                for turn in candidates
-                if turn.start > latest_selected and turn.end_status is None and turn.prompt_minute is not None
-            ),
-            default=len(records),
-        )
+        pending_suffix = checkpoint_end < len(records)
         checkpoint_content = content
-        if checkpoint_end < len(records):
+        if pending_suffix:
             checkpoint_content = [(index, row) for index, row in content if index < checkpoint_end]
             _, content_digest, _, _ = _resume_offset(checkpoint_content, checkpoint_end, None)
 
@@ -1009,23 +1099,29 @@ class CursorTranscriptSource(TranscriptSource):
             **deferred_cursor,
             **{key: checkpoint[key] for key in ("fallback_from_native",) if key in checkpoint},
         }
-        _save_turn_order(cursor, checkpoint, turns, excluded, selected, start, submissions, tail)
+        _save_turn_order(cursor, checkpoint, turns, ordered, excluded, submissions, tail)
+        # Once a reordered batch commits, a late copy of its older reply
+        # must not turn back into an append at a new physical position.
+        newest = _checkpoint_int(cursor, "submitted_through", 0)
+        retired.update(
+            turn.identity for turn in ordered if ordered is not staged and 0 < submissions.edits.get(turn, 0) < newest
+        )
         if retired:
             cursor["retired_turns"] = sorted(retired)
         skipped = _excluded_records(turns, excluded, len(records))
         if selected or skipped:
-            records = [
-                record
-                for index, record in enumerate(records)
-                if index not in skipped and (index >= start or index in selected)
-            ]
+            records = _stage_export_records(records[:checkpoint_end], start, staged, ordered, selected, skipped)
             start = 0
+        else:
+            records = records[:checkpoint_end]
+            start = min(start, checkpoint_end)
         return TranscriptRead(
             records=records,
             start=start,
             cursor=cursor,
             checkpoint_only=start == len(records)
             and any(checkpoint.get(key) != value for key, value in cursor.items()),
+            retry_later=pending_suffix,
         )
 
     def _submission_turns(
@@ -1070,6 +1166,7 @@ class CursorTranscriptSource(TranscriptSource):
                 continue
             elif completed and turn.is_ready(requires_end):
                 observed.edits[turn] = max(submission.submitted_ns, observed.edits.get(turn, 0))
+                observed.visible_before.update(submission.observed_users or ())
                 observed.receipts.add(ident)
             elif completed and turn.end_status is not None:
                 # A terminal failure must not block later turns in this chat.
