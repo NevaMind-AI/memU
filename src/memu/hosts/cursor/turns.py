@@ -26,6 +26,7 @@ class Turn:
     prompt: str
     key: str
     user_key: str
+    identity: str
     answered: bool
     end_status: str | None
     numbered: bool
@@ -51,55 +52,78 @@ def uses_end_markers(turns: list[Turn]) -> bool:
 
 
 def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list[Turn]:
-    """Hash conversation records, ignoring the volatile metadata between them."""
+    """Hash conversation records bounded by a prompt and Cursor's end marker."""
     turns: list[Turn] = []
     occurrences: Counter[str] = Counter()
+    prompts: Counter[str] = Counter()
     start = 0
     prompt: str | None = None
     digest = hashlib.sha256()
     answered = False
     user_key = ""
     numbered = False
-    last_content = 0
+    last_content = -1
+
+    def close(active_prompt: str, end: int, status: str | None) -> None:
+        fingerprint = digest.hexdigest()
+        occurrences[fingerprint] += 1
+        turns.append(
+            Turn(
+                start,
+                end,
+                active_prompt,
+                f"{fingerprint}:{occurrences[fingerprint]}",
+                user_key,
+                f"{user_key}:{prompts[user_key]}",
+                answered,
+                status,
+                numbered,
+            )
+        )
+
     for index, record in entries:
+        if prompt is not None and (ending := _first_end(records, last_content + 1, index)) is not None:
+            close(prompt, *ending)
+            prompt = None
         entry = json.loads(record)
         if entry["role"] == "user":
-            content = entry["message"]["content"]
-            if isinstance(content, list):
-                content = "\n".join(
-                    block["text"]
-                    for block in content
-                    if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
-                )
-            if content.strip():
+            text = _user_text(entry["message"]["content"])
+            if text:
                 if prompt is not None:
-                    status = _end_status(records[last_content + 1 : index])
-                    turns.append(
-                        _turn(
-                            start, index, prompt, digest.hexdigest(), user_key, answered, status, numbered, occurrences
-                        )
-                    )
-                numbered = bool(_NUMBERED_QUERY.search(content))
-                wrapped = _USER_QUERY.fullmatch(content.strip())
-                start, prompt = index, prompt_digest(wrapped[1] if wrapped else content)
+                    close(prompt, index, None)
+                numbered = bool(_NUMBERED_QUERY.search(text))
+                wrapped = _USER_QUERY.fullmatch(text)
+                start, prompt = index, prompt_digest(wrapped[1] if wrapped else text)
                 user_key = hashlib.sha256(record.encode("utf-8")).hexdigest()
+                prompts[user_key] += 1
                 digest = hashlib.sha256()
                 answered = False
         else:
             answered = True
-        digest.update(record.encode("utf-8"))
-        digest.update(b"\n")
+        if prompt is not None:
+            digest.update(record.encode("utf-8"))
+            digest.update(b"\n")
         last_content = index
+
     if prompt is not None:
-        status = _end_status(records[last_content + 1 :])
-        turns.append(
-            _turn(start, len(records), prompt, digest.hexdigest(), user_key, answered, status, numbered, occurrences)
-        )
+        end, status = _first_end(records, last_content + 1, len(records)) or (len(records), None)
+        close(prompt, end, status)
     return turns
 
 
-def _end_status(records: list[str]) -> str | None:
-    for record in reversed(records):
+def _user_text(content: str | list[object]) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    return "\n".join(
+        block["text"]
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+    ).strip()
+
+
+def _first_end(records: list[str], start: int, end: int) -> tuple[int, str] | None:
+    for index in range(start, end):
+        record = records[index]
         if '"turn_ended"' not in record:
             continue
         try:
@@ -108,22 +132,5 @@ def _end_status(records: list[str]) -> str | None:
             continue
         if isinstance(event, dict) and event.get("type") == "turn_ended":
             status = event.get("status")
-            return status if isinstance(status, str) else ""
+            return index + 1, status if isinstance(status, str) else ""
     return None
-
-
-def _turn(
-    start: int,
-    end: int,
-    prompt: str,
-    fingerprint: str,
-    user_key: str,
-    answered: bool,
-    end_status: str | None,
-    numbered: bool,
-    occurrences: Counter[str],
-) -> Turn:
-    occurrences[fingerprint] += 1
-    return Turn(
-        start, end, prompt, f"{fingerprint}:{occurrences[fingerprint]}", user_key, answered, end_status, numbered
-    )
