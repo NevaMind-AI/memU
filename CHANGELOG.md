@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.1.0-beta.0](https://github.com/NevaMind-AI/memU/compare/v3.0.0-beta.0...v3.1.0-beta.0) (2026-12-11)
+
+
+### Features
+
+* **cursor:** migrate Cursor adapter to lifecycle hooks ([#876](https://github.com/NevaMind-AI/memU/issues/876)) ([0f135e0](https://github.com/NevaMind-AI/memU/commit/0f135e0bce986c2b7e3a5a96cf21504863a44538))
+* **hosts:** add lightweight memory index and structured extraction rules ([#862](https://github.com/NevaMind-AI/memU/issues/862)) ([4cef07c](https://github.com/NevaMind-AI/memU/commit/4cef07cb8fa26884fb4e759b180816438a615c6c))
+* **hosts:** separate shared read mirror from per-run staging workspaces ([#881](https://github.com/NevaMind-AI/memU/issues/881)) ([bd7ed45](https://github.com/NevaMind-AI/memU/commit/bd7ed451756c14cb07da6defd947fd84a8a9d25a))
+* **hosts:** use pre_llm_call hook retrieval for hermes and clean legacy pi instructions ([#885](https://github.com/NevaMind-AI/memU/issues/885)) ([a9ef6b8](https://github.com/NevaMind-AI/memU/commit/a9ef6b88f17de03b44c337ae525ebd4280ea6455))
+* **openclaw:** migrate OpenClaw adapter to plugin hooks ([#877](https://github.com/NevaMind-AI/memU/issues/877)) ([9ae655e](https://github.com/NevaMind-AI/memU/commit/9ae655e7a657e581ed3efbd0ca81aa605e6778ca))
+* **workbuddy:** migrate WorkBuddy adapter to lifecycle hooks ([#880](https://github.com/NevaMind-AI/memU/issues/880)) ([e89d74f](https://github.com/NevaMind-AI/memU/commit/e89d74fe123c752200dd3039364a4fdf80b7b00b))
+
+
+### Bug Fixes
+
+* **bridging:** prevent stale resource submissions ([#867](https://github.com/NevaMind-AI/memU/issues/867)) ([3f8a1ab](https://github.com/NevaMind-AI/memU/commit/3f8a1abdda9bcb63653a8b2dd8411553538b30ef))
+* **embedding:** honor response indices in batched embeddings ([#871](https://github.com/NevaMind-AI/memU/issues/871)) ([a2a264b](https://github.com/NevaMind-AI/memU/commit/a2a264b3291392fc33456b4815a099a97057beef))
+* include embedding alias in default EmbeddingProfilesConfig ([#870](https://github.com/NevaMind-AI/memU/issues/870)) ([7c1bd5a](https://github.com/NevaMind-AI/memU/commit/7c1bd5a59f23f523849a84371b6dcd77afd65dfd))
+
 ## [3.0.0-beta.0](https://github.com/NevaMind-AI/memU/compare/v2.0.0-beta.0...v3.0.0-beta.0) (2026-12-09)
 
 
