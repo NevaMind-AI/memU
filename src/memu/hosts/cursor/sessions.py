@@ -161,6 +161,10 @@ class _DeliveredTurn:
     minute: int
     submitted_ns: int = 0
 
+    @property
+    def user_key(self) -> str:
+        return self.identity.rsplit(":", 1)[0]
+
     @classmethod
     def from_checkpoint(cls, checkpoint: dict[str, object]) -> _DeliveredTurn | None:
         value = checkpoint.get("unnumbered_tail")
@@ -220,7 +224,6 @@ def _is_older_submission(
     turn: Turn,
     checkpoint: dict[str, object],
     tail: _DeliveredTurn | None,
-    anchor: Turn | None,
 ) -> bool:
     if 0 < submission.submitted_ns < _checkpoint_int(checkpoint, "submitted_through", 0):
         return True
@@ -229,13 +232,13 @@ def _is_older_submission(
         if submitted_minute < tail.minute:
             return True
         # The log only has minute precision. If both turns landed in that
-        # minute, also check their order and what was visible before submission.
+        # minute, compare what was visible with the committed prompt identity.
+        # The current export may no longer contain that prompt.
         if (
             submitted_minute == tail.minute
             and not 0 < tail.submitted_ns < submission.submitted_ns
-            and anchor is not None
             and submission.observed_users is not None
-            and anchor.user_key not in submission.observed_users
+            and tail.user_key not in submission.observed_users
         ):
             return True
     number = _checkpoint_int(checkpoint, "numbered_through", -1)
@@ -255,8 +258,7 @@ def _follows_delivered_turn(submission: Submission, tail: _DeliveredTurn) -> boo
         return minute > tail.minute
     if tail.submitted_ns:
         return submission.submitted_ns > tail.submitted_ns
-    user_key = tail.identity.rsplit(":", 1)[0]
-    return submission.observed_users is not None and user_key in submission.observed_users
+    return submission.observed_users is not None and tail.user_key in submission.observed_users
 
 
 def _unhooked_suffix(
@@ -501,16 +503,20 @@ def _submission_order(turns: list[Turn], submissions: dict[Turn, int]) -> list[T
     if exact == sorted(exact):
         return turns
 
-    # Keep an unhooked follow-up after the confirmed turn it follows within
-    # that minute. Across minutes, the transcript timestamp bounds its order.
+    # A late older reply must not lower the order already established by a
+    # newer submission in the same minute before an unhooked follow-up.
     stamps: dict[Turn, int] = {}
+    latest_by_minute: dict[int, int] = {}
     previous = 0
     for turn in turns:
-        stamp = submissions.get(turn, 0)
-        if not stamp and turn.prompt_minute is not None:
-            minute_start = turn.prompt_minute * NS_PER_MINUTE
-            stamp = previous if previous // NS_PER_MINUTE == turn.prompt_minute else minute_start
-        previous = stamp or previous
+        submitted = submissions.get(turn, 0)
+        minute = turn.prompt_minute
+        if submitted > 0:
+            minute = minute if minute is not None else submitted // NS_PER_MINUTE
+            latest_by_minute[minute] = max(latest_by_minute.get(minute, 0), submitted)
+            previous = submitted
+        elif minute is not None:
+            previous = latest_by_minute.get(minute, minute * NS_PER_MINUTE)
         stamps[turn] = previous
     return sorted(turns, key=stamps.__getitem__)
 
@@ -539,9 +545,9 @@ def _export_checkpoint_end(
 ) -> int:
     latest_selected_end = max((turn.end for turn in selected), default=0)
     pending = candidates
-    if turns and uses_end_markers(turns):
-        last = turns[-1]
-        if last.start >= start and last.identity not in excluded:
+    if uses_end_markers(turns):
+        last = next((turn for turn in reversed(turns) if turn.identity not in excluded), None)
+        if last is not None and last.start >= start:
             pending = [*pending, last]
     # A still-streaming append can remain visible after the earlier turns
     # have committed. Keep its whole prompt and reply behind the checkpoint.
@@ -994,7 +1000,7 @@ class CursorTranscriptSource(TranscriptSource):
         handled = _checkpoint_set(checkpoint, "handled_turns")
         tail = _delivered_turn(checkpoint, turns, handled, start if prefix_verified else 0)
         anchor = next((turn for turn in turns if turn.identity == tail.identity), None) if tail is not None else None
-        submissions = self._submission_turns(path, turns, content, checkpoint, tail, anchor)
+        submissions = self._submission_turns(path, turns, content, checkpoint, tail)
         edits, waiting = list(submissions.edits), submissions.waiting
         potential_edits = {turn.key for turn in edits} | {item.turn.key for item in waiting}
 
@@ -1131,7 +1137,6 @@ class CursorTranscriptSource(TranscriptSource):
         content: list[tuple[int, str]],
         checkpoint: dict[str, object],
         tail: _DeliveredTurn | None,
-        anchor: Turn | None,
     ) -> _SubmissionRead:
         observed = _SubmissionRead()
         if self._submissions_base is None:
@@ -1157,7 +1162,7 @@ class CursorTranscriptSource(TranscriptSource):
                 continue
             turn = candidates[0]
             requires_end = submission.requires_end or transcript_has_end_markers
-            if _is_older_submission(submission, turn, checkpoint, tail, anchor):
+            if _is_older_submission(submission, turn, checkpoint, tail):
                 observed.retired.add(turn.identity)
                 observed.receipts.add(ident)
             elif turn.user_key in deferred and tail is not None and not _follows_delivered_turn(submission, tail):

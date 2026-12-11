@@ -1458,10 +1458,62 @@ def test_cursor_reads_same_minute_append_after_confirmed_rewrite(
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
 
+def test_cursor_keeps_streaming_append_pending_when_old_reply_reappears(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    initial = _timestamped_cursor_turn(18, "Use npm.", "Noted.")
+    older = _timestamped_cursor_turn(20, "Use pnpm.", "pnpm was the default.")
+    correction = _timestamped_cursor_turn(20, "Use Bun.", "Bun is the default.")
+    partial = _timestamped_cursor_turn(20, "Keep bun.lock.", "Let me check.")
+    completed = _timestamped_cursor_turn(20, "Keep bun.lock.", "I will keep bun.lock.")
+    path = _cursor_session(tmp_path, "session", initial, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", older, 2000)
+    stamp = int(datetime(2026, 12, 11, 6, 20, 10, tzinfo=UTC).timestamp()) * 10**9
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: stamp)
+    event = {"conversation_id": "session", "transcript_path": str(path), "generation_id": "correction"}
+    record_prompt(tmp_path, event, "Use Bun.")
+    _cursor_session(tmp_path, "session", [*older, *correction, *partial[:2]], 3000)
+    assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in correction[:2]]
+    pending.replace(manifest)
+
+    # A replay at the end of the file is not the latest readable turn.
+    _cursor_session(tmp_path, "session", [*older, *correction, *partial[:2], *older], 4000)
+    saved = json.loads(manifest.read_text())[source.key(path)]
+    for _ in range(2):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+        pending.replace(manifest)
+        checkpoint = json.loads(manifest.read_text())[source.key(path)]
+        assert checkpoint["content_sha256"] == saved["content_sha256"]
+        assert checkpoint["handled_turns"] == saved["handled_turns"]
+
+    _cursor_session(tmp_path, "session", [*older, *correction, *completed, *older], 5000)
+    assert prepare_transcripts(source, out, manifest, 0, pending) == 0
+    assert pending.read_text() == manifest.read_text()
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in completed[:2]]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
 @pytest.mark.parametrize("newer_minute", [20, 21])
-@pytest.mark.parametrize("unhooked_followup", [False, True])
+@pytest.mark.parametrize(
+    ("followup_position", "tail_position"), [(None, 1), ("before_late_reply", 2), ("after_late_reply", 3)]
+)
 def test_cursor_stages_reversed_replies_in_submission_order(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, newer_minute: int, *, unhooked_followup: bool
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    newer_minute: int,
+    followup_position: str | None,
+    tail_position: int,
 ) -> None:
     from datetime import UTC, datetime
 
@@ -1483,9 +1535,10 @@ def test_cursor_stages_reversed_replies_in_submission_order(
 
     old_event = submit("old", 20, 2, "Use pnpm.")
     new_event = submit("new", newer_minute, 15, "Use Bun.")
-    followup = _timestamped_cursor_turn(newer_minute, "Keep bun.lock.", "I will keep bun.lock.")
-    visible_followup = followup if unhooked_followup else []
-    _cursor_session(tmp_path, "session", [*newer, *visible_followup, *older], 2000)
+    followup = _timestamped_cursor_turn(newer_minute, "Use Yarn instead.", "Yarn is the new default.")
+    visible_followup = followup if followup_position else []
+    suffix = older + visible_followup if followup_position == "after_late_reply" else visible_followup + older
+    _cursor_session(tmp_path, "session", [*newer, *suffix], 2000)
     for event in (new_event, old_event):
         assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
 
@@ -1495,11 +1548,56 @@ def test_cursor_stages_reversed_replies_in_submission_order(
         assert (out / "1.jsonl").read_text().splitlines() == expected
         assert (out / "1_full.jsonl").read_text().splitlines() == expected
         checkpoint = json.loads(pending.read_text())[source.key(path)]
-        assert checkpoint["unnumbered_tail"]["position"] == (2 if unhooked_followup else 1)
+        assert checkpoint["unnumbered_tail"]["position"] == tail_position
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
     pending.replace(manifest)
-    _cursor_session(tmp_path, "session", [*newer, *visible_followup, *older, *older], 3000)
+    _cursor_session(tmp_path, "session", [*newer, *suffix, *older], 3000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+def test_cursor_rejects_late_submission_when_delivered_prompt_was_removed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    first = _timestamped_cursor_turn(18, "Use npm.", "Noted.")
+    older = _timestamped_cursor_turn(20, "Use pnpm.", "pnpm was the default.")
+    correction = _timestamped_cursor_turn(20, "Use Bun.", "Bun is the default.")
+    path = _cursor_session(tmp_path, "session", first, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    start = int(datetime(2026, 12, 11, 6, 20, tzinfo=UTC).timestamp()) * 10**9
+    event = {"conversation_id": "session", "transcript_path": str(path)}
+    old_event = {**event, "generation_id": "old"}
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: start + 2 * 10**9)
+    record_prompt(tmp_path, old_event, "Use pnpm.")
+    _cursor_session(tmp_path, "session", [*first, *correction], 2000)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in correction[:2]]
+    pending.replace(manifest)
+
+    _cursor_session(tmp_path, "session", older, 3000)
+    assert finish_prompt(tmp_path, {**old_event, "status": "completed"}) is not None
+    for _ in range(2):
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+        pending.replace(manifest)
+
+    # A genuine same-minute edit can still remove the anchor, but its
+    # before-submit snapshot proves that it saw the correction.
+    _cursor_session(tmp_path, "session", [*first, *correction], 4000)
+    new_event = {**event, "generation_id": "new"}
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.time_ns", lambda: start + 50 * 10**9)
+    record_prompt(tmp_path, new_event, "Switch back to pnpm.")
+    explicit = _timestamped_cursor_turn(20, "Switch back to pnpm.", "pnpm is the new default.")
+    _cursor_session(tmp_path, "session", explicit, 5000)
+    assert finish_prompt(tmp_path, {**new_event, "status": "completed"}) is not None
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in explicit[:2]]
+    pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
 
