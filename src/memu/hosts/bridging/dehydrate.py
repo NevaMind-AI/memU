@@ -28,9 +28,10 @@ TOOL_ARG_JSON_LIMIT = 1000
 _INLINE_OMIT_MIN_DATA_CHARS = 128
 
 _TRANSPORT_WRAPPER_RE = re.compile(
-    r"<(task-notification|system-reminder|hook_prompt)\b[^>]*>.*?</\1>",
+    r"<(task-notification|system-reminder|system_reminder|hook_prompt|attached_files|environment_details|additional_data)\b[^>]*>.*?</\1>",
     re.DOTALL,
 )
+_USER_QUERY_TAG_RE = re.compile(r"</?user_query\b[^>]*>")
 
 _BINARY_BLOCK_TYPES = frozenset({"image", "input_image", "audio", "input_audio", "video"})
 _THINKING_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking", "reasoning"})
@@ -52,6 +53,7 @@ def strip_transport_noise(text: str) -> str:
     if "<" not in text:
         return text
     cleaned = _TRANSPORT_WRAPPER_RE.sub("", text)
+    cleaned = _USER_QUERY_TAG_RE.sub("", cleaned)
     return cleaned.strip() if cleaned != text else text
 
 

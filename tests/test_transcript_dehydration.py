@@ -352,6 +352,12 @@ def test_hermes_and_cursor_and_openclaw_track_projection(tmp_path: pathlib.Path)
 
 def test_dehydrate_edge_cases() -> None:
     assert strip_transport_noise("  <system-reminder>x</system-reminder>\nHello  ") == "Hello"
+    assert (
+        strip_transport_noise(
+            "<system_reminder>ignore</system_reminder><attached_files>a.py</attached_files><user_query>Fix lint</user_query>"
+        )
+        == "Fix lint"
+    )
     assert truncate_head_tail("   ", limit=10, head=5, tail=0) == ("   ", False)
     head_only, did_trim = truncate_head_tail("abcdefghij" * 5, limit=15, head=10, tail=0)
     assert did_trim is True
