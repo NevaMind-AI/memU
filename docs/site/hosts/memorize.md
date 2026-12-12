@@ -66,6 +66,14 @@ Memorization runs asynchronously and independently of [Retrieval and injection](
 
 Worker sessions record their own IDs and are excluded from future `prepare` scans so memorization never mines itself. Because processing happens out of band, a message from the current turn is not guaranteed to be searchable immediately.
 
+## Long and compacted sessions {#long-sessions}
+
+Upstream host harnesses can compact long conversations (e.g., Pi `compaction`, Claude Code `compact_boundary`) or accumulate megabytes of base64 screenshots and bulky tool outputs inside a single session log. To prevent worker context overflow and tool read truncation during `prepare -> self-evolve -> commit`:
+
+- **Track-aware dehydration**: `memory` transcripts (`<idx>.jsonl`) keep conversational prose only—stripping `thinking` traces, embedded tool payloads, binary/base64 media, and transport wrapper tags—while `skill` transcripts (`<idx>_full.jsonl`) strip `thinking` and binary media and head+tail bound large tool inputs/outputs.
+- **Budgeted windowing and delimiters**: Oversized session deltas are split along upstream compaction boundaries first and user-turn boundaries second (`~32 KB` memory / `~45 KB` skill per window), staging `partial: true` cursors so unfinished split sessions continue in the next cycle even behind newer sessions. Small single-window chats are coalesced with `{"memu_boundary": "session_start", ...}` delimiters, and mid-session or post-compaction continuations attach a bounded read-only grounding section in job instructions without polluting `<idx>.jsonl`.
+- **Dynamic worker batching and streaming micro-commit**: Hook-driven runs pack small prepared outputs together (`<= 50 KB` total per headless worker call) while isolating split or large windows one-per-worker. Each batch commits immediately to the store and shared read mirror, refreshes remaining job memory indexes, and advances `.session_manifest.<host>.json` incrementally so crashes or reaching `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS` (default 20 minutes) never discard completed batches.
+
 ## Benchmarks {#benchmark}
 
 We test these extraction rules on [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) across mixed coding, music, and story conversations:

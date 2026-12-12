@@ -42,7 +42,9 @@ from memu import events
 from memu.hosts import config_cmd, hooks, instruction, retrieval, templates
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging import Layout, commit, prepare, self_sessions
-from memu.hosts.bridging.pipeline import MAX_JOBS
+from memu.hosts.bridging.batching import WorkerBatch, batch_wall_budget_seconds, plan_worker_batches
+from memu.hosts.bridging.instructions import refresh_memory_job_indexes
+from memu.hosts.bridging.pipeline import MAX_JOBS, commit_batch
 from memu.hosts.bridging.resources import verify_resource_log
 
 ScheduleBackend = Literal["os", "native", "external", "hook"]
@@ -766,6 +768,106 @@ async def _cmd_hook_run(spec: HostSpec, args: argparse.Namespace) -> int:
     return await _run_hook_pipeline(spec, args)
 
 
+def _prepared_output_count(run_layout: Any) -> int:
+    try:
+        return sum(1 for path in run_layout.sessions.glob("*.jsonl") if path.stem.isdigit())
+    except OSError:
+        return 0
+
+
+async def _run_streaming_batches(
+    spec: HostSpec,
+    layout: Layout,
+    run_layout: Any,
+    batches: list[WorkerBatch],
+    num_outputs: int,
+    *,
+    executable: str,
+    console: bool,
+) -> int:
+    hook = spec.hook
+    if console and hook.stream_output is None:
+        raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
+
+    started = time.monotonic()
+    wall_budget = batch_wall_budget_seconds()
+    all_recall_files: list[dict[str, Any]] = []
+    all_resources: list[dict[str, Any]] = []
+    committed_outputs = 0
+
+    for batch_idx, batch in enumerate(batches):
+        prompt = hooks.batch_jobs_prompt(run_layout, batch.job_files)
+        hooks.run_agent(
+            hook.agent,
+            run_layout,
+            executable=executable,
+            stream_output=hook.stream_output,
+            prompt=prompt,
+        )
+        is_last = batch_idx == len(batches) - 1
+        budget_hit = not is_last and (time.monotonic() - started) >= wall_budget
+        commit_started = time.monotonic()
+        try:
+            result = await commit_batch(
+                layout,
+                run_id=run_layout.run_id,
+                batch=batch,
+                num_outputs=num_outputs,
+                is_final_batch=is_last,
+                finalize_incomplete_run=budget_hit,
+            )
+        except Exception:
+            _record_commit(
+                spec,
+                layout,
+                success=False,
+                recall_files=len(all_recall_files),
+                resources=len(all_resources),
+                sessions=committed_outputs,
+                latency_ms=_elapsed_ms(commit_started),
+            )
+            raise
+
+        all_recall_files.extend(result.get("recall_files", []))
+        all_resources.extend(result.get("resources", []))
+        committed_outputs += len(batch.output_indices)
+
+        if not is_last and not budget_hit:
+            remaining_indices = tuple(i for rem in batches[batch_idx + 1 :] for i in rem.output_indices)
+            refresh_memory_job_indexes(
+                run_layout.jobs,
+                layout.mirror_memory,
+                run_layout.memory,
+                indices=remaining_indices,
+            )
+        if budget_hit:
+            print(
+                f"note: batch wall budget reached after {batch_idx + 1}/{len(batches)} batch(es); "
+                "remaining windows stay staged for next run"
+            )
+            break
+
+    _record_commit(
+        spec,
+        layout,
+        success=True,
+        recall_files=len(all_recall_files),
+        resources=len(all_resources),
+        sessions=committed_outputs,
+        latency_ms=_elapsed_ms(started),
+    )
+    with contextlib.suppress(OSError):
+        layout.run_marker.unlink(missing_ok=True)
+    events.flush()
+    if not all_recall_files and not all_resources:
+        print("nothing to commit")
+        return 0
+    print(f"committed {len(all_recall_files)} recall file(s) and {len(all_resources)} resource(s)")
+    for recall_file in all_recall_files:
+        print(f"  - {recall_file.get('track')}/{recall_file.get('name')}")
+    return 0
+
+
 async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     hook = spec.hook
     if hook is None:
@@ -779,6 +881,20 @@ async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     commit_args = args
     if run_id and not getattr(args, "run_id", None):
         commit_args = argparse.Namespace(**vars(args), run_id=run_id)
+
+    num_outputs = _prepared_output_count(run_layout)
+    batches = plan_worker_batches(run_layout.sessions, run_layout.jobs, num_outputs)
+    if len(batches) >= 2:
+        return await _run_streaming_batches(
+            spec,
+            layout,
+            run_layout,
+            batches,
+            num_outputs,
+            executable=args.agent,
+            console=bool(args.console),
+        )
+
     if hooks.pending_jobs(run_layout):
         if args.console and hook.stream_output is None:
             raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003

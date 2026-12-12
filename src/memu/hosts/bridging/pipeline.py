@@ -22,8 +22,9 @@ from memu import events
 from memu.env import build_agentic_memory_backend_from_env
 from memu.hosts import templates
 from memu.hosts.base import TranscriptSource
+from memu.hosts.bridging.batching import WorkerBatch
 from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
-from memu.hosts.bridging.layout import TRACK_DIRS, Layout, RunWorkspace
+from memu.hosts.bridging.layout import TRACK_DIRS, Layout, RunWorkspace, _atomic_write_json
 from memu.hosts.bridging.manifest import diff_tracked, hash_file, load_manifest, save_manifest, snapshot_tracked
 from memu.hosts.bridging.recall_files import (
     finalize_recall_file,
@@ -110,6 +111,8 @@ async def prepare_run(
             max_jobs=max_jobs,
             pending_path=layout.session_manifest_pending,
             skip_sessions=skip_sessions,
+            coalesce_small_sessions=True,
+            include_prior_context=True,
         )
 
         # Refresh only the shared read-only mirror (never the run's write dirs)
@@ -233,6 +236,41 @@ def _finalize_and_update_manifest(
     save_manifest(manifest_path, new_manifest)
 
 
+def _cleanup_working_files(
+    *,
+    jobs_dir: Path,
+    sessions_dir: Path,
+    resource_log: Path,
+    resources_path: Path,
+    submitted_resources_hash: str | None,
+    cleanup_job_files: Collection[str] | None,
+    cleanup_session_indices: Collection[int] | None,
+) -> None:
+    if cleanup_job_files is None:
+        for stale in jobs_dir.glob("*.txt"):
+            stale.unlink()
+    else:
+        for name in cleanup_job_files:
+            (jobs_dir / name).unlink(missing_ok=True)
+
+    if cleanup_session_indices is None:
+        for stale in sessions_dir.glob("*.jsonl"):
+            stale.unlink()
+        (sessions_dir / ".windows.json").unlink(missing_ok=True)
+    else:
+        for idx in cleanup_session_indices:
+            (sessions_dir / f"{idx}.jsonl").unlink(missing_ok=True)
+            (sessions_dir / f"{idx}_full.jsonl").unlink(missing_ok=True)
+
+    resource_log.unlink(missing_ok=True)
+    if (
+        resources_path.is_file()
+        and submitted_resources_hash is not None
+        and hash_file(resources_path) == submitted_resources_hash
+    ):
+        resources_path.unlink(missing_ok=True)
+
+
 async def _commit_target(
     *,
     base_dir: Path,
@@ -245,6 +283,8 @@ async def _commit_target(
     mirror_base: Path,
     backend: Any,
     cleanup_dir: bool,
+    cleanup_job_files: Collection[str] | None = None,
+    cleanup_session_indices: Collection[int] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     subdir_track = {subdir: track for track, subdir in TRACK_DIRS.items()}
     changed = diff_tracked(base_dir, track_dirs, manifest_path)
@@ -259,17 +299,15 @@ async def _commit_target(
         _update_mirror_after_commit(mirror_base, recall_files, result)
     _finalize_and_update_manifest(base_dir, track_dirs, manifest_path, changed, recall_files, submitted_hashes)
 
-    for stale in jobs_dir.glob("*.txt"):
-        stale.unlink()
-    for stale in sessions_dir.glob("*.jsonl"):
-        stale.unlink()
-    resource_log.unlink(missing_ok=True)
-    if (
-        resources_path.is_file()
-        and submitted_resources_hash is not None
-        and hash_file(resources_path) == submitted_resources_hash
-    ):
-        resources_path.unlink(missing_ok=True)
+    _cleanup_working_files(
+        jobs_dir=jobs_dir,
+        sessions_dir=sessions_dir,
+        resource_log=resource_log,
+        resources_path=resources_path,
+        submitted_resources_hash=submitted_resources_hash,
+        cleanup_job_files=cleanup_job_files,
+        cleanup_session_indices=cleanup_session_indices,
+    )
 
     still_dirty = bool(diff_tracked(base_dir, track_dirs, manifest_path)) or resources_path.is_file()
     cleaned = False
@@ -354,4 +392,94 @@ async def commit(layout: Layout, *, run_id: str | None = None) -> dict[str, Any]
     pending_cursor = layout.session_manifest_pending
     if pending_cursor.exists():
         os.replace(pending_cursor, layout.session_manifest)
+    return result
+
+
+def _promote_batch_cursors(layout: Layout, segments: Collection[dict[str, Any]]) -> None:
+    if not segments:
+        return
+    try:
+        import json
+
+        manifest: dict[str, Any] = (
+            json.loads(layout.session_manifest.read_text(encoding="utf-8")) if layout.session_manifest.exists() else {}
+        )
+    except (OSError, ValueError):
+        manifest = {}
+    if not isinstance(manifest, dict):
+        manifest = {}
+
+    changed = False
+    for seg in segments:
+        key = seg.get("key")
+        cursor = seg.get("cursor")
+        if not isinstance(key, str) or not isinstance(cursor, dict):
+            continue
+        prev = manifest.get(key)
+        same_gen = not (isinstance(prev, dict) and prev.get("generation") != cursor.get("generation"))
+        if isinstance(prev, dict) and same_gen:
+            prev_lines = prev.get("lines")
+            next_lines = cursor.get("lines")
+            if isinstance(prev_lines, int) and isinstance(next_lines, int) and next_lines < prev_lines:
+                continue
+        manifest[key] = cursor
+        changed = True
+
+    if changed:
+        _atomic_write_json(layout.session_manifest, manifest)
+
+
+async def commit_batch(
+    layout: Layout,
+    *,
+    run_id: str | None = None,
+    batch: WorkerBatch,
+    num_outputs: int,
+    is_final_batch: bool,
+    finalize_incomplete_run: bool = False,
+) -> dict[str, Any]:
+    """Commit one worker batch immediately and advance committed session cursors."""
+    resolved_run_id = run_id if run_id is not None else layout.active_run_id()
+    run_ws = (
+        layout.run_workspace(resolved_run_id)
+        if resolved_run_id is not None
+        else RunWorkspace(base=layout.base, run_id="legacy")
+    )
+    backend = build_agentic_memory_backend_from_env()
+    clean_all = is_final_batch or finalize_incomplete_run
+    cleanup_job_files = (
+        None
+        if clean_all
+        else [
+            *[f"{idx}.txt" for idx in batch.output_indices],
+            *[f"{num_outputs + idx}.txt" for idx in batch.output_indices],
+        ]
+    )
+    cleanup_session_indices = None if clean_all else batch.output_indices
+
+    result, cleaned = await _commit_target(
+        base_dir=run_ws.base,
+        jobs_dir=run_ws.jobs,
+        sessions_dir=run_ws.sessions,
+        manifest_path=run_ws.memory_manifest,
+        resource_log=run_ws.resource_log,
+        resources_path=run_ws.resources,
+        track_dirs=run_ws.track_dirs,
+        mirror_base=layout.resolved_mirror_base,
+        backend=backend,
+        cleanup_dir=clean_all and resolved_run_id is not None,
+        cleanup_job_files=cleanup_job_files,
+        cleanup_session_indices=cleanup_session_indices,
+    )
+    _promote_batch_cursors(layout, batch.segments)
+
+    if is_final_batch:
+        pending_cursor = layout.session_manifest_pending
+        if pending_cursor.exists():
+            os.replace(pending_cursor, layout.session_manifest)
+    elif finalize_incomplete_run:
+        layout.session_manifest_pending.unlink(missing_ok=True)
+
+    if cleaned:
+        layout.clear_active_run(run_ws.run_id)
     return result
