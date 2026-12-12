@@ -15,8 +15,9 @@ settings. See `memu-openclaw install --help`. Use `--language zh` if requested.
 The CLI verifies `openclaw` (`--version`), configures and verifies the backend,
 installs the memU OpenClaw plugin (`~/.openclaw/extensions/memu/` with
 `before_prompt_build` retrieval and `agent_end` background memorization), clears
-any legacy retrieval instructions or internal hook, and reads the plugin config
-back. Stop on a nonzero exit and report its diagnostic. On success, restart the
+legacy retrieval instructions and recognized internal hooks, and reads the plugin
+config back. A legacy hook directory with unrelated files is left in place.
+Stop on a nonzero exit and report its diagnostic. On success, restart the
 OpenClaw gateway (`openclaw gateway restart`), remove any legacy OpenClaw cron
 job for memU (`{{all_task_names}}`), and tell the user automatic retrieval and
 background memory are configured.
