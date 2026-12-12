@@ -15,8 +15,10 @@ from memu.hosts.bridging.dehydrate import (
     truncate_head_tail,
 )
 from memu.hosts.bridging.transcripts import prepare_transcripts
+from memu.hosts.claude_code.desktop_sessions import ClaudeDesktopTranscriptSource
 from memu.hosts.claude_code.sessions import ClaudeCodeTranscriptSource
 from memu.hosts.codex.sessions import CodexTranscriptSource
+from memu.hosts.cowork.sessions import CoworkTranscriptSource
 from memu.hosts.cursor.sessions import CursorTranscriptSource
 from memu.hosts.hermes.sessions import HermesTranscriptSource
 from memu.hosts.openclaw.sessions import OpenClawTranscriptSource
@@ -369,3 +371,136 @@ def test_dehydrate_edge_cases() -> None:
     })
     assert "https://example.com/a.png" in (project_message_envelope(short_img_line, "skill") or "")
     assert project_message_envelope(short_img_line, "memory") is None
+
+
+def test_claude_desktop_and_cowork_and_cursor_composer_project_tracks(tmp_path: pathlib.Path) -> None:
+    code_dir = tmp_path / "code"
+    code_dir.mkdir()
+    huge_b64 = "D" * 10_000
+    (code_dir / "s1.jsonl").write_text(
+        "\n".join([
+            _line({
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "hidden cot"},
+                        {"type": "text", "text": "Deploying service."},
+                        {"type": "tool_use", "name": "Write", "input": {"file_path": "f.py", "content": "x" * 2000}},
+                    ],
+                },
+            }),
+            _line({
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "content": [
+                                {
+                                    "type": "image",
+                                    "source": {"type": "base64", "media_type": "image/png", "data": huge_b64},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            }),
+        ])
+        + "\n",
+        encoding="utf-8",
+    )
+    cowork_root = tmp_path / "cowork"
+    audit = cowork_root / "local-agent-mode-sessions" / "acc" / "org" / "local_cw1" / "audit.jsonl"
+    audit.parent.mkdir(parents=True)
+    audit.write_text(
+        _line({
+            "type": "assistant",
+            "timestamp": "2026-10-01T00:00:00Z",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "cowork cot"},
+                    {"type": "text", "text": "Cowork reply."},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "ls", "extra": "y" * 2000}},
+                ],
+            },
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Standalone Cowork source strips thinking & inline tool_use on memory track
+    out_cw = tmp_path / "out_cw"
+    assert (
+        prepare_transcripts(
+            CoworkTranscriptSource([cowork_root]), out_cw, tmp_path / "mcw.json", 10, tmp_path / "pcw.json"
+        )
+        == 1
+    )
+    assert json.loads((out_cw / "1.jsonl").read_text(encoding="utf-8"))["message"]["content"] == [
+        {"type": "text", "text": "Cowork reply."}
+    ]
+    cw_skill_text = (out_cw / "1_full.jsonl").read_text(encoding="utf-8")
+    assert "cowork cot" not in cw_skill_text and "[truncated " in cw_skill_text
+
+    # Composite ClaudeDesktopTranscriptSource (CLI entrypoint) forwards project_track cleanly
+    out_cd = tmp_path / "out_cd"
+    assert (
+        prepare_transcripts(
+            ClaudeDesktopTranscriptSource(code_dir, [cowork_root]),
+            out_cd,
+            tmp_path / "mcd.json",
+            10,
+            tmp_path / "pcd.json",
+        )
+        == 2
+    )
+    combined_mem = (out_cd / "1.jsonl").read_text(encoding="utf-8") + (out_cd / "2.jsonl").read_text(encoding="utf-8")
+    combined_skill = (out_cd / "1_full.jsonl").read_text(encoding="utf-8") + (out_cd / "2_full.jsonl").read_text(
+        encoding="utf-8"
+    )
+    assert "hidden cot" not in combined_mem and "cowork cot" not in combined_mem
+    assert "tool_use" not in combined_mem
+    assert huge_b64 not in combined_skill and "[truncated " in combined_skill
+
+    # Cursor IDE Composer SQLite container
+    vscdb = tmp_path / "state.vscdb"
+    with sqlite3.connect(vscdb) as conn:
+        conn.execute("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)")
+        composer_payload = {
+            "composerId": "comp-1",
+            "lastUpdatedAt": 1760000000000,
+            "fullConversationHeadersOnly": [{"bubbleId": "b1"}, {"bubbleId": "b2"}],
+        }
+        conn.execute("INSERT INTO cursorDiskKV VALUES (?, ?)", ("composerData:comp-1", json.dumps(composer_payload)))
+        conn.execute(
+            "INSERT INTO cursorDiskKV VALUES (?, ?)",
+            (
+                "bubbleId:comp-1:b1",
+                json.dumps({"type": 1, "text": "<system-reminder>noise</system-reminder>\nKeep this"}),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO cursorDiskKV VALUES (?, ?)",
+            (
+                "bubbleId:comp-1:b2",
+                json.dumps({
+                    "type": 2,
+                    "text": "Editing",
+                    "toolFormerData": {"name": "Write", "params": {"content": "z" * 2000}},
+                }),
+            ),
+        )
+    out_comp = tmp_path / "out_comp"
+    assert (
+        prepare_transcripts(
+            CursorTranscriptSource(vscdb), out_comp, tmp_path / "mcomp.json", 10, tmp_path / "pcomp.json"
+        )
+        == 1
+    )
+    comp_mem = [json.loads(line) for line in (out_comp / "1.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert comp_mem[0]["message"]["content"] == [{"type": "text", "text": "Keep this"}]
+    assert comp_mem[1]["message"]["content"] == [{"type": "text", "text": "Editing"}]
+    assert "[truncated " in (out_comp / "1_full.jsonl").read_text(encoding="utf-8")

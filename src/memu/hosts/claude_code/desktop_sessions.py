@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptRead, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptSource, TranscriptTrack
 from memu.hosts.claude_code.sessions import ClaudeCodeTranscriptSource
 from memu.hosts.cowork.sessions import CoworkTranscriptSource
 
@@ -44,6 +44,9 @@ class ClaudeDesktopTranscriptSource(TranscriptSource):
 
     def sanitize(self, path: Path, record: str) -> str:
         return self._source(path).sanitize(path, record)
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return self._code.project_track(clean, track)
 
     def timestamp(self, record: str) -> str | None:
         return self._code.timestamp(record)
