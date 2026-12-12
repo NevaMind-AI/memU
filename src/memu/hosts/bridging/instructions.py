@@ -9,6 +9,7 @@ carries the concrete paths it needs, so the agent does no path reasoning.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 from memu.hosts.bridging.recall_files import read_recall_file_metadata
@@ -303,6 +304,45 @@ def _load_prior_contexts(session_dir: Path) -> dict[int, str]:
     return contexts
 
 
+_MEMORY_INDEX_HEADER = "\n## Existing memory index (snapshot at prepare)\n\n"
+_EMPTY_MEMORY_HEADER = "\n## Empty memory submissions\n\n"
+
+
+def _render_memory_index_section(resolved_read_memory: Path, memory_dir: Path, memory_index: str) -> str:
+    return (
+        f"{_MEMORY_INDEX_HEADER}"
+        "Inspect this lightweight index (`path | name | chars | [updated_at |] description`) first instead of "
+        f"reading every file under `{resolved_read_memory}`. Also run `ls {memory_dir}` if earlier jobs in this "
+        "batch may have created or updated files. Because descriptions are only routing cues, never guess "
+        f"that an existing file already covers a session without reading its full body from `{resolved_read_memory}`; "
+        f"if a related file is already `>= {_MEMORY_SOFT_MAX_CHARS}` chars, prefer creating a focused sibling file "
+        "rather than bloating it.\n\n"
+        f"{memory_index}\n"
+    )
+
+
+def refresh_memory_job_indexes(
+    job_dir: Path,
+    read_memory_dir: Path,
+    write_memory_dir: Path,
+    *,
+    indices: Iterable[int],
+) -> None:
+    """Refresh the mirrored memory index in remaining memory jobs after a micro-commit."""
+    memory_index = _format_memory_index(read_memory_dir)
+    updated_section = _render_memory_index_section(read_memory_dir, write_memory_dir, memory_index)
+    for idx in indices:
+        job_path = job_dir / f"{idx}.txt"
+        if not job_path.is_file():
+            continue
+        text = job_path.read_text(encoding="utf-8")
+        start = text.find(_MEMORY_INDEX_HEADER)
+        end = text.find(_EMPTY_MEMORY_HEADER, start) if start >= 0 else -1
+        if start < 0 or end < 0:
+            continue
+        job_path.write_text(f"{text[:start]}{updated_section}{text[end:]}", encoding="utf-8")
+
+
 def prepare_instruction_jobs(
     job_dir: Path,
     session_dir: Path,
@@ -357,15 +397,7 @@ def prepare_instruction_jobs(
                 f"```jsonl\n{prior}\n```\n"
             )
         instruction += (
-            "\n## Existing memory index (snapshot at prepare)\n\n"
-            "Inspect this lightweight index (`path | name | chars | [updated_at |] description`) first instead of "
-            f"reading every file under `{resolved_read_memory}`. Also run `ls {memory_dir}` if earlier jobs in this "
-            "batch may have created or updated files. Because descriptions are only routing cues, never guess "
-            f"that an existing file already covers a session without reading its full body from `{resolved_read_memory}`; "
-            f"if a related file is already `>= {_MEMORY_SOFT_MAX_CHARS}` chars, prefer creating a focused sibling file "
-            "rather than bloating it.\n\n"
-            f"{memory_index}\n"
-            "\n## Empty memory submissions\n\n"
+            _render_memory_index_section(resolved_read_memory, memory_dir, memory_index) + f"{_EMPTY_MEMORY_HEADER}"
             "To intentionally clear a memory, keep its name/description frontmatter, add exactly one "
             "`empty: true` field there, and leave the body blank. Blank memory bodies without this "
             "acknowledgement are rejected. Missing files do not clear the backend. "
