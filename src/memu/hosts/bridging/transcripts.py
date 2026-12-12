@@ -8,38 +8,106 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from pathlib import Path
+from typing import Any
 
-from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
+from memu.hosts.bridging.windowing import (
+    COALESCE_MAX_SEGMENTS,
+    MEMORY_WINDOW_BYTES,
+    SKILL_WINDOW_BYTES,
+    PreparedWindow,
+    plan_outputs,
+    serialize_windows_metadata,
+    split_session_windows,
+)
+from memu.hosts.bridging.windowing import last_timestamp as _last_timestamp
 
 logger = logging.getLogger(__name__)
 
 
-def _split(source: TranscriptSource, path: Path, records: list[str]) -> tuple[list[str], list[str]]:
-    """Partition records into (conversation only, conversation + bounded tool calls)."""
-    messages: list[str] = []
-    full: list[str] = []
-    for record in records:
-        kind = source.classify(record)
-        if kind is RecordKind.MESSAGE:
-            clean = source.sanitize(path, record)
-            if memory_line := source.project_track(clean, "memory"):
-                messages.append(memory_line)
-            if skill_line := source.project_track(clean, "skill"):
-                full.append(skill_line)
-        elif kind is RecordKind.TOOL:
-            clean = source.sanitize(path, record)
-            if skill_line := source.project_track(clean, "skill"):
-                full.append(skill_line)
-    return messages, full
+def _windows_metadata_path(out_dir: Path) -> Path:
+    return out_dir / ".windows.json"
 
 
-def _last_timestamp(source: TranscriptSource, records: list[str]) -> str | None:
-    for record in reversed(records):
-        if stamp := source.timestamp(record):
-            return stamp
-    return None
+def _clear_prepared_dir(out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for stale in out_dir.glob("*.jsonl"):
+        stale.unlink()
+    _windows_metadata_path(out_dir).unlink(missing_ok=True)
+
+
+def _iter_unstopped_paths(
+    source: TranscriptSource,
+    *,
+    skip: set[str],
+    partial_keys: set[str],
+    stopped_regions: set[str],
+) -> Iterator[tuple[Path, str, str]]:
+    for path in source.discover():
+        if source.session_id(path) in skip:
+            continue
+        key = source.key(path)
+        region = source.scan_region(path)
+        if region in stopped_regions and key not in partial_keys:
+            continue
+        yield path, key, region
+
+
+def _collect_candidate_windows(
+    source: TranscriptSource,
+    manifest: dict[str, Any],
+    *,
+    skip_sessions: Collection[str],
+    window_capacity: int,
+    memory_budget_bytes: int | None,
+    skill_budget_bytes: int | None,
+    include_prior_context: bool,
+) -> tuple[list[list[PreparedWindow]], dict[str, dict[str, object]]]:
+    partial_keys = {key for key, value in manifest.items() if isinstance(value, dict) and value.get("partial") is True}
+    sessions_windows: list[list[PreparedWindow]] = []
+    observed: dict[str, dict[str, object]] = {}
+    stopped_regions: set[str] = set()
+    collected_windows = 0
+
+    for path, key, region in _iter_unstopped_paths(
+        source,
+        skip=set(skip_sessions),
+        partial_keys=partial_keys,
+        stopped_regions=stopped_regions,
+    ):
+        previous = manifest.get(key)
+        try:
+            read = source.read_incremental(path, previous)
+        except TranscriptReadError as exc:
+            logger.warning("skipping unreadable transcript %s: %s", key, exc.cause)
+            continue
+
+        new_records = read.records[read.new_start :]
+        if read.changed and not any(source.classify(record) is not RecordKind.OTHER for record in new_records):
+            observed[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
+        elif read.changed and collected_windows < window_capacity:
+            windows, tail_ts = split_session_windows(
+                source,
+                path,
+                key,
+                read,
+                memory_budget_bytes=memory_budget_bytes,
+                skill_budget_bytes=skill_budget_bytes,
+                include_prior_context=include_prior_context,
+            )
+            if windows:
+                sessions_windows.append(windows)
+                collected_windows += len(windows)
+            else:
+                observed[key] = {**read.cursor, "last_timestamp": tail_ts}
+        elif not read.changed and previous is not None:
+            if key in partial_keys:
+                observed[key] = {**read.cursor, "last_timestamp": previous.get("last_timestamp")}
+            stopped_regions.add(region)
+
+    return sessions_windows, observed
 
 
 def prepare_transcripts(
@@ -49,79 +117,64 @@ def prepare_transcripts(
     max_jobs: int,
     pending_path: Path,
     skip_sessions: Collection[str] = (),
+    *,
+    memory_budget_bytes: int | None = MEMORY_WINDOW_BYTES,
+    skill_budget_bytes: int | None = SKILL_WINDOW_BYTES,
+    coalesce_small_sessions: bool = False,
+    include_prior_context: bool = False,
 ) -> int:
-    """Extract new session turns into numbered transcripts and *stage* the cursor.
+    """Extract new session turns into budget-bounded numbered transcripts and *stage* the cursor.
 
     Scans the host's sessions newest-first, asking each source to interpret its
-    promoted cursor at ``manifest_path``. Append-only sources use a line count;
-    sources with rewrite generations can invalidate that offset. The first
-    already-seen session with no new records ends the scan — older sessions cannot
-    hold newer activity. Sessions whose new records are all ``OTHER`` are staged as
-    seen but do not consume job capacity. The latest ``max_jobs`` sessions with
-    mineable records are written oldest-first as ``<idx>.jsonl`` (conversation)
-    and ``<idx>_full.jsonl`` (conversation plus tool calls), with ``idx`` from 1.
+    promoted cursor at ``manifest_path``. Append-only sources stream-skip
+    already-committed prefixes; sources with rewrite generations can invalidate
+    that offset. The first already-seen session with no new records ends the
+    scan in its region (except sessions marked ``partial: true`` that still have
+    remaining windows from an earlier split run). Sessions whose new records are
+    all ``OTHER`` are staged as seen without consuming job capacity.
 
-    The promoted cursor is read here but never written: the advanced cursor
-    goes to ``pending_path``, and only a successful ``commit`` promotes it. So
-    a bare ``prepare`` — or a run that dies before commit — leaves the durable
-    cursor untouched, and every unmined turn stays selectable next time.
+    Oversized deltas are split along compaction boundaries first, then user-turn
+    boundaries, staying within ``memory_budget_bytes`` / ``skill_budget_bytes``.
+    When ``coalesce_small_sessions`` is enabled, adjacent small single-window
+    sessions are packed together with structured ``session_start`` delimiters.
 
-    ``skip_sessions`` holds the ids of the bridging runs' own sessions
-    (:mod:`memu.hosts.bridging.self_sessions`). They are passed over rather than
-    ending the scan: they are the newest transcripts on disk, so stopping there
-    would hide every real session underneath them.
-
-    Returns the number of sessions written. Zero is the correct, common outcome
-    on a quiet day.
+    Returns the number of transcript pairs written.
     """
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
-    skip = set(skip_sessions)
+    window_capacity = max_jobs * COALESCE_MAX_SEGMENTS if coalesce_small_sessions else max_jobs
+    sessions_windows, observed = _collect_candidate_windows(
+        source,
+        manifest,
+        skip_sessions=skip_sessions,
+        window_capacity=window_capacity,
+        memory_budget_bytes=memory_budget_bytes,
+        skill_budget_bytes=skill_budget_bytes,
+        include_prior_context=include_prior_context,
+    )
 
-    pending: list[tuple[Path, str, TranscriptRead]] = []
-    observed: dict[str, dict[str, object]] = {}
-    stopped_regions: set[str] = set()
-    for path in source.discover():
-        region = source.scan_region(path)
-        if region in stopped_regions:
-            continue
-        if source.session_id(path) in skip:
-            continue
-        key = source.key(path)
-        previous = manifest.get(key)
+    outputs = plan_outputs(
+        sessions_windows,
+        max_jobs=max_jobs,
+        coalesce_small_sessions=coalesce_small_sessions,
+        memory_budget_bytes=memory_budget_bytes,
+        skill_budget_bytes=skill_budget_bytes,
+        include_prior_context=include_prior_context,
+    )
 
-        try:
-            read = source.read_incremental(path, previous)
-        except TranscriptReadError as exc:
-            logger.warning("skipping unreadable transcript %s: %s", key, exc.cause)
-            continue
-        if read.changed and not any(
-            source.classify(record) is not RecordKind.OTHER for record in read.records[read.start :]
-        ):
-            observed[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
-        elif read.changed and len(pending) < max_jobs:
-            pending.append((path, key, read))
-        elif not read.changed and previous is not None:
-            # Already recorded and unchanged; older sessions in this region cannot be newer.
-            stopped_regions.add(region)
+    _clear_prepared_dir(out_dir)
 
-    # Keep the latest max_jobs, then emit oldest-first so idx counts up with mtime.
-    selected = pending[:max_jobs]
-    selected.reverse()
+    for idx, output in enumerate(outputs, start=1):
+        (out_dir / f"{idx}.jsonl").write_text("\n".join(output.memory_lines) + "\n", encoding="utf-8")
+        (out_dir / f"{idx}_full.jsonl").write_text("\n".join(output.skill_lines) + "\n", encoding="utf-8")
+        for segment in output.segments:
+            manifest[segment.key] = segment.cursor_at_end()
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for stale in out_dir.glob("*.jsonl"):
-        stale.unlink()
-
-    for idx, (path, key, read) in enumerate(selected, start=1):
-        messages, full = _split(source, path, read.records[read.start :])
-        (out_dir / f"{idx}.jsonl").write_text("\n".join(messages) + "\n", encoding="utf-8")
-        (out_dir / f"{idx}_full.jsonl").write_text("\n".join(full) + "\n", encoding="utf-8")
-
-        manifest[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
+    if outputs:
+        _windows_metadata_path(out_dir).write_text(serialize_windows_metadata(outputs), encoding="utf-8")
 
     manifest.update(observed)
 
     pending_path.parent.mkdir(parents=True, exist_ok=True)
     pending_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    return len(selected)
+    return len(outputs)

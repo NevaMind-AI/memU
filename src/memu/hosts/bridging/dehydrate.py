@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from typing import Any, Literal
 
 TranscriptTrack = Literal["memory", "skill"]
@@ -378,3 +379,107 @@ def project_hermes_record(clean: str, track: TranscriptTrack) -> str | None:
         return None
 
     return json.dumps(entry, ensure_ascii=False) if changed else clean
+
+
+def is_user_message_record(record: str) -> bool:
+    """Return True if a JSON record carries ``role == 'user'`` at known nesting positions."""
+    entry = _load_dict(record)
+    if entry is None:
+        return False
+    if entry.get("role") == "user":
+        return True
+    for nested_key in ("message", "payload"):
+        nested = entry.get(nested_key)
+        if isinstance(nested, dict) and nested.get("role") == "user":
+            return True
+    return False
+
+
+def extract_record_cwd(record: str) -> str | None:
+    """Extract workspace ``cwd`` metadata from a raw or projected record when present."""
+    entry = _load_dict(record)
+    if entry is None:
+        return None
+    for candidate in (entry, entry.get("payload"), entry.get("message")):
+        if isinstance(candidate, dict):
+            cwd = candidate.get("cwd")
+            if isinstance(cwd, str) and cwd.strip():
+                return cwd.strip()
+    return None
+
+
+def build_prior_context_boundary(
+    prior_lines: Sequence[str],
+    *,
+    compaction_summary: str | None = None,
+    max_bytes: int = 3072,
+) -> str | None:
+    """Build one read-only prologue marker for mid-session or post-compaction continuation."""
+    summary_text = compaction_summary.strip() if isinstance(compaction_summary, str) else ""
+    if summary_text:
+        summary_text, _ = truncate_head_tail(summary_text, limit=1200, head=700, tail=400)
+
+    selected_turns: list[Any] = []
+    remaining = max_bytes - (len(summary_text.encode("utf-8")) if summary_text else 0)
+    for raw in reversed(list(prior_lines)):
+        trimmed_raw = raw.strip()
+        if not trimmed_raw:
+            continue
+        cost = len(trimmed_raw.encode("utf-8"))
+        if selected_turns and cost > remaining:
+            break
+        if not selected_turns and cost > remaining and remaining > 256:
+            trimmed_raw, _ = truncate_head_tail(trimmed_raw, limit=remaining, head=remaining // 2, tail=remaining // 3)
+        parsed = _load_dict(trimmed_raw)
+        selected_turns.append(parsed if parsed is not None else trimmed_raw)
+        remaining -= cost
+        if len(selected_turns) >= 3 or remaining <= 0:
+            break
+    selected_turns.reverse()
+
+    if not summary_text and not selected_turns:
+        return None
+
+    payload: dict[str, Any] = {
+        "memu_boundary": "prior_context_readonly",
+        "note": (
+            "Read-only background context from earlier in this session. "
+            "Do NOT extract memories, skills, or resources from this prologue; "
+            "only mine the new turns below."
+        ),
+    }
+    if summary_text:
+        payload["compaction_summary"] = summary_text
+    if selected_turns:
+        payload["recent_turns"] = selected_turns
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def build_session_boundary(
+    *,
+    boundary: Literal["session_start", "window_start"],
+    key: str,
+    session_id: str,
+    segment: str | None = None,
+    part: str | None = None,
+    lines: str | None = None,
+    timestamp: str | None = None,
+    cwd: str | None = None,
+) -> str:
+    """Build one legal JSONL delimiter marking a coalesced session or split window."""
+    payload: dict[str, Any] = {
+        "memu_boundary": boundary,
+        "session_id": session_id,
+        "key": key,
+    }
+    if segment:
+        payload["segment"] = segment
+    if part:
+        payload["part"] = part
+    if lines:
+        payload["lines"] = lines
+    if timestamp:
+        payload["timestamp"] = timestamp
+    if cwd:
+        payload["cwd"] = cwd
+    return json.dumps(payload, ensure_ascii=False)

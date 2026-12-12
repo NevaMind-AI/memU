@@ -110,6 +110,8 @@ async def prepare_run(
             max_jobs=max_jobs,
             pending_path=layout.session_manifest_pending,
             skip_sessions=skip_sessions,
+            coalesce_small_sessions=True,
+            include_prior_context=True,
         )
 
         # Refresh only the shared read-only mirror (never the run's write dirs)
