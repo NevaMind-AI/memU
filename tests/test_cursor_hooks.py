@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -107,6 +108,24 @@ def test_cursor_hooks_confirm_user_submissions_even_when_recall_is_disabled(
         [(".json", submissions.prompt_digest(prompt))] if status == "completed" else []
     )
     assert list(submissions.read_submissions(tmp_path, "session", tmp_path / "other.jsonl")) == []
+
+
+def test_cursor_response_hook_schedules_native_processing_without_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(self_sessions.BRIDGING_RUN_ENV, raising=False)
+    monkeypatch.setattr(CursorTranscriptSource, "native_session_path", lambda *_: tmp_path / "session.sqlite")
+    event = {"conversation_id": "session", "generation_id": "submit", "text": "The release is Friday."}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, "hook_event_name": "afterAgentResponse"})))
+
+    def launch(args: argparse.Namespace) -> Path:
+        assert args.completion_session == "session"
+        assert args.completion_receipt.suffix == ".response"
+        return tmp_path / "worker.log"
+
+    monkeypatch.setattr(memorize_hook, "launch_background", launch)
+    assert cli.main(["memorize-hook", "--base-dir", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"log_path": str(tmp_path / "worker.log")}
 
 
 def test_cursor_stop_worker_waits_for_the_transcript_before_running(

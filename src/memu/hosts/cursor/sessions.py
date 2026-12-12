@@ -942,7 +942,7 @@ class CursorTranscriptSource(TranscriptSource):
         status, digest = native_completion(self._submissions_base, session_id, turn.generation)
         if status in {"aborted", "error"}:
             return [], True
-        if status == "completed" and native_reply_complete(turn, digest):
+        if native_reply_complete(turn, status, digest):
             return records_for_turn(turn), True
         return [], False
 

@@ -244,7 +244,11 @@ def test_cursor_native_early_stop_waits_for_the_saved_final_reply(tmp_path: Path
     session.source.bind_workspace(tmp_path)
     event = {"conversation_id": "chat", "generation_id": "first", "status": "completed"}
     first = ("first", 1796981240000, "Keep bun.lock.")
-    partial: dict[str, object] = {"role": "assistant", "content": [{"type": "text", "text": "Let me check."}]}
+    partial: dict[str, object] = {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "Let me check."}],
+        "providerOptions": {"cursor": {"modelProviderMessageId": "first"}},
+    }
     finish_prompt(tmp_path, event)
     session.write([(*first, [partial])])
     assert session.prepare() == []
@@ -255,8 +259,25 @@ def test_cursor_native_early_stop_waits_for_the_saved_final_reply(tmp_path: Path
     assert session.prepare() == []
 
 
-def test_cursor_native_stop_worker_waits_until_the_response_digest_matches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_cursor_native_missing_stop_recovers_the_saved_reply(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    event = {"conversation_id": "chat", "generation_id": "first"}
+    first = ("first", 1796981240000, "Keep bun.lock.")
+    final = "Keep bun.lock as the standing rule."
+    partial: dict[str, object] = {"role": "assistant", "content": [{"type": "text", "text": "Let me check."}]}
+    record_response(tmp_path, {**event, "text": final})
+    session.write([(*first, [partial])])
+    assert session.prepare() == []
+    session.commit()
+    session.write([(*first, final)])
+    assert session.prepare() == ["Keep bun.lock."]
+    session.commit()
+    assert session.prepare() == []
+
+
+@pytest.mark.parametrize("has_stop", [False, True])
+def test_cursor_native_worker_waits_until_the_response_digest_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_stop: bool
 ) -> None:
     session = NativeSession(tmp_path)
     event = {"conversation_id": "chat", "generation_id": "first", "status": "completed"}
@@ -267,8 +288,10 @@ def test_cursor_native_stop_worker_waits_until_the_response_digest_matches(
         "content": [{"type": "text", "text": "Let me check."}],
         "providerOptions": {"cursor": {"modelProviderMessageId": "first"}},
     }
-    finish_prompt(tmp_path, event)
-    record_response(tmp_path, {**event, "text": final})
+    receipt = record_response(tmp_path, {**event, "text": final})
+    if has_stop:
+        finish_prompt(tmp_path, event)
+        receipt = completed_receipt(tmp_path, event)
     session.write([(*first, [partial])])
     monkeypatch.setattr(CursorTranscriptSource, "native_session_path", lambda *_: session.store)
     observed = []
@@ -279,9 +302,8 @@ def test_cursor_native_stop_worker_waits_until_the_response_digest_matches(
         session.write([(*first, final)])
 
     monkeypatch.setattr("memu.hosts.cursor.submissions.time.sleep", flush)
-    receipt = completed_receipt(tmp_path, event)
     assert receipt is not None
-    wait_for_transcript(receipt, "chat", session_dir=str(tmp_path / "logs"))
+    assert wait_for_transcript(receipt, "chat", session_dir=str(tmp_path / "logs"))
     assert observed == ["waiting"]
     assert session.prepare() == ["Keep bun.lock."]
     session.commit()
@@ -301,7 +323,7 @@ def test_cursor_native_unknown_completion_does_not_block_newer_turn(tmp_path: Pa
     finish_prompt(tmp_path, {**event, "generation_id": "new"})
     assert session.prepare() == ["Use Bun."]
     session.commit()
-    finish_prompt(tmp_path, {**event, "generation_id": "unknown"})
+    record_response(tmp_path, {**event, "generation_id": "unknown", "text": unknown[3]})
     assert session.prepare() == []
 
 
@@ -470,13 +492,19 @@ def test_cursor_temporary_missing_native_store_does_not_replay_stale_export(tmp_
     assert session.prepare() == []
 
 
-def test_cursor_recovers_completed_history_after_native_prompt_compaction(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing_hook", ["response", "stop", None])
+def test_cursor_recovers_completed_history_after_native_prompt_compaction(
+    tmp_path: Path, missing_hook: str | None
+) -> None:
     session = NativeSession(tmp_path)
     first = ("first", 1796981240000, "Always run smoke tests.", "Keep the smoke-test rule.")
     second = ("second", 1796981240001, "Use Bun.", "Keep bun.lock.")
     session.write([first, second], compacted_rows=2)
-    session.complete("first", first[3])
-    session.complete("second", second[3])
+    for generation, _, _, answer in (first, second):
+        if missing_hook == "stop":
+            record_response(tmp_path, {"conversation_id": "chat", "generation_id": generation, "text": answer})
+        else:
+            session.complete(generation, answer if missing_hook is None else None)
 
     assert session.prepare() == ["Always run smoke tests.", "Use Bun."]
     assert "Keep the smoke-test rule." in (session.out / "1.jsonl").read_text()

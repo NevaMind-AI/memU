@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from memu.hosts.bridging import Layout, self_sessions
 from memu.hosts.cursor import submissions
-from memu.hosts.cursor.sessions import SESSION_DIR
+from memu.hosts.cursor.sessions import SESSION_DIR, CursorTranscriptSource
 from memu.hosts.hooks import admission, worker
 
 SESSION_ENV = "CURSOR_CONVERSATION_ID"
@@ -126,9 +126,12 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
             return 0
         base = Path(args.base_dir).expanduser()
         if event.get("hook_event_name") == "afterAgentResponse":
-            submissions.record_response(base, event)
-            print("{}")
-            return 0
+            receipt = submissions.record_response(base, event)
+            if receipt is None or CursorTranscriptSource(args.session_dir).native_session_path(conversation_id) is None:
+                print("{}")
+                return 0
+            args.completion_receipt = receipt
+            args.completion_session = conversation_id
         if event.get("hook_event_name") == "stop":
             try:
                 args.completion_receipt = submissions.finish_prompt(base, event) or submissions.completed_receipt(
@@ -147,7 +150,7 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
 
 
 def register(sub: Any) -> None:
-    parser = sub.add_parser("memorize-hook", help="Start background memory processing on Cursor stop/sessionEnd")
+    parser = sub.add_parser("memorize-hook", help="Start background memory processing on Cursor turn completion")
     parser.add_argument("--base-dir", default="~/.memu/hosts/cursor")
     parser.add_argument("--session-dir", default=SESSION_DIR)
     parser.set_defaults(handler=_cmd_memorize_hook)
@@ -171,9 +174,14 @@ def main() -> int:
     ):
         try:
             if args.completion_receipt is not None and args.completion_session:
-                submissions.wait_for_transcript(
+                ready = submissions.wait_for_transcript(
                     args.completion_receipt, args.completion_session, session_dir=args.session_dir
                 )
+                # A response can be followed by tools or by another response.
+                # Preserve the worker's cooldown for a confirmed reply.
+                if args.completion_receipt.suffix == ".response" and not ready:
+                    code = 0
+                    return code
             code = run(
                 SPEC,
                 [

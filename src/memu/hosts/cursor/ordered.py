@@ -50,6 +50,8 @@ class OrderedTurn:
     submitted_ms: int
     prompt: str
     output: tuple[dict[str, Any], ...]
+    saved_reply_digest: str | None = None
+    recovered_from_history: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,16 +217,17 @@ def supports_native_order(path: Path) -> bool | None:
     return True
 
 
-def _historical_reply(db: sqlite3.Connection, turn: _StoredTurn) -> tuple[dict[str, Any], ...]:
+def _text_step(db: sqlite3.Connection, ref: bytes) -> str:
+    fields = _fields(_blob(db, ref))
+    return _one(_fields(_one(fields, 1, bytes)), 1, bytes).decode() if 1 in fields else ""
+
+
+def _historical_reply(
+    db: sqlite3.Connection, earlier_steps: tuple[bytes, ...], final: str
+) -> tuple[dict[str, Any], ...]:
     """Read saved text steps for a turn outside the model's current context."""
-    steps = [_fields(_blob(db, ref)) for ref in turn.steps]
-    if not steps or 1 not in steps[-1]:
-        return ()
-    content = [
-        {"type": "text", "text": _one(_fields(_one(step, 1, bytes)), 1, bytes).decode()} for step in steps if 1 in step
-    ]
-    if not content[-1]["text"].strip():
-        return ()
+    texts = [_text_step(db, ref) for ref in earlier_steps]
+    content = [{"type": "text", "text": text} for text in [*texts, final] if text.strip()]
     return ({"role": "assistant", "content": content},)
 
 
@@ -234,11 +237,20 @@ def _read_snapshot(db: sqlite3.Connection, session_id: str) -> list[OrderedTurn]
     result = []
     for index, turn in enumerate(turns):
         output = tuple(outputs.get(turn.generation, []))
-        # The current turn can contain a partial answer. Only read saved
-        # text steps as a fallback for turns already in conversation history.
-        if index < historical_count and not _has_final_reply(output):
-            output = _historical_reply(db, turn) or output
-        result.append(OrderedTurn(turn.generation, turn.submitted_ms, turn.prompt, output))
+        saved_reply = _text_step(db, turn.steps[-1]) if turn.steps else ""
+        from_history = index < historical_count and not output and bool(saved_reply.strip())
+        if from_history:
+            output = _historical_reply(db, turn.steps[:-1], saved_reply)
+        result.append(
+            OrderedTurn(
+                turn.generation,
+                turn.submitted_ms,
+                turn.prompt,
+                output,
+                prompt_digest(saved_reply) if saved_reply.strip() else None,
+                from_history,
+            )
+        )
     return result
 
 
@@ -260,21 +272,39 @@ def _has_final_reply(output: tuple[dict[str, Any], ...]) -> bool:
     return "text" in kinds and "tool-call" not in kinds
 
 
-def native_reply_complete(turn: OrderedTurn, response_digest: str | None) -> bool:
+def native_reply_complete(turn: OrderedTurn, status: str | None, response_digest: str | None) -> bool:
+    if status in {"aborted", "error"}:
+        return False
     if not _has_final_reply(turn.output):
         return False
+    if turn.recovered_from_history:
+        # The compacted context no longer has the provider's final message.
+        # A response hook still identifies the independently saved final step.
+        if response_digest is not None:
+            return response_digest == turn.saved_reply_digest
+        return status == "completed"
     message = turn.output[-1]
     options = message.get("providerOptions")
     cursor = options.get("cursor") if isinstance(options, dict) else None
     provider_id = cursor.get("modelProviderMessageId") if isinstance(cursor, dict) else None
-    if response_digest is None:
-        return isinstance(provider_id, str) and bool(provider_id)
     reply = "\n".join(
         block["text"]
         for block in message["content"]
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
     )
-    return prompt_digest(reply) == response_digest
+    digest = prompt_digest(reply)
+    if response_digest is not None and digest != response_digest:
+        return False
+    if status == "completed" and response_digest is not None:
+        return True
+    # A provider identifier alone does not show that the saved text is
+    # complete. For a missing hook, compare the body to the saved turn step.
+    return (
+        (status == "completed" or response_digest is not None)
+        and isinstance(provider_id, str)
+        and bool(provider_id)
+        and digest == turn.saved_reply_digest
+    )
 
 
 def records_for_turn(turn: OrderedTurn) -> list[str]:

@@ -121,12 +121,15 @@ def finish_prompt(base: Path, event: dict[str, Any]) -> Path | None:
     return None
 
 
-def record_response(base: Path, event: dict[str, Any]) -> None:
+def record_response(base: Path, event: dict[str, Any]) -> Path | None:
     path = _pending_path(base, event)
     message = event.get("text")
     if path is not None and isinstance(message, str) and message.strip():
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write_receipt(path.with_suffix(".response"), {"sha256": prompt_digest(message)})
+        response = path.with_suffix(".response")
+        _write_receipt(response, {"sha256": prompt_digest(message), "generation_id": event["generation_id"]})
+        return response
+    return None
 
 
 def completed_receipt(base: Path, event: dict[str, Any]) -> Path | None:
@@ -182,14 +185,14 @@ def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
 
 def wait_for_transcript(
     path: Path, session_id: str, *, session_dir: str | None = None, timeout: float = _TRANSCRIPT_FLUSH_GRACE_SECONDS
-) -> None:
-    """Give a detached stop worker time to see a transcript still being flushed."""
+) -> bool:
+    """Wait briefly for the transcript to contain the confirmed reply."""
     try:
         receipt = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return
+        return False
     if not isinstance(receipt, dict):
-        return
+        return False
     deadline = time.monotonic() + timeout
     generation = receipt.get("generation_id")
     if isinstance(generation, str) and session_dir is not None:
@@ -197,19 +200,21 @@ def wait_for_transcript(
 
         native = CursorTranscriptSource(session_dir).native_session_path(session_id)
         if native is not None:
-            _wait_for_native(native, path, session_id, generation, deadline)
-            return
+            return _wait_for_native(native, path, session_id, generation, deadline)
     if not isinstance(receipt.get("prompt_sha256"), str):
-        return
+        return False
     while "turn" not in receipt and path.is_file():
         _bind_completed_turn(session_id, receipt)
         remaining = deadline - time.monotonic()
-        if "turn" in receipt or remaining <= 0:
-            return
+        if "turn" in receipt:
+            return True
+        if remaining <= 0:
+            return False
         time.sleep(min(0.05, remaining))
+    return "turn" in receipt
 
 
-def _wait_for_native(native: Path, path: Path, session_id: str, generation: str, deadline: float) -> None:
+def _wait_for_native(native: Path, path: Path, session_id: str, generation: str, deadline: float) -> bool:
     from memu.hosts.base import TranscriptReadError
     from memu.hosts.cursor.ordered import native_reply_complete, read_ordered_turns
 
@@ -217,15 +222,16 @@ def _wait_for_native(native: Path, path: Path, session_id: str, generation: str,
     while path.is_file():
         status, digest = native_completion(base, session_id, generation)
         if status in {"aborted", "error"}:
-            return
+            return False
         with contextlib.suppress(TranscriptReadError):
             turns = read_ordered_turns(native)
-            if any(turn.generation == generation and native_reply_complete(turn, digest) for turn in turns):
-                return
+            if any(turn.generation == generation and native_reply_complete(turn, status, digest) for turn in turns):
+                return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return
+            return False
         time.sleep(min(0.05, remaining))
+    return False
 
 
 def discard_delivered_receipts(base: Path, session_id: str, delivered: set[str]) -> None:
