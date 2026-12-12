@@ -16,11 +16,12 @@ from typing import Any
 from uuid import uuid4
 
 from memu.hosts.bridging import Layout, self_sessions
-from memu.hosts.cursor.sessions import SESSION_DIR
+from memu.hosts.cursor import submissions
+from memu.hosts.cursor.sessions import SESSION_DIR, CursorTranscriptSource
 from memu.hosts.hooks import admission, worker
 
 SESSION_ENV = "CURSOR_CONVERSATION_ID"
-_ALLOWED_EVENTS = frozenset({"stop", "sessionEnd"})
+_ALLOWED_EVENTS = frozenset({"afterAgentResponse", "stop", "sessionEnd"})
 
 
 @contextlib.contextmanager
@@ -75,6 +76,14 @@ def launch_background(args: argparse.Namespace) -> Path:
     layout = Layout.default("cursor", args.base_dir)
     layout.base.mkdir(parents=True, exist_ok=True)
     log_path = worker.new_log_path(layout.base).resolve()
+    completion_args = []
+    if receipt := getattr(args, "completion_receipt", None):
+        completion_args = [
+            "--completion-receipt",
+            str(receipt.resolve()),
+            "--completion-session",
+            args.completion_session,
+        ]
     subprocess.Popen(  # noqa: S603
         [
             sys.executable,
@@ -89,6 +98,7 @@ def launch_background(args: argparse.Namespace) -> Path:
             agent,
             "--log-path",
             str(log_path),
+            *completion_args,
         ],
         cwd=layout.base,
         env=dict(os.environ),
@@ -105,7 +115,7 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
     try:
         event = json.load(sys.stdin)
         if not isinstance(event, dict) or event.get("hook_event_name") not in _ALLOWED_EVENTS:
-            raise ValueError("Expected a Cursor stop or sessionEnd event")  # noqa: TRY003, TRY301
+            raise ValueError("Expected a Cursor response, stop, or sessionEnd event")  # noqa: TRY003, TRY301
         conversation_id = event.get("conversation_id")
         if (
             os.environ.get(self_sessions.BRIDGING_RUN_ENV, "").strip()
@@ -114,6 +124,22 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
         ):
             print("{}")
             return 0
+        base = Path(args.base_dir).expanduser()
+        if event.get("hook_event_name") == "afterAgentResponse":
+            receipt = submissions.record_response(base, event)
+            if receipt is None or CursorTranscriptSource(args.session_dir).native_session_path(conversation_id) is None:
+                print("{}")
+                return 0
+            args.completion_receipt = receipt
+            args.completion_session = conversation_id
+        if event.get("hook_event_name") == "stop":
+            try:
+                args.completion_receipt = submissions.finish_prompt(base, event) or submissions.completed_receipt(
+                    base, event
+                )
+                args.completion_session = conversation_id
+            except OSError as exc:
+                print(f"memU Cursor submission receipt failed: {exc}", file=sys.stderr)
         log_path = launch_background(args)
     except (OSError, ValueError, TypeError) as exc:
         print(f"memU Cursor memorize hook failed: {exc}", file=sys.stderr)
@@ -124,7 +150,7 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
 
 
 def register(sub: Any) -> None:
-    parser = sub.add_parser("memorize-hook", help="Start background memory processing on Cursor stop/sessionEnd")
+    parser = sub.add_parser("memorize-hook", help="Start background memory processing on Cursor turn completion")
     parser.add_argument("--base-dir", default="~/.memu/hosts/cursor")
     parser.add_argument("--session-dir", default=SESSION_DIR)
     parser.set_defaults(handler=_cmd_memorize_hook)
@@ -137,6 +163,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     for name in ("base-dir", "session-dir", "agent", "log-path"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--completion-receipt", type=Path)
+    parser.add_argument("--completion-session")
     args = parser.parse_args()
     code = 1
     with (
@@ -145,6 +173,15 @@ def main() -> int:
         contextlib.redirect_stderr(log),
     ):
         try:
+            if args.completion_receipt is not None and args.completion_session:
+                ready = submissions.wait_for_transcript(
+                    args.completion_receipt, args.completion_session, session_dir=args.session_dir
+                )
+                # A response can be followed by tools or by another response.
+                # Preserve the worker's cooldown for a confirmed reply.
+                if args.completion_receipt.suffix == ".response" and not ready:
+                    code = 0
+                    return code
             code = run(
                 SPEC,
                 [

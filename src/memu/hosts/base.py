@@ -55,6 +55,8 @@ class TranscriptRead:
     records: list[str]
     start: int
     cursor: dict[str, object]
+    checkpoint_only: bool = False
+    retry_later: bool = False
 
     @property
     def changed(self) -> bool:
@@ -72,6 +74,9 @@ class TranscriptSource(ABC):
 
     name: ClassVar[str]
     """Short host id. Names the binary (``memu-codex``) and scopes the cursor file."""
+
+    def bind_workspace(self, base: Path) -> None:  # noqa: B027
+        """Allow a source to read host-specific working state during prepare."""
 
     @abstractmethod
     def root(self) -> Path:
@@ -152,6 +157,10 @@ class TranscriptSource(ABC):
     def key(self, path: Path) -> str:
         """The cursor-file key for a session — its path relative to :meth:`root`."""
         return path.relative_to(self.root()).as_posix()
+
+    def previous_cursor(self, path: Path, manifest: dict[str, dict[str, object]]) -> dict[str, object] | None:
+        """Find the committed cursor, including any source-owned key migration."""
+        return manifest.get(self.key(path))
 
     def scan_region(self, path: Path) -> str:
         """The independently newest-first discovery region containing ``path``.

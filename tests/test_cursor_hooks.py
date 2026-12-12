@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -17,7 +18,7 @@ from memu.hosts import host_cli, installation
 from memu.hosts.base import RecordKind
 from memu.hosts.bridging import Layout, pipeline, self_sessions
 from memu.hosts.bridging.transcripts import prepare_transcripts
-from memu.hosts.cursor import cli, hook_install, memorize_hook, prompt_hook
+from memu.hosts.cursor import cli, hook_install, memorize_hook, prompt_hook, submissions
 from memu.hosts.cursor.sessions import CursorTranscriptSource
 
 
@@ -50,6 +51,7 @@ def test_cursor_hook_install_and_uninstall_preserve_unrelated_hooks(
     assert hook_install.owns(installed["hooks"]["beforeSubmitPrompt"][1], "prompt-hook")
     assert len(installed["hooks"]["stop"]) == 1
     assert hook_install.owns(installed["hooks"]["stop"][0], "memorize-hook")
+    assert hook_install.owns(installed["hooks"]["afterAgentResponse"][0], "memorize-hook")
     assert installed["hooks"]["afterFileEdit"] == [{"command": "node ~/.heyboss/cursor-hook.mjs"}]
     assert (cursor_home / "hooks.json.memu-backup").exists()
 
@@ -57,6 +59,7 @@ def test_cursor_hook_install_and_uninstall_preserve_unrelated_hooks(
     cleaned = json.loads(hooks_file.read_text(encoding="utf-8"))
     assert cleaned["hooks"]["beforeSubmitPrompt"] == [{"command": "node ~/.heyboss/cursor-hook.mjs"}]
     assert "stop" not in cleaned["hooks"]
+    assert "afterAgentResponse" not in cleaned["hooks"]
     assert cleaned["hooks"]["afterFileEdit"] == [{"command": "node ~/.heyboss/cursor-hook.mjs"}]
 
 
@@ -70,6 +73,118 @@ def test_cursor_recall_settings_respects_env(
     monkeypatch.setenv("MEMU_CURSOR_RECALL_SYNC", "true")
     assert cli.main(["recall-settings"]) == 0
     assert json.loads(capsys.readouterr().out) == {"recall_sync": True}
+
+
+@pytest.mark.parametrize("status", ["completed", "aborted", "error"])
+def test_cursor_hooks_confirm_user_submissions_even_when_recall_is_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    prompt = "Use the revised schedule."
+    transcript = tmp_path / "session.jsonl"
+    event = {"conversation_id": "session", "generation_id": "submit", "transcript_path": str(transcript)}
+    monkeypatch.delenv(self_sessions.BRIDGING_RUN_ENV, raising=False)
+    monkeypatch.setenv("MEMU_CURSOR_RECALL_SYNC", "false")
+    monkeypatch.setattr(memorize_hook, "launch_background", lambda _args: tmp_path / "unused.log")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                **event,
+                "hook_event_name": "beforeSubmitPrompt",
+                "prompt": prompt,
+            })
+        ),
+    )
+    assert cli.main(["prompt-hook", "--base-dir", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"continue": True}
+
+    [pending] = submissions.read_submissions(tmp_path, "session", transcript)
+    assert pending.path.suffix == ".pending"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, "hook_event_name": "stop", "status": status})))
+    assert cli.main(["memorize-hook", "--base-dir", str(tmp_path)]) == 0
+    confirmed = list(submissions.read_submissions(tmp_path, "session", transcript))
+    assert [(entry.path.suffix, entry.prompt) for entry in confirmed] == (
+        [(".json", submissions.prompt_digest(prompt))] if status == "completed" else []
+    )
+    assert list(submissions.read_submissions(tmp_path, "session", tmp_path / "other.jsonl")) == []
+
+
+def test_cursor_response_hook_schedules_native_processing_without_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(self_sessions.BRIDGING_RUN_ENV, raising=False)
+    monkeypatch.setattr(CursorTranscriptSource, "native_session_path", lambda *_: tmp_path / "session.sqlite")
+    event = {"conversation_id": "session", "generation_id": "submit", "text": "The release is Friday."}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, "hook_event_name": "afterAgentResponse"})))
+
+    def launch(args: argparse.Namespace) -> Path:
+        assert args.completion_session == "session"
+        assert args.completion_receipt.suffix == ".response"
+        return tmp_path / "worker.log"
+
+    monkeypatch.setattr(memorize_hook, "launch_background", launch)
+    assert cli.main(["memorize-hook", "--base-dir", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"log_path": str(tmp_path / "worker.log")}
+
+
+def test_cursor_stop_worker_waits_for_the_transcript_before_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "project" / "agent-transcripts" / "session" / "session.jsonl"
+    log.parent.mkdir(parents=True)
+    prompt = "Use the revised schedule."
+    user: dict[str, object] = {"role": "user", "message": {"content": prompt}}
+    partial: dict[str, object] = {"role": "assistant", "message": {"content": "I will check the schedule."}}
+    final: dict[str, object] = {"role": "assistant", "message": {"content": "The release is Friday."}}
+    end: dict[str, object] = {"type": "turn_ended", "status": "success"}
+    event = {"conversation_id": "session", "generation_id": "submit", "transcript_path": str(log)}
+    out, manifest, pending = (tmp_path / name for name in ("out", "manifest.json", "pending.json"))
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+
+    def write(*rows: dict[str, object]) -> None:
+        log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    write({"role": "user", "message": {"content": "The release is Monday."}}, partial, end)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    submissions.record_prompt(tmp_path, event, prompt)
+    write(user, partial)
+    receipt = submissions.finish_prompt(tmp_path, {**event, "status": "completed"})
+    assert receipt is not None
+
+    def flush(_delay: float) -> None:
+        write(user, partial, final, end)
+
+    def run(_spec: host_cli.HostSpec, _argv: list[str]) -> int:
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [
+            json.dumps(record) for record in (user, partial, final)
+        ]
+        return 0
+
+    monkeypatch.setattr(submissions.time, "sleep", flush)
+    monkeypatch.setattr(host_cli, "run", run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "worker",
+            "--base-dir",
+            str(tmp_path),
+            "--session-dir",
+            str(tmp_path),
+            "--agent",
+            "cursor-agent",
+            "--log-path",
+            str(tmp_path / "worker.log"),
+            "--completion-receipt",
+            str(receipt),
+            "--completion-session",
+            "session",
+        ],
+    )
+    assert memorize_hook.main() == 0
 
 
 def test_cursor_prompt_hook_returns_context_when_recall_sync_enabled(
