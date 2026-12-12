@@ -285,6 +285,9 @@ def _valid_host_doc(host: str, filename: str, text: str) -> bool:
     """Keep lifecycle guides compatible with the installed record entry point."""
     if not _valid_doc(text):
         return False
+    if filename == "BRIDGING_TASK.md" and host in {"pi", "hermes"}:
+        # An older prompt can silently commit an empty run after looking in the old jobs directory.
+        return f"/hosts/{host}/jobs/" not in text
     if filename == "UNINSTALL.md" and "<!-- memu-cleanup: owned-artifacts -->" not in text:
         return False
     if host == "codex" and filename in {"INSTALL.md", "UNINSTALL.md"}:

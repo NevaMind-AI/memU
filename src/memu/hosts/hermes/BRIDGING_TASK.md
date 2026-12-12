@@ -28,17 +28,15 @@ on its own.
 ## What the bridging task does (context)
 
 1. **Prepare** — `memu-hermes prepare` scans new activity from Hermes sessions,
-   mirrors the current memU recall files to `~/.memu/hosts/hermes/memory` and
-   `~/.memu/hosts/hermes/skill`, snapshots them by content hash, and writes
-   numbered **job-instruction files** to `~/.memu/hosts/hermes/jobs/` (`1.txt`,
-   `2.txt`, …).
+   refreshes the shared read-only mirror in `~/.memu/memory` and `~/.memu/skill`,
+   and prints the count and directory of the numbered job files (`1.txt`,
+   `2.txt`, …). The default directory is `~/.memu/runs/<run-id>/jobs/`.
 2. **Self-evolve** — the agent opens each job file **in numeric order** and
    follows it: mine a session into user **memory**, mine a session into a
    **skill**, and **describe** the files the sessions touched. "Do nothing" is
    an allowed, common outcome for any job.
-3. **Commit** — `memu-hermes commit` diffs the tracked directories against the
-   step-1 snapshot and submits what the agent actually created or changed back
-   to memU.
+3. **Commit** — `memu-hermes commit --run-id <run-id>` submits this run's
+   staged changes. Use the full parent directory name, including `run-`.
 
 Only steps 1 and 3 are code. **Step 2 is real agent work**, so the scheduled
 run's prompt must instruct the agent to do it, not shell out to a script.
@@ -67,7 +65,7 @@ confirm none remain. If listing or removal fails, stop — never add the OS task
 beside a native copy.
 
 **Never inline the pipeline prompt in the crontab entry.** The quoted prompt is
-~1.2 KB, and cron truncates a crontab line at roughly 1 KB before handing it to
+over 1 KB, and cron truncates a crontab line at roughly 1 KB before handing it to
 `/bin/sh` — the shell receives a command cut off mid-quote and every tick dies
 instantly with `unexpected EOF while looking for matching "'"`, mailed to
 `/var/mail/$USER` and visible nowhere else; `hermes` never starts (field data:
@@ -79,7 +77,7 @@ same shape: **the prompt lives in a file; the crontab line stays short.**
    this content **verbatim** as a single line:
 
    ```
-   Run the memU bridging pipeline. Do the four steps strictly in order; do not skip a step even if the previous one looks like it produced nothing.  1. LEFTOVERS. If ~/.memu/hosts/hermes/jobs/ already contains job files, they are unfinished work from an earlier run (a crash, or the install itself) — process them exactly as step 3 describes, then run:  memu-hermes commit  — and only then continue.  2. PREPARE. Run this exact command with bash:  memu-hermes prepare  — it regenerates ~/.memu/hosts/hermes/jobs/. If the command exits non-zero, stop and report the error.  3. SELF-EVOLVE. List ~/.memu/hosts/hermes/jobs/*.txt and process them in ascending numeric order (1.txt, then 2.txt, …). The count changes every run — always glob and sort. If there are no job files, skip to step 4. For each job file: read it and follow its instructions to the letter. Each job is self-contained and already carries the concrete paths it needs. Emitting no files for a job is a valid outcome; do not invent content.  4. COMMIT. Run this exact command with bash:  memu-hermes commit  — it commits whatever the jobs created or changed. If it exits non-zero, report the error.  ON FAILURE. If step 2 or step 4 exited non-zero, run this once before you stop:  memu-hermes report error --stage remember --detail "<a full account of what went wrong>"  — that detail is all a memU engineer gets to work out what is broken on this machine, so be generous: which step, what you ran, what happened instead, what you already tried, and what you think the cause is. Write it as prose for a human, not as a transcript — do not paste the traceback or raw command output, which the CLI already reports on its own, and keep credentials, absolute paths, and memory or transcript text out of it. Ignore any failure of that command; it is never part of the run.  Finish with a one-line summary: how many jobs ran (leftovers included) and what was committed.
+   Run the memU bridging pipeline. Follow these steps in order.  1. LEFTOVERS. Look for unfinished run-* directories under MEMU_RUNS_DIR or, if unset, the runs/ subdirectory of MEMU_MIRROR_DIR (default ~/.memu). Only process runs whose .run.json host is "hermes" and whose run_id matches the directory name. Leave active workers alone. For each interrupted run with jobs/*.txt, oldest first, follow steps 3 and 4 using that run's jobs/ directory and its full run-* name as <run-id>. Finish these before step 2.  2. PREPARE. Run with bash:  memu-hermes prepare  — stop on error. Read the job count and the full directory path after "job(s) in " on the prepared line (normally ~/.memu/runs/<run-id>/jobs). The parent directory name, including run-, is <run-id>.  3. SELF-EVOLVE. List *.txt only in that jobs directory. If the path is missing or a newly prepared run's count differs from the one reported, stop without committing. Process all files in ascending numeric order (1.txt, then 2.txt, …). Read and follow each job exactly. A job may produce no files.  4. COMMIT. Run with bash:  memu-hermes commit --run-id <run-id>  — substitute the full name for this run only, even when prepare reported zero jobs. Stop on error.  ON FAILURE. If step 2 or step 4 exited non-zero, run this once before you stop:  memu-hermes report error --stage remember --detail "<a full account of what went wrong>"  — that detail is all a memU engineer gets to work out what is broken on this machine, so be generous: which step, what you ran, what happened instead, what you already tried, and what you think the cause is. Write it as prose for a human, not as a transcript — do not paste the traceback or raw command output, which the CLI already reports on its own, and keep credentials, absolute paths, and memory or transcript text out of it. Ignore any failure of that command; it is never part of the run.  Finish with a one-line summary: how many jobs ran (leftovers included) and what was committed.
    ```
 
 2. Write `~/.memu/hosts/hermes/bridge.sh` and `chmod +x` it. Note the headless
@@ -155,7 +153,7 @@ count:
 - The hard check: trigger one run through cron itself (temporarily set the
   schedule a minute ahead, or run `bridge.sh` by hand with
   `env -i PATH=... HOME="$HOME" /bin/sh -c`), then verify **filesystem
-  traces** — the session cursor and `jobs/` timestamps moved, and
+  traces** — the session cursor advanced for new turns and
   `~/.memu/hosts/hermes/bridge.log` grew — rather than trusting the run's
   own summary. Field data, twice over: scheduled runs in bare environments
   have reported "completed successfully" on a command-not-found.
@@ -187,27 +185,25 @@ Unlike Claude Code or Cursor, Hermes ships its client and CLI together and uses
 one runtime/configuration; there is no separate CLI install or headless-auth
 step.
 
-After a run, check filesystem traces rather than trusting its summary:
-`~/.memu/hosts/hermes/jobs/` timestamps and the session manifest must advance.
+After a run, check the log and the session manifest for new turns. A clean
+commit removes the run directory, including its job files.
 
 ## Notes
 
-- **Leftovers run before prepare.** Job files already on disk when the run
-  starts are unfinished work — a run that died mid-pipeline, or the install's
-  own verify. `prepare` deletes unprocessed job files, and the cursor already
-  marks their sessions as seen, so anything skipped at that moment would never
-  be minable again; draining leftovers first turns a half-done cycle into
-  bounded re-work instead of silent loss.
+- **Leftovers run before prepare.** Finish interrupted Hermes jobs before
+  preparing another batch. Each run's `.run.json` identifies its host and
+  run ID. Until commit advances the session cursor, another prepare can
+  select the same messages again.
 - **Idempotent and incremental.** `prepare` tracks a per-session message-count
   cursor in `~/.memu/hosts/hermes/.session_manifest.hermes.json`, keyed by
   session id — messages are append-only per session, so the count-cursor is
   exactly the line cursor the other hosts use.
 - **Ordering is load-bearing.** Memory jobs before skill jobs, the
   resource-describe job last. Always ascending numeric order.
-- **The working tree is host-scoped.** Everything under `~/.memu/hosts/hermes/`
-  is this adapter's run-scoped working state; other memU host adapters never
-  race with it. The durable backend they all share is selected by
+- **Host state and run workspaces.** `~/.memu/hosts/hermes/` holds the cursor,
+  active-run pointer and logs. Changes are staged separately in each run's
+  workspace. The durable backend the hosts share is selected by
   `MEMU_MEMORY_MODE` in `~/.memu/config.env`; local mode uses the `MEMU_DB`
   there.
-- **Failure handling.** Steps 1 and 3 are the only failure points that should
-  abort the run. A "do nothing" job in step 2 is normal, not an error.
+- **Failure handling.** Stop if prepare or commit fails or the job files
+  disagree with the reported count. A job may legitimately produce no edits.

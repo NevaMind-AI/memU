@@ -311,9 +311,30 @@ def test_pipeline_prompt_is_verbatim_but_parameterized() -> None:
         assert label in cc
     assert "memu-claude-code prepare" in cc
     assert "memu-claude-code commit" in cc
-    assert "~/.memu/hosts/claude-code/jobs/" in cc
+    assert 'host is "claude-code"' in cc
     # The binary tracks the host — the one text serves every adapter.
     assert "memu-codex prepare" in prompt.bridging_pipeline_prompt(CODEX)
+
+
+@pytest.mark.parametrize("spec", [PI, HERMES])
+def test_scheduled_prompt_targets_the_prepared_run(
+    spec: HostSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MEMU_RUNS_DIR", raising=False)
+    monkeypatch.delenv("MEMU_MIRROR_DIR", raising=False)
+    layout = Layout.default(spec.host, tmp_path / ".memu" / "hosts" / spec.host)
+    workspace = layout.allocate_run()
+    scheduled = prompt.bridging_pipeline_prompt(spec)
+    leftovers, current = scheduled.split("2. PREPARE.")
+
+    # Runs share a root across hosts. Recover only this host's unfinished jobs.
+    assert workspace.meta_file.name in leftovers
+    assert f'host is "{spec.host}"' in leftovers
+    assert f"{spec.default_base_dir}/jobs/" not in scheduled
+    assert "job(s) in " in current
+    assert f"~/{workspace.jobs.relative_to(tmp_path).as_posix()}" in current.replace("<run-id>", workspace.run_id)
+    assert f"{spec.binary} commit --run-id <run-id>" in current
+    assert "ascending numeric order" in current
 
 
 # ---------------------------------------------------------------------------
@@ -437,6 +458,30 @@ def test_pi_pipeline_prompt_matches_the_bridging_doc() -> None:
         line.strip() for line in doc.splitlines() if line.strip().startswith("Run the memU bridging pipeline.")
     )
     assert doc_prompt == prompt.bridging_pipeline_prompt(PI)
+
+
+@pytest.mark.parametrize("spec", [PI, HERMES])
+def test_task_docs_reject_host_local_job_paths_from_server_and_cache(
+    spec: HostSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from importlib.resources import files
+
+    from memu.hosts import templates
+
+    filename = "BRIDGING_TASK.md"
+    embedded = (files(spec.package) / filename).read_text(encoding="utf-8")
+    stale = "{{task_name}} {{former_task_names}} {{all_task_names}}\n" + f"List {spec.default_base_dir}/jobs/*.txt"
+    monkeypatch.setattr(templates, "_docs_cache_dir", lambda _: tmp_path)
+    monkeypatch.setenv("MEMU_DOCS_BASE_URL", "https://example.test/docs")
+    monkeypatch.setattr(templates, "_get", lambda _: stale)
+    (tmp_path / filename).write_text(stale, encoding="utf-8")
+    assert templates.resolve_doc(spec.host, filename, embedded) == embedded
+
+    current = embedded + "\nUpdated schedule notes.\n"
+    monkeypatch.setattr(templates, "_get", lambda _: current)
+    assert templates.resolve_doc(spec.host, filename, embedded) == current
+    monkeypatch.setattr(templates, "_get", lambda _: None)
+    assert templates.resolve_doc(spec.host, filename, embedded) == current
 
 
 @pytest.mark.parametrize("pkg", ["hermes", "pi"])
