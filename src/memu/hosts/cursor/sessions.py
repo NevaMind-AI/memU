@@ -27,8 +27,20 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
-from memu.hosts.cursor.ordered import OrderedTurn, read_ordered_turns, records_for_turn, supports_native_order
-from memu.hosts.cursor.submissions import Submission, discard_delivered_receipts, read_submissions, receipt_sessions
+from memu.hosts.cursor.ordered import (
+    OrderedTurn,
+    native_reply_complete,
+    read_ordered_turns,
+    records_for_turn,
+    supports_native_order,
+)
+from memu.hosts.cursor.submissions import (
+    Submission,
+    discard_delivered_receipts,
+    native_completion,
+    read_submissions,
+    receipt_sessions,
+)
 from memu.hosts.cursor.turns import (
     NS_PER_MINUTE,
     Turn,
@@ -625,6 +637,12 @@ class CursorTranscriptSource(TranscriptSource):
     def bind_workspace(self, base: Path) -> None:
         self._submissions_base = base
 
+    def native_session_path(self, session_id: str) -> Path | None:
+        if Path(session_id).name != session_id or session_id in {"", ".."}:
+            return None
+        paths = (root / "sessions" / session_id / "session.sqlite" for root in self._native_roots)
+        return next((path for path in paths if path.is_file() and supports_native_order(path) is True), None)
+
     def exists(self) -> bool:
         return (
             any((root / "sessions").is_dir() for root in self._native_roots)
@@ -918,12 +936,54 @@ class CursorTranscriptSource(TranscriptSource):
         ]
         return matches[0] if len(matches) == 1 else None
 
+    def _ready_native_reply(self, session_id: str, turn: OrderedTurn) -> tuple[list[str], bool]:
+        if self._submissions_base is None:
+            return [], False
+        status, digest = native_completion(self._submissions_base, session_id, turn.generation)
+        if status in {"aborted", "error"}:
+            return [], True
+        if status == "completed" and native_reply_complete(turn, digest):
+            return records_for_turn(turn), True
+        return [], False
+
+    def _native_batches(
+        self, session_id: str, turns: list[OrderedTurn], seen: set[str], ignored: set[str], boundary: int
+    ) -> tuple[list[tuple[OrderedTurn, list[str]]], bool]:
+        anchor = max(
+            (index for index, turn in enumerate(turns) if turn.submitted_ms == boundary and turn.generation in seen),
+            default=len(turns),
+        )
+        batches: list[tuple[OrderedTurn, list[str]]] = []
+        retry_later = False
+        for index, turn in sorted(enumerate(turns), key=lambda item: item[1].submitted_ms):
+            if turn.submitted_ms < boundary:
+                seen.add(turn.generation)
+            if (
+                turn.generation in seen
+                or turn.generation in ignored
+                or (turn.submitted_ms == boundary and index <= anchor)
+            ):
+                continue
+            batch, settled = self._ready_native_reply(session_id, turn)
+            if not settled:
+                retry_later = True
+                continue
+            if batch:
+                seen.add(turn.generation)
+                batches.append((turn, batch))
+            else:
+                # A cancelled turn must not move the tie-break boundary for
+                # a still-pending turn with the same submission timestamp.
+                ignored.add(turn.generation)
+        return batches, retry_later
+
     def _read_native(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
         turns = read_ordered_turns(path)
         checkpoint = previous or {}
         seen = _checkpoint_set(checkpoint, "native_seen")
-        if self._submissions_base is not None and seen:
-            discard_delivered_receipts(self._submissions_base, path.parent.name, seen)
+        ignored = _checkpoint_set(checkpoint, "native_ignored")
+        if self._submissions_base is not None and (seen or ignored):
+            discard_delivered_receipts(self._submissions_base, path.parent.name, seen | ignored)
         latest = _checkpoint_int(checkpoint, "native_through_ms", 0)
         export_anchor = checkpoint.get("native_export_anchor")
         if "native_through_ms" not in checkpoint and _checkpoint_int(checkpoint, "lines", 0):
@@ -939,29 +999,23 @@ class CursorTranscriptSource(TranscriptSource):
                 if turn.submitted_ms < latest or (turn.submitted_ms == latest and index <= migration_index)
             )
 
-        boundary = latest
-        anchor = max(
-            (index for index, turn in enumerate(turns) if turn.submitted_ms == boundary and turn.generation in seen),
-            default=len(turns),
-        )
-        records = []
-        for index, turn in sorted(enumerate(turns), key=lambda item: item[1].submitted_ms):
-            if turn.submitted_ms < boundary:
-                seen.add(turn.generation)
-            if turn.generation in seen:
-                continue
-            if turn.submitted_ms == boundary and index <= anchor:
-                continue
-            if batch := records_for_turn(turn):
-                seen.add(turn.generation)
-                latest = turn.submitted_ms
-                export_anchor = _exchange_fingerprint(prompt_digest(turn.prompt), batch)
-                records.extend(batch)
+        batches, retry_later = self._native_batches(path.parent.name, turns, seen, ignored, latest)
+        records = [record for _, batch in batches for record in batch]
+        if batches:
+            last, batch = batches[-1]
+            latest = last.submitted_ms
+            export_anchor = _exchange_fingerprint(prompt_digest(last.prompt), batch)
         cursor: dict[str, object] = {"native_through_ms": latest, "native_seen": sorted(seen)}
+        if ignored:
+            cursor["native_ignored"] = sorted(ignored)
         if export_anchor is not None:
             cursor["native_export_anchor"] = export_anchor
         return TranscriptRead(
-            records, 0, cursor, checkpoint_only=not records and any(checkpoint.get(k) != v for k, v in cursor.items())
+            records,
+            0,
+            cursor,
+            checkpoint_only=not records and any(checkpoint.get(k) != v for k, v in cursor.items()),
+            retry_later=retry_later,
         )
 
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:

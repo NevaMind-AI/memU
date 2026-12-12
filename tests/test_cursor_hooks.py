@@ -50,6 +50,7 @@ def test_cursor_hook_install_and_uninstall_preserve_unrelated_hooks(
     assert hook_install.owns(installed["hooks"]["beforeSubmitPrompt"][1], "prompt-hook")
     assert len(installed["hooks"]["stop"]) == 1
     assert hook_install.owns(installed["hooks"]["stop"][0], "memorize-hook")
+    assert hook_install.owns(installed["hooks"]["afterAgentResponse"][0], "memorize-hook")
     assert installed["hooks"]["afterFileEdit"] == [{"command": "node ~/.heyboss/cursor-hook.mjs"}]
     assert (cursor_home / "hooks.json.memu-backup").exists()
 
@@ -57,6 +58,7 @@ def test_cursor_hook_install_and_uninstall_preserve_unrelated_hooks(
     cleaned = json.loads(hooks_file.read_text(encoding="utf-8"))
     assert cleaned["hooks"]["beforeSubmitPrompt"] == [{"command": "node ~/.heyboss/cursor-hook.mjs"}]
     assert "stop" not in cleaned["hooks"]
+    assert "afterAgentResponse" not in cleaned["hooks"]
     assert cleaned["hooks"]["afterFileEdit"] == [{"command": "node ~/.heyboss/cursor-hook.mjs"}]
 
 

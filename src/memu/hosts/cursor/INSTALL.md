@@ -13,8 +13,9 @@ For a new backend, pass the user's configuration using `--backend cloud
 settings. See `memu-cursor install --help`. Use `--language zh` if requested.
 
 The CLI verifies `cursor-agent` (`--version`), configures and verifies the
-backend, registers `beforeSubmitPrompt` retrieval and `stop` background
-memorization hooks (`--output-format stream-json`) in `~/.cursor/hooks.json`,
+backend, registers `beforeSubmitPrompt` retrieval, `afterAgentResponse`
+reply verification, and `stop` background memorization hooks
+(`--output-format stream-json`) in `~/.cursor/hooks.json`,
 and reads them back (reading both `cursor-agent` transcripts and Cursor IDE
 Composer `state.vscdb`). Stop on a nonzero exit and report its diagnostic. On
 success, start a new Cursor session (signed in to Cursor IDE or via

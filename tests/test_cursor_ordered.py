@@ -11,6 +11,7 @@ import pytest
 
 from memu.hosts.bridging.transcripts import prepare_transcripts
 from memu.hosts.cursor.sessions import CursorTranscriptSource
+from memu.hosts.cursor.submissions import completed_receipt, finish_prompt, record_response, wait_for_transcript
 from memu.hosts.cursor.turns import prompt_digest
 
 
@@ -29,6 +30,7 @@ def _field(key: int, value: bytes) -> bytes:
 
 class NativeSession:
     def __init__(self, root: Path) -> None:
+        self.base = root
         self.store = root / "daemon" / "sessions" / "chat" / "session.sqlite"
         self.store.parent.mkdir(parents=True)
         with sqlite3.connect(self.store) as db:
@@ -39,7 +41,13 @@ class NativeSession:
         self.out = root / "out"
         self.manifest = root / "manifest"
         self.pending = root / "pending"
-        self.source = CursorTranscriptSource(root / "logs", daemon_root=root / "daemon")
+        self.source = CursorTranscriptSource(root / "logs", daemon_root=root / "daemon", submissions_base=root)
+
+    def complete(self, generation: str, text: str | None = None) -> None:
+        event = {"conversation_id": "chat", "generation_id": generation}
+        if text is not None:
+            record_response(self.base, {**event, "text": text})
+        finish_prompt(self.base, {**event, "status": "completed"})
 
     @staticmethod
     def _put(db: sqlite3.Connection, value: bytes) -> bytes:
@@ -72,7 +80,11 @@ class NativeSession:
                     "providerOptions": {"cursor": {"requestId": generation}},
                 })
                 if isinstance(answer, str):
-                    body.append({"role": "assistant", "content": [{"type": "text", "text": answer}]})
+                    body.append({
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": answer}],
+                        "providerOptions": {"cursor": {"modelProviderMessageId": generation}},
+                    })
                 elif isinstance(answer, list):
                     body.extend(answer)
             for index, message in enumerate(body):
@@ -107,7 +119,9 @@ class NativeSession:
 
 
 @pytest.mark.parametrize("late_at_end", [False, True])
-def test_cursor_uses_native_order_without_hooks_and_allows_a_new_revision(tmp_path: Path, late_at_end: bool) -> None:
+def test_cursor_uses_native_order_without_submit_hooks_and_allows_a_new_revision(
+    tmp_path: Path, late_at_end: bool
+) -> None:
     session = NativeSession(tmp_path)
     initial = ("init", 1796981240000, "Use npm.", "Use npm.")
     old = ("old", 1796981240001, "Use pnpm.", "Use pnpm.")
@@ -117,9 +131,11 @@ def test_cursor_uses_native_order_without_hooks_and_allows_a_new_revision(tmp_pa
     # A duplicate JSONL mirror must not start an independent memory job.
     session.export.write_text(json.dumps({"role": "user", "message": {"content": "Stale duplicate"}}) + "\n")
     session.write([initial])
+    session.complete("init")
     assert session.prepare() == ["Use npm."]
     session.commit()
     session.write([(*old[:3], None), correction])
+    session.complete("bun")
     assert session.prepare(0) == []
     session.commit()
     assert session.prepare() == ["Use Bun."]
@@ -127,9 +143,11 @@ def test_cursor_uses_native_order_without_hooks_and_allows_a_new_revision(tmp_pa
     session.commit()
 
     session.write([correction, old] if late_at_end else [old, correction])
+    session.complete("old")
     assert session.prepare() == []
     session.commit()
     session.write([reverted])
+    session.complete("revert")
     assert session.prepare() == ["Use pnpm."]
     session.commit()
     assert session.prepare() == []
@@ -149,6 +167,7 @@ def test_cursor_migrates_a_verified_export_without_reprocessing_known_history(tm
     session.commit()
     session.source = native_source
     session.write([initial, unread])
+    session.complete("new")
     assert session.prepare() == ["Use Bun."]
     session.commit()
     assert session.prepare() == []
@@ -174,6 +193,7 @@ def test_cursor_native_tool_round_does_not_mark_the_reply_as_read(tmp_path: Path
     session.write([
         (*identity, [*partial, {"role": "assistant", "content": [{"type": "text", "text": "Keep bun.lock."}]}])
     ])
+    session.complete("current", "Keep bun.lock.")
     assert session.prepare() == ["Check the lockfile."]
     assert "Keep bun.lock." in (session.out / "1.jsonl").read_text()
     assert '"tool_use"' in (session.out / "1_full.jsonl").read_text()
@@ -188,12 +208,122 @@ def test_cursor_native_removes_receipt_only_after_cursor_is_committed(tmp_path: 
     receipt.parent.mkdir(parents=True)
     receipt.write_text("{}")
     session.write([("done", 1796981240000, "Use Bun.", "Use Bun.")])
+    session.complete("done")
     assert session.prepare() == ["Use Bun."]
     assert session.prepare() == ["Use Bun."]
     assert receipt.is_file()
     session.commit()
     assert session.prepare() == []
     assert not receipt.exists()
+
+
+@pytest.mark.parametrize("window", ["ide", "agent"])
+@pytest.mark.parametrize("status", ["aborted", "error"])
+def test_cursor_native_skips_cancelled_reply_with_saved_text(tmp_path: Path, window: str, status: str) -> None:
+    session = NativeSession(tmp_path)
+    session.source.bind_workspace(tmp_path)
+    event = {
+        "conversation_id": "chat",
+        "generation_id": "stopped",
+        "transcript_path": str(session.export) if window == "ide" else None,
+    }
+    stopped = ("stopped", 1796981240000, "Restore the old preference.", "I was about to restore it…")
+    finish_prompt(tmp_path, {**event, "status": status})
+    session.write([stopped])
+    assert session.prepare() == []
+    session.commit()
+    session.write([stopped, ("next", 1796981240001, "Keep the newest preference.", "Will do.")])
+    finish_prompt(tmp_path, {**event, "generation_id": "next", "status": "completed"})
+    assert session.prepare() == ["Keep the newest preference."]
+    session.commit()
+    assert session.prepare() == []
+
+
+def test_cursor_native_early_stop_waits_for_the_saved_final_reply(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    session.source.bind_workspace(tmp_path)
+    event = {"conversation_id": "chat", "generation_id": "first", "status": "completed"}
+    first = ("first", 1796981240000, "Keep bun.lock.")
+    partial: dict[str, object] = {"role": "assistant", "content": [{"type": "text", "text": "Let me check."}]}
+    finish_prompt(tmp_path, event)
+    session.write([(*first, [partial])])
+    assert session.prepare() == []
+    session.commit()
+    session.write([(*first, "Keep bun.lock as the standing rule.")])
+    assert session.prepare() == ["Keep bun.lock."]
+    session.commit()
+    assert session.prepare() == []
+
+
+def test_cursor_native_stop_worker_waits_until_the_response_digest_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = NativeSession(tmp_path)
+    event = {"conversation_id": "chat", "generation_id": "first", "status": "completed"}
+    first = ("first", 1796981240000, "Keep bun.lock.")
+    final = "Keep bun.lock as the standing rule."
+    partial: dict[str, object] = {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "Let me check."}],
+        "providerOptions": {"cursor": {"modelProviderMessageId": "first"}},
+    }
+    finish_prompt(tmp_path, event)
+    record_response(tmp_path, {**event, "text": final})
+    session.write([(*first, [partial])])
+    monkeypatch.setattr(CursorTranscriptSource, "native_session_path", lambda *_: session.store)
+    observed = []
+
+    def flush(_delay: float) -> None:
+        assert session.prepare() == []
+        observed.append("waiting")
+        session.write([(*first, final)])
+
+    monkeypatch.setattr("memu.hosts.cursor.submissions.time.sleep", flush)
+    receipt = completed_receipt(tmp_path, event)
+    assert receipt is not None
+    wait_for_transcript(receipt, "chat", session_dir=str(tmp_path / "logs"))
+    assert observed == ["waiting"]
+    assert session.prepare() == ["Keep bun.lock."]
+    session.commit()
+    assert session.prepare() == []
+
+
+def test_cursor_native_unknown_completion_does_not_block_newer_turn(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    session.source.bind_workspace(tmp_path)
+    event = {"conversation_id": "chat", "status": "completed"}
+    unknown = ("unknown", 1796981240000, "Restore pnpm.", "This could be a partial reply.")
+    newest = ("new", 1796981240001, "Use Bun.", "Bun is the final default.")
+    session.write([unknown])
+    assert session.prepare() == []
+    session.commit()
+    session.write([unknown, newest])
+    finish_prompt(tmp_path, {**event, "generation_id": "new"})
+    assert session.prepare() == ["Use Bun."]
+    session.commit()
+    finish_prompt(tmp_path, {**event, "generation_id": "unknown"})
+    assert session.prepare() == []
+
+
+def test_cursor_native_cancelled_turn_does_not_advance_the_same_millisecond_boundary(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    stamp = 1796981240000
+    original = ("original", stamp, "Use npm.", "OK.")
+    waiting = ("waiting", stamp, "Use Bun.", "Bun is the new default.")
+    cancelled = ("cancelled", stamp, "Restore pnpm.", "Checking…")
+    session.write([original])
+    session.complete("original")
+    assert session.prepare() == ["Use npm."]
+    session.commit()
+
+    session.write([original, waiting, cancelled])
+    finish_prompt(tmp_path, {"conversation_id": "chat", "generation_id": "cancelled", "status": "aborted"})
+    assert session.prepare() == []
+    session.commit()
+    session.complete("waiting")
+    assert session.prepare() == ["Use Bun."]
+    session.commit()
+    assert session.prepare() == []
 
 
 def _export(*turns: tuple[str, str]) -> str:
@@ -239,6 +369,7 @@ def test_cursor_upgrade_does_not_drop_new_submission_with_identical_prompt(tmp_p
     export_key = session.export.relative_to(tmp_path / "logs").as_posix()
     session.manifest.write_text(json.dumps({export_key: {"lines": 2}}))
     session.write([("init", 1796981240000, *first), ("new", 1796981240001, *unread)])
+    session.complete("new")
     assert session.prepare() == ["Keep the default."]
     assert "Use Bun." in (session.out / "1.jsonl").read_text()
     assert "Use npm." not in (session.out / "1.jsonl").read_text()
@@ -253,6 +384,7 @@ def test_cursor_can_resume_legacy_export_and_switch_back_without_duplicates(tmp_
     native_next = ("Keep the lockfile.", "Keep pnpm-lock.yaml.")
     session.export.write_text(_export(first))
     session.write([("init", 1796981240000, *first)])
+    session.complete("init")
     assert session.prepare() == ["Use Bun."]
     session.commit()
 
@@ -270,6 +402,7 @@ def test_cursor_can_resume_legacy_export_and_switch_back_without_duplicates(tmp_
         ("legacy", 1796981240001, *legacy_next),
         ("new", 1796981240002, *native_next),
     ])
+    session.complete("new")
     assert session.prepare() == ["Keep the lockfile."]
     assert "Switch to pnpm." not in (session.out / "1.jsonl").read_text()
     session.commit()
@@ -279,6 +412,7 @@ def test_cursor_can_resume_legacy_export_and_switch_back_without_duplicates(tmp_
 def test_cursor_waits_for_an_unmatched_native_handoff_without_hiding_other_chats(tmp_path: Path) -> None:
     session = NativeSession(tmp_path)
     session.write([("init", 1796981240000, "Use Bun.", "Use Bun.")])
+    session.complete("init")
     assert session.prepare() == ["Use Bun."]
     session.commit()
     old_export = session.export.parent.parent / "other" / "other.jsonl"
@@ -303,6 +437,7 @@ def test_cursor_migration_preserves_unread_turn_with_same_native_timestamp(tmp_p
     key = session.export.relative_to(tmp_path / "logs").as_posix()
     session.manifest.write_text(json.dumps({key: {"lines": 2}}))
     session.write([("init", 1796981240000, *first), ("new", 1796981240000, *unread)])
+    session.complete("new")
     assert session.prepare() == ["Keep the lockfile."]
     session.commit()
     assert session.prepare() == []
@@ -313,6 +448,7 @@ def test_cursor_temporary_missing_native_store_does_not_replay_stale_export(tmp_
     head = ("Use Bun.", "Use Bun.")
     stale = ("Use pnpm.", "Use pnpm.")
     session.write([("latest", 1796981240001, *head)])
+    session.complete("latest")
     assert session.prepare() == ["Use Bun."]
     session.commit()
     saved = session.manifest.read_text()
@@ -339,6 +475,8 @@ def test_cursor_recovers_completed_history_after_native_prompt_compaction(tmp_pa
     first = ("first", 1796981240000, "Always run smoke tests.", "Keep the smoke-test rule.")
     second = ("second", 1796981240001, "Use Bun.", "Keep bun.lock.")
     session.write([first, second], compacted_rows=2)
+    session.complete("first", first[3])
+    session.complete("second", second[3])
 
     assert session.prepare() == ["Always run smoke tests.", "Use Bun."]
     assert "Keep the smoke-test rule." in (session.out / "1.jsonl").read_text()

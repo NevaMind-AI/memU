@@ -18,6 +18,8 @@ The installation guide configures a bridging task to process session history usi
 
 For supported local Cursor sessions, memU follows the saved conversation's submission order across the IDE and Agents Window. The two windows can show the same conversation, which is processed once.
 
+For native sessions, memU waits for a successful stop and a complete saved reply. Cancelled or failed turns are skipped, and a turn without completion evidence does not stop later confirmed turns from being processed. Rerun the Cursor install command after upgrading to register the response hook.
+
 ## Activate and verify {#verify}
 
 ```sh

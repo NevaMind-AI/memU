@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Never, TypeVar
 
 from memu.hosts.base import TranscriptReadError
+from memu.hosts.cursor.turns import prompt_digest
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _Field = TypeVar("_Field", bytes, int)
@@ -257,6 +258,23 @@ def _has_final_reply(output: tuple[dict[str, Any], ...]) -> bool:
         return False
     kinds = {block.get("type") for block in output[-1].get("content", []) if isinstance(block, dict)}
     return "text" in kinds and "tool-call" not in kinds
+
+
+def native_reply_complete(turn: OrderedTurn, response_digest: str | None) -> bool:
+    if not _has_final_reply(turn.output):
+        return False
+    message = turn.output[-1]
+    options = message.get("providerOptions")
+    cursor = options.get("cursor") if isinstance(options, dict) else None
+    provider_id = cursor.get("modelProviderMessageId") if isinstance(cursor, dict) else None
+    if response_digest is None:
+        return isinstance(provider_id, str) and bool(provider_id)
+    reply = "\n".join(
+        block["text"]
+        for block in message["content"]
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+    )
+    return prompt_digest(reply) == response_digest
 
 
 def records_for_turn(turn: OrderedTurn) -> list[str]:

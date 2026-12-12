@@ -17,6 +17,7 @@ from memu.hosts.cursor.turns import NS_PER_MINUTE, match_submission_identity, pr
 
 logger = logging.getLogger(__name__)
 _TRANSCRIPT_FLUSH_GRACE_SECONDS = 3.0
+_TERMINAL_STATUSES = ("aborted", "error", "completed")
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,11 @@ def finish_prompt(base: Path, event: dict[str, Any]) -> Path | None:
     path = _pending_path(base, event)
     if path is None:
         return None
-    if event.get("status") != "completed":
+    status = event.get("status")
+    if status in _TERMINAL_STATUSES:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_receipt(path.with_suffix(f".{status}"), {"generation_id": event["generation_id"]})
+    if status != "completed":
         path.unlink(missing_ok=True)
         return None
     with contextlib.suppress(FileNotFoundError):
@@ -108,11 +113,43 @@ def finish_prompt(base: Path, event: dict[str, Any]) -> Path | None:
             logger.warning("invalid Cursor submission receipt: %s", path)
             return None
         _bind_completed_turn(event["conversation_id"], receipt)
+        receipt["generation_id"] = event["generation_id"]
         completed = path.with_suffix(".json")
         _write_receipt(completed, receipt)
         path.unlink(missing_ok=True)
         return completed
     return None
+
+
+def record_response(base: Path, event: dict[str, Any]) -> None:
+    path = _pending_path(base, event)
+    message = event.get("text")
+    if path is not None and isinstance(message, str) and message.strip():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_receipt(path.with_suffix(".response"), {"sha256": prompt_digest(message)})
+
+
+def completed_receipt(base: Path, event: dict[str, Any]) -> Path | None:
+    path = _pending_path(base, event)
+    return path.with_suffix(".completed") if path is not None and event.get("status") == "completed" else None
+
+
+def native_completion(base: Path, session_id: str, generation: str) -> tuple[str | None, str | None]:
+    directory = _session_dir(base, session_id)
+    key = prompt_digest(generation)
+    status = next((status for status in _TERMINAL_STATUSES if (directory / f"{key}.{status}").is_file()), None)
+    digest = None
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        receipt = json.loads((directory / f"{key}.response").read_text(encoding="utf-8"))
+        digest = receipt.get("sha256")
+    # Receipts created before terminal status files were introduced were
+    # written only after a successful stop.
+    if status is None:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            legacy = json.loads((directory / f"{key}.json").read_text(encoding="utf-8"))
+            if isinstance(legacy.get("prompt_sha256"), str):
+                status = "completed"
+    return status, digest if isinstance(digest, str) else None
 
 
 def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
@@ -143,15 +180,27 @@ def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
         receipt["turn"] = turn.key
 
 
-def wait_for_transcript(path: Path, session_id: str, *, timeout: float = _TRANSCRIPT_FLUSH_GRACE_SECONDS) -> None:
+def wait_for_transcript(
+    path: Path, session_id: str, *, session_dir: str | None = None, timeout: float = _TRANSCRIPT_FLUSH_GRACE_SECONDS
+) -> None:
     """Give a detached stop worker time to see a transcript still being flushed."""
     try:
         receipt = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    if not isinstance(receipt, dict) or not isinstance(receipt.get("prompt_sha256"), str):
+    if not isinstance(receipt, dict):
         return
     deadline = time.monotonic() + timeout
+    generation = receipt.get("generation_id")
+    if isinstance(generation, str) and session_dir is not None:
+        from memu.hosts.cursor.sessions import CursorTranscriptSource
+
+        native = CursorTranscriptSource(session_dir).native_session_path(session_id)
+        if native is not None:
+            _wait_for_native(native, path, session_id, generation, deadline)
+            return
+    if not isinstance(receipt.get("prompt_sha256"), str):
+        return
     while "turn" not in receipt and path.is_file():
         _bind_completed_turn(session_id, receipt)
         remaining = deadline - time.monotonic()
@@ -160,11 +209,30 @@ def wait_for_transcript(path: Path, session_id: str, *, timeout: float = _TRANSC
         time.sleep(min(0.05, remaining))
 
 
+def _wait_for_native(native: Path, path: Path, session_id: str, generation: str, deadline: float) -> None:
+    from memu.hosts.base import TranscriptReadError
+    from memu.hosts.cursor.ordered import native_reply_complete, read_ordered_turns
+
+    base = path.parents[2]
+    while path.is_file():
+        status, digest = native_completion(base, session_id, generation)
+        if status in {"aborted", "error"}:
+            return
+        with contextlib.suppress(TranscriptReadError):
+            turns = read_ordered_turns(native)
+            if any(turn.generation == generation and native_reply_complete(turn, digest) for turn in turns):
+                return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.05, remaining))
+
+
 def discard_delivered_receipts(base: Path, session_id: str, delivered: set[str]) -> None:
     """Remove completed receipts whose generations have a durable native cursor."""
     keys = {prompt_digest(generation) for generation in delivered}
-    for path in _session_dir(base, session_id).glob("*.json"):
-        if path.stem in keys:
+    for path in _session_dir(base, session_id).glob("*"):
+        if path.stem in keys and path.suffix in {".json", ".response", ".completed", ".aborted", ".error"}:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
 

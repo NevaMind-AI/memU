@@ -21,7 +21,7 @@ from memu.hosts.cursor.sessions import SESSION_DIR
 from memu.hosts.hooks import admission, worker
 
 SESSION_ENV = "CURSOR_CONVERSATION_ID"
-_ALLOWED_EVENTS = frozenset({"stop", "sessionEnd"})
+_ALLOWED_EVENTS = frozenset({"afterAgentResponse", "stop", "sessionEnd"})
 
 
 @contextlib.contextmanager
@@ -115,7 +115,7 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
     try:
         event = json.load(sys.stdin)
         if not isinstance(event, dict) or event.get("hook_event_name") not in _ALLOWED_EVENTS:
-            raise ValueError("Expected a Cursor stop or sessionEnd event")  # noqa: TRY003, TRY301
+            raise ValueError("Expected a Cursor response, stop, or sessionEnd event")  # noqa: TRY003, TRY301
         conversation_id = event.get("conversation_id")
         if (
             os.environ.get(self_sessions.BRIDGING_RUN_ENV, "").strip()
@@ -124,9 +124,16 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
         ):
             print("{}")
             return 0
+        base = Path(args.base_dir).expanduser()
+        if event.get("hook_event_name") == "afterAgentResponse":
+            submissions.record_response(base, event)
+            print("{}")
+            return 0
         if event.get("hook_event_name") == "stop":
             try:
-                args.completion_receipt = submissions.finish_prompt(Path(args.base_dir).expanduser(), event)
+                args.completion_receipt = submissions.finish_prompt(base, event) or submissions.completed_receipt(
+                    base, event
+                )
                 args.completion_session = conversation_id
             except OSError as exc:
                 print(f"memU Cursor submission receipt failed: {exc}", file=sys.stderr)
@@ -164,7 +171,9 @@ def main() -> int:
     ):
         try:
             if args.completion_receipt is not None and args.completion_session:
-                submissions.wait_for_transcript(args.completion_receipt, args.completion_session)
+                submissions.wait_for_transcript(
+                    args.completion_receipt, args.completion_session, session_dir=args.session_dir
+                )
             code = run(
                 SPEC,
                 [
