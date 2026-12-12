@@ -33,7 +33,8 @@ import sys
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_hermes_record
 
 # Historical plugin deliveries remain excluded when mining existing sessions.
 DELIVERY_PATTERN = re.compile(
@@ -165,6 +166,9 @@ class HermesTranscriptSource(TranscriptSource):
             row["content"] = DELIVERY_PATTERN.sub("", content).strip()
             return json.dumps(row, ensure_ascii=False)
         return record
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_hermes_record(clean, track)
 
     def timestamp(self, record: str) -> str | None:
         """Hermes stamps rows with epoch seconds; the cursor file wants a string."""
