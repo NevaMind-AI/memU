@@ -18,7 +18,8 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_workbuddy_record
 
 SESSION_DIR = "~/.workbuddy/projects"
 
@@ -47,6 +48,9 @@ class WorkBuddyTranscriptSource(TranscriptSource):
 
     def root(self) -> Path:
         return self._root
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_workbuddy_record(clean, track)
 
     def classify(self, record: str) -> RecordKind:
         try:

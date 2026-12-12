@@ -17,17 +17,21 @@ logger = logging.getLogger(__name__)
 
 
 def _split(source: TranscriptSource, path: Path, records: list[str]) -> tuple[list[str], list[str]]:
-    """Partition records into (conversation only, conversation + tool calls)."""
+    """Partition records into (conversation only, conversation + bounded tool calls)."""
     messages: list[str] = []
     full: list[str] = []
     for record in records:
         kind = source.classify(record)
         if kind is RecordKind.MESSAGE:
             clean = source.sanitize(path, record)
-            messages.append(clean)
-            full.append(clean)
+            if memory_line := source.project_track(clean, "memory"):
+                messages.append(memory_line)
+            if skill_line := source.project_track(clean, "skill"):
+                full.append(skill_line)
         elif kind is RecordKind.TOOL:
-            full.append(source.sanitize(path, record))
+            clean = source.sanitize(path, record)
+            if skill_line := source.project_track(clean, "skill"):
+                full.append(skill_line)
     return messages, full
 
 

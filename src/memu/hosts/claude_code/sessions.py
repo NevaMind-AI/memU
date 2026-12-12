@@ -17,7 +17,8 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_message_envelope
 from memu.hosts.claude_records import classify_claude_record
 
 SESSION_DIR = "~/.claude/projects"
@@ -120,3 +121,6 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
                     changed = True
 
         return json.dumps(entry, ensure_ascii=False) if changed else record
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_message_envelope(clean, track)
