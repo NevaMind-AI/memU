@@ -145,6 +145,7 @@ extracted = 0.58
 | `hosts.{pi,cursor,openclaw,workbuddy}.recall_sync` | `MEMU_{PI,CURSOR,OPENCLAW,WORKBUDDY}_RECALL_SYNC` |
 | `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
 | —（工作区路径） | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR`（覆盖共享镜像根目录 `~/.memu` 与按次暂存根目录 `~/.memu/runs`） |
+| —（批处理时长预算） | `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS`（多批流式微提交的软耗时上限，单位秒，默认 `1200`） |
 
 使用 TOML 原生布尔值、数值和数组。空的 `sources.docs` / `sources.templates` 禁用远程刷新；空的 `telemetry.base_url` 禁用事件投递。旧别名 `MEMU_LLM_PROVIDER` 仍可读取；新配置使用 `embedding.provider`。
 
