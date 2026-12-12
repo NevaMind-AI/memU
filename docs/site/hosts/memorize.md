@@ -67,6 +67,14 @@ Memorization runs asynchronously and independently of [Retrieval and injection](
 
 Worker sessions record their own IDs and are excluded from future `prepare` scans so memorization never mines itself. Because processing happens out of band, a message from the current turn is not guaranteed to be searchable immediately.
 
+## Long and compacted sessions {#long-sessions}
+
+Upstream host harnesses can compact long conversations (e.g., Pi `compaction`, Claude Code `compact_boundary`) or accumulate megabytes of base64 screenshots and bulky tool outputs inside a single session log. To prevent worker context overflow and tool read truncation during `prepare -> self-evolve -> commit`:
+
+- **Track-aware dehydration**: `memory` transcripts (`<idx>.jsonl`) keep conversational prose only—stripping `thinking` traces, embedded tool payloads, binary/base64 media, and transport wrapper tags—while `skill` transcripts (`<idx>_full.jsonl`) strip `thinking` and binary media and head+tail bound large tool inputs/outputs.
+- **Budgeted windowing and delimiters**: Oversized session deltas are split along upstream compaction boundaries first (whenever a window overflows) and user-turn boundaries second (`~32 KB` memory / `~45 KB` skill per window), staging `partial: true` cursors so unfinished split sessions continue in the next cycle even behind newer sessions. Small single-window chats (`<= 16 KB` memory and `<= 20 KB` skill) are coalesced up to 6 per group with `{"memu_boundary": "session_start", ...}` delimiters, and mid-session or post-compaction continuations attach a bounded read-only grounding section in job instructions without polluting `<idx>.jsonl`.
+- **Job-group cap (`--max-jobs`)**: `--max-jobs` (default `10`) bounds the number of prepared output pairs per run (up to `2 * max_jobs + 1` job instruction files, i.e., `21` by default) rather than raw source session count—so one run can pack up to `60` small sessions via coalescing, or advance the leading `10` prefix windows of an oversized session while leaving the tail staged via `partial: true`.
+
 ## Benchmarks {#benchmark}
 
 We test these extraction rules on [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) across mixed coding, music, and story conversations:

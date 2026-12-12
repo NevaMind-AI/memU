@@ -34,6 +34,9 @@ from memu.hosts.bridging.recall_files import (
 from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
 from memu.hosts.bridging.transcripts import prepare_transcripts
 
+# Caps prepared `<idx>.jsonl` / `<idx>_full.jsonl` output groups per run (at most
+# `2 * MAX_JOBS + 1` instruction `.txt` files), NOT raw source session count:
+# small sessions coalesce (up to 6 per group) while oversized sessions split.
 MAX_JOBS = 10
 
 
@@ -110,6 +113,8 @@ async def prepare_run(
             max_jobs=max_jobs,
             pending_path=layout.session_manifest_pending,
             skip_sessions=skip_sessions,
+            coalesce_small_sessions=True,
+            include_prior_context=True,
         )
 
         # Refresh only the shared read-only mirror (never the run's write dirs)

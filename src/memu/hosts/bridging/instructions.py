@@ -8,6 +8,7 @@ carries the concrete paths it needs, so the agent does no path reasoning.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from memu.hosts.bridging.recall_files import read_recall_file_metadata
@@ -33,7 +34,17 @@ The transcript (the user/assistant messages of the session) is at:
 
     {input_path}
 
-Read it with `bash` (e.g. `cat`).
+Read it with `bash` (e.g. `cat`). Transcript files may include structured JSON
+boundary markers (every line remains valid JSONL):
+- `{{"memu_boundary": "prior_context_readonly", ...}}`: read-only background
+  context from earlier in the same session. Use it ONLY to resolve references,
+  pronouns, or topic scope; never extract memories from this prologue.
+- `{{"memu_boundary": "session_start", ...}}`: separates short sessions coalesced
+  into one file. Evaluate each segment independently under the strict no-op gate
+  and keep each session's stances/workspaces distinct.
+- `{{"memu_boundary": "window_start", ...}}`: identifies one bounded window
+  (`part: "k/N"`) of a longer session. Mine durable signals in this slice rather
+  than over-compressing or skipping content.
 
 ## Step 1 — inspect the existing memory index first
 
@@ -147,7 +158,10 @@ is at:
 
     {input_path}
 
-Read it with `bash` (e.g. `cat`).
+Read it with `bash` (e.g. `cat`). Treat any `{{"memu_boundary": "prior_context_readonly", ...}}`
+prologue as read-only background context — never extract skills or log touched
+file paths from it — and evaluate each `{{"memu_boundary": "session_start", ...}}`
+segment independently.
 
 ## Step 1 — read what already exists
 
@@ -268,6 +282,27 @@ def _format_memory_index(memory_dir: Path) -> str:
     return "\n".join(lines)
 
 
+def _load_prior_contexts(session_dir: Path) -> dict[int, str]:
+    """Load optional per-output read-only prior context from ``.windows.json``."""
+    meta_path = session_dir / ".windows.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    contexts: dict[int, str] = {}
+    for key, entries in raw.items():
+        if not str(key).isdigit() or not isinstance(entries, list) or not entries:
+            continue
+        first = entries[0]
+        if isinstance(first, dict) and isinstance(first.get("prior_context"), str) and first["prior_context"].strip():
+            contexts[int(key)] = first["prior_context"]
+    return contexts
+
+
 def prepare_instruction_jobs(
     job_dir: Path,
     session_dir: Path,
@@ -305,6 +340,7 @@ def prepare_instruction_jobs(
         stale.unlink()
 
     memory_index = _format_memory_index(resolved_read_memory)
+    prior_contexts = _load_prior_contexts(session_dir)
 
     for idx in range(1, num_sessions + 1):
         instruction = memory_template.format(
@@ -313,6 +349,13 @@ def prepare_instruction_jobs(
             track_dir=memory_dir,
             write_dir=memory_dir,
         )
+        if prior := prior_contexts.get(idx):
+            instruction += (
+                "\n## Read-only prior context (grounding only — do NOT mine)\n\n"
+                "This background context is read-only from earlier in the same session. Use it ONLY to "
+                "resolve references or topic scope; never extract memories from this block:\n\n"
+                f"```jsonl\n{prior}\n```\n"
+            )
         instruction += (
             "\n## Existing memory index (snapshot at prepare)\n\n"
             "Inspect this lightweight index (`path | name | chars | [updated_at |] description`) first instead of "
@@ -339,4 +382,11 @@ def prepare_instruction_jobs(
             write_dir=skill_dir,
             resource_log=resource_log,
         )
+        if prior := prior_contexts.get(idx):
+            instruction += (
+                "\n## Read-only prior context (grounding only — do NOT mine)\n\n"
+                "This background context is read-only from earlier in the same session. Never extract skills "
+                "or log file paths from this block:\n\n"
+                f"```jsonl\n{prior}\n```\n"
+            )
         (job_dir / f"{num_sessions + idx}.txt").write_text(instruction, encoding="utf-8")
