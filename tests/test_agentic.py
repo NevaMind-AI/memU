@@ -134,6 +134,23 @@ async def test_progressive_retrieve_ranks_all_three_layers(service: MemoryServic
     assert [r["url"] for r in result["resources"]] == ["/workspace/notes.md"]
 
 
+@pytest.mark.parametrize(
+    "line",
+    ["#1234 add a decaf coffee option", "#coffee notes", "- #1234 coffee", "####### coffee"],
+)
+async def test_memory_hash_prefixes_are_searchable_but_headings_are_not(service: MemoryService, line: str) -> None:
+    content = f"# Notes\n##\tcoffee heading\n###### Last level\n###\n{line}"
+    result = await service.commit_results(recall_files=[{"name": "notes", "content": content}])
+    record = result["recall_files"][0]
+    assert record["content"] == content
+    stored = service.database.recall_file_segment_repo.list_segments_for_file(record["id"])
+    assert [segment.text for segment in stored] == [line]
+
+    hits = await service.progressive_retrieve("coffee")
+    assert [segment["text"] for segment in hits["segments"]] == [line]
+    assert [file["name"] for file in hits["files"]] == ["notes"]
+
+
 async def test_recommit_updates_content_and_segments(service: MemoryService) -> None:
     await _seed(service)
     await service.commit_results(

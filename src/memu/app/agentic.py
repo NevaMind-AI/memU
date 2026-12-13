@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -689,7 +690,9 @@ class AgenticMixin:
         texts: list[str] = []
         for line in (content or "").split("\n"):
             stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            # ATX headings require one to six hashes followed by a space,
+            # a tab or the end of the line. Issue numbers and tags are text.
+            if not stripped or re.match(r"^#{1,6}(?:[ \t]|$)", stripped):
                 continue
             texts.append(stripped)
         return list(dict.fromkeys(texts))
