@@ -26,6 +26,22 @@ TOOL_OUTPUT_TAIL = 600
 TOOL_ARG_FIELD_LIMIT = 600
 TOOL_ARG_JSON_LIMIT = 1000
 _INLINE_OMIT_MIN_DATA_CHARS = 128
+_ANCHOR_ARG_KEYS = frozenset({
+    "call_id",
+    "cmd",
+    "command",
+    "file",
+    "file_path",
+    "filename",
+    "filepath",
+    "path",
+    "pattern",
+    "query",
+    "session_id",
+    "target_file",
+    "uri",
+    "url",
+})
 
 _TRANSPORT_WRAPPER_RE = re.compile(
     r"<(task-notification|system-reminder|system_reminder|hook_prompt|attached_files|environment_details|additional_data)\b[^>]*>.*?</\1>",
@@ -110,7 +126,22 @@ def _is_binary_media_block(block: dict[str, Any]) -> bool:
     )
 
 
-def compact_tool_mapping(mapping: Any, *, field_limit: int = TOOL_ARG_FIELD_LIMIT) -> tuple[Any, bool]:
+def _compact_arg_string_value(value: str, field_limit: int) -> tuple[str, bool]:
+    if field_limit <= 0:
+        if len(value) > 40:
+            return f"[truncated {len(value)} chars]", True
+        return value, False
+    head = min(400, max(1, (field_limit * 2) // 3))
+    tail = min(150, max(0, field_limit - head - 25))
+    return truncate_head_tail(value, limit=field_limit, head=head, tail=tail)
+
+
+def compact_tool_mapping(
+    mapping: Any,
+    *,
+    field_limit: int = TOOL_ARG_FIELD_LIMIT,
+    preserve_anchors: bool = True,
+) -> tuple[Any, bool]:
     """Compact oversized string values inside tool arguments/inputs (preserving paths & keys)."""
     if isinstance(mapping, str):
         return truncate_head_tail(mapping, limit=TOOL_ARG_JSON_LIMIT, head=600, tail=250)
@@ -119,13 +150,18 @@ def compact_tool_mapping(mapping: Any, *, field_limit: int = TOOL_ARG_FIELD_LIMI
     changed = False
     out: dict[str, Any] = {}
     for key, value in mapping.items():
+        effective_limit = TOOL_ARG_FIELD_LIMIT if (preserve_anchors and key in _ANCHOR_ARG_KEYS) else field_limit
         trimmed: Any
         if isinstance(value, str):
-            trimmed, did_trim = truncate_head_tail(value, limit=field_limit, head=400, tail=150)
+            trimmed, did_trim = _compact_arg_string_value(value, effective_limit)
         elif isinstance(value, dict):
-            trimmed, did_trim = compact_tool_mapping(value, field_limit=field_limit)
+            trimmed, did_trim = compact_tool_mapping(
+                value, field_limit=effective_limit, preserve_anchors=preserve_anchors
+            )
         elif isinstance(value, list):
-            trimmed, did_trim = _compact_json_list(value, field_limit=field_limit)
+            trimmed, did_trim = _compact_json_list(
+                value, field_limit=effective_limit, preserve_anchors=preserve_anchors
+            )
         else:
             trimmed, did_trim = value, False
         out[key] = trimmed
@@ -133,15 +169,20 @@ def compact_tool_mapping(mapping: Any, *, field_limit: int = TOOL_ARG_FIELD_LIMI
     return (out if changed else mapping), changed
 
 
-def _compact_json_list(values: list[Any], *, field_limit: int) -> tuple[list[Any], bool]:
+def _compact_json_list(
+    values: list[Any],
+    *,
+    field_limit: int,
+    preserve_anchors: bool = True,
+) -> tuple[list[Any], bool]:
     changed = False
     out: list[Any] = []
     for item in values:
         trimmed: Any
         if isinstance(item, str):
-            trimmed, did_trim = truncate_head_tail(item, limit=field_limit, head=400, tail=150)
+            trimmed, did_trim = _compact_arg_string_value(item, field_limit)
         elif isinstance(item, dict):
-            trimmed, did_trim = compact_tool_mapping(item, field_limit=field_limit)
+            trimmed, did_trim = compact_tool_mapping(item, field_limit=field_limit, preserve_anchors=preserve_anchors)
         else:
             trimmed, did_trim = item, False
         out.append(trimmed)
@@ -172,19 +213,38 @@ def compact_tool_content(value: Any) -> tuple[Any, bool]:
     return (out if changed else value), changed
 
 
+def _compact_parsed_args(parsed: Any) -> str | None:
+    if not isinstance(parsed, (dict, list)):
+        return None
+    last_dict: dict[str, Any] | None = None
+    for limit in (TOOL_ARG_FIELD_LIMIT, 200, 80, 0):
+        compacted, _ = compact_tool_mapping(parsed, field_limit=limit, preserve_anchors=True)
+        if isinstance(compacted, (dict, list)):
+            serialized = json.dumps(compacted, ensure_ascii=False)
+            if len(serialized) <= TOOL_ARG_JSON_LIMIT:
+                return serialized
+            if isinstance(compacted, dict):
+                last_dict = compacted
+    if last_dict is not None:
+        anchored = {k: v for k, v in last_dict.items() if k in _ANCHOR_ARG_KEYS}
+        if anchored:
+            anchored["_truncated"] = True
+            serialized = json.dumps(anchored, ensure_ascii=False)
+            if len(serialized) <= TOOL_ARG_JSON_LIMIT:
+                return serialized
+    return None
+
+
 def compact_tool_arguments_string(raw: str) -> tuple[str, bool]:
-    """Compact oversized JSON-encoded tool arguments while keeping valid JSON when possible."""
+    """Compact oversized JSON-encoded tool arguments while keeping valid JSON and anchors."""
     if len(raw) <= TOOL_ARG_JSON_LIMIT:
         return raw, False
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
         return truncate_head_tail(raw, limit=TOOL_ARG_JSON_LIMIT, head=600, tail=250)
-    compacted, changed = compact_tool_mapping(parsed)
-    if isinstance(compacted, (dict, list)):
-        serialized = json.dumps(compacted, ensure_ascii=False)
-        if len(serialized) <= TOOL_ARG_JSON_LIMIT:
-            return serialized, changed or serialized != raw
+    if (serialized := _compact_parsed_args(parsed)) is not None:
+        return serialized, serialized != raw
     return truncate_head_tail(raw, limit=TOOL_ARG_JSON_LIMIT, head=600, tail=250)
 
 

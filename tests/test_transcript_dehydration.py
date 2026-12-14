@@ -395,6 +395,47 @@ def test_dehydrate_edge_cases() -> None:
     assert project_message_envelope(short_img_line, "memory") is None
 
 
+def test_compact_tool_arguments_string_preserves_anchor_fields_and_skips_wrapper_only_sessions(
+    tmp_path: pathlib.Path,
+) -> None:
+    raw_edit = json.dumps({
+        "old_string": "A" * 800,
+        "file_path": "src/memu/database/sqlite/db.py",
+        "new_string": "B" * 800,
+    })
+    compacted, changed = compact_tool_arguments_string(raw_edit)
+    assert changed is True
+    assert len(compacted) <= 1000
+    parsed = json.loads(compacted)
+    assert parsed["file_path"] == "src/memu/database/sqlite/db.py"
+    assert "[truncated " in parsed["old_string"] and "[truncated " in parsed["new_string"]
+
+    # Many bulky extra keys still fall back to anchor-preserving JSON rather than mid-string slicing
+    many_fields = {f"blob_{i}": "Z" * 120 for i in range(15)}
+    many_fields["file_path"] = "src/keep_me.py"
+    many_comp, did_compact = compact_tool_arguments_string(json.dumps(many_fields))
+    assert did_compact is True and len(many_comp) <= 1000
+    assert json.loads(many_comp)["file_path"] == "src/keep_me.py"
+
+    # Wrapper-only sessions produce empty tracks on both sides -> recorded in pending cursor, zero jobs emitted
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    (claude_dir / "noise.jsonl").write_text(
+        _line({
+            "type": "user",
+            "timestamp": "2026-10-01T00:00:00Z",
+            "message": {"role": "user", "content": "<task-notification><status>ok</status></task-notification>"},
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    pending = tmp_path / "pending.json"
+    assert prepare_transcripts(ClaudeCodeTranscriptSource(claude_dir), out, tmp_path / "m.json", 1, pending) == 0
+    assert list(out.glob("*.jsonl")) == []
+    assert "noise.jsonl" in json.loads(pending.read_text(encoding="utf-8"))
+
+
 def test_claude_desktop_and_cowork_and_cursor_composer_project_tracks(tmp_path: pathlib.Path) -> None:
     code_dir = tmp_path / "code"
     code_dir.mkdir()
