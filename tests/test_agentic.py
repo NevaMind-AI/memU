@@ -8,6 +8,7 @@ network is involved. This is the service's whole public surface.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 from memu.app import MemoryService
 from memu.app.memorize import lifecycle
 from memu.app.memorize.input import MemorizeInput, MessageInput
+from memu.env import database_config
 from memu.hosts.base import RecordKind, TranscriptSource
 from memu.hosts.bridging import Layout, pipeline
 from memu.hosts.bridging.manifest import diff_tracked
@@ -57,6 +59,22 @@ def service(request: pytest.FixtureRequest, tmp_path: Any) -> MemoryService:
     if request.param == "inmemory":
         return make_service({"metadata_store": {"provider": "inmemory"}})
     return make_service({"metadata_store": {"provider": "sqlite", "dsn": f"sqlite:///{tmp_path}/memu.sqlite3"}})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows filenames cannot contain '?'")
+async def test_sqlite_question_mark_paths_stay_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    paths = [Path("notes?personal.db"), tmp_path / "notes?work.db", Path("folder?#%41 中文") / "notes.db"]
+    for i, path in enumerate(paths):
+        store = make_service(database_config(str(path)))
+        await store.commit_results(recall_files=[{"name": "note", "track": "memory", "content": f"version {i}"}])
+
+    for i, path in enumerate(paths):
+        assert path.is_file()
+        reopened = make_service(database_config(str(path)))
+        listed = await reopened.list_all_recall_files()
+        assert [row["content"] for row in listed["recall_files"]] == [f"version {i}"]
+    assert not Path("notes").exists()
 
 
 async def _seed(service: MemoryService) -> dict[str, Any]:

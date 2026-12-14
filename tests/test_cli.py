@@ -49,6 +49,8 @@ def test_database_config_dispatch(tmp_path: pathlib.Path) -> None:
     # the store in two. INSTALL.md's example MEMU_DB is exactly this shape.
     url = database_config("sqlite:////Users/x/.memu/memu.sqlite3")
     assert url["metadata_store"]["dsn"] == "sqlite:////Users/x/.memu/memu.sqlite3"
+    uri = "sqlite:///file:notes.db?mode=ro&uri=true"
+    assert database_config(uri)["metadata_store"]["dsn"] == uri
 
 
 def test_commit_missing_payload_exits_2(capsys: pytest.CaptureFixture[str]) -> None:

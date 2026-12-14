@@ -153,7 +153,10 @@ def database_config(db: str) -> dict[str, Any]:
         return {"metadata_store": {"provider": "sqlite", "dsn": db}}
     path = Path(db).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    return {"metadata_store": {"provider": "sqlite", "dsn": f"sqlite:///{path}"}}
+    # SQLAlchemy treats '?' as a query delimiter. SQLite URI mode decodes
+    # the escaped path after SQLAlchemy has parsed the URL.
+    dsn = f"sqlite:///{path.absolute().as_uri()}?uri=true" if "?" in str(path) else f"sqlite:///{path}"
+    return {"metadata_store": {"provider": "sqlite", "dsn": dsn}}
 
 
 def embedding_provider() -> str:
