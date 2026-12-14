@@ -11,6 +11,7 @@ and files written by a run that died before commit stay committable.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 from typing import Any
 
@@ -219,6 +220,45 @@ async def test_commit_promotes_the_cursor_exactly_once(rig) -> None:
     assert json.loads(layout.session_manifest.read_text())["s1.jsonl"]["lines"] == 2
 
     assert await prepare(source, layout, verify_command="x verify-resources") == 0, "after promotion the batch is spent"
+
+
+async def test_retry_tracked_sessions_deferred_by_job_limit(rig) -> None:
+    source, layout, _ = rig
+    logs = [source.root() / f"s{i}.jsonl" for i in range(1, 12)]
+    for path in logs:
+        path.write_text('{"content":"baseline"}\n', encoding="utf-8")
+    assert await prepare(source, layout, verify_command="verify", max_jobs=11) == 11
+    await commit(layout)
+
+    for i, path in enumerate(logs):
+        with path.open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"content": path.stem}) + "\n")
+        os.utime(path, (1000 + i, 1000 + i))
+    assert await prepare(source, layout, verify_command="verify") == 10
+    assert json.loads((layout.sessions / "1.jsonl").read_text()) == {"content": "s2"}
+    await commit(layout)
+    promoted = layout.session_manifest.read_bytes()
+    assert json.loads(promoted)["s1.jsonl"]["lines"] == 1
+
+    # A retry without a commit must offer the same slice, even past the early stop.
+    for _ in range(2):
+        assert await prepare(source, layout, verify_command="verify") == 1
+        assert json.loads((layout.sessions / "1.jsonl").read_text()) == {"content": "s1"}
+        assert layout.session_manifest.read_bytes() == promoted
+    await commit(layout)
+    assert json.loads(layout.session_manifest.read_text())["s1.jsonl"] == {"lines": 2, "last_timestamp": None}
+    assert await prepare(source, layout, verify_command="verify") == 0
+
+
+async def test_first_run_does_not_queue_untracked_history(rig) -> None:
+    source, layout, _ = rig
+    old = source.root() / "old.jsonl"
+    old.write_text('{"content":"before installation"}\n', encoding="utf-8")
+    os.utime(old, (1, 1))
+    assert await prepare(source, layout, verify_command="verify", max_jobs=1) == 1
+    await commit(layout)
+    assert set(json.loads(layout.session_manifest.read_text())) == {"s1.jsonl"}
+    assert await prepare(source, layout, verify_command="verify") == 0
 
 
 async def test_files_from_a_died_run_stay_committable(rig) -> None:

@@ -19,6 +19,8 @@ Extraction applies a strict **no-op gate** so transient chatter does not pollute
 
 Claude Code's generated compaction summaries are skipped during `prepare`. New messages after a summary remain eligible for memorization.
 
+`prepare` selects the most recently updated sessions first, up to `--max-jobs` (default 10). If a session already has a committed cursor and the limit leaves its new turns out, a later run with room picks them up from that cursor. Older sessions left out on the first run are not queued for backfill.
+
 ## Index, naming, and splitting {#organization}
 
 During `prepare`, memory jobs receive a compact snapshot index (`path | name | chars | [updated_at |] description`, capped at 200 entries) from the shared read mirror instead of preloading every file body or writing an extra index file into `memory/`:

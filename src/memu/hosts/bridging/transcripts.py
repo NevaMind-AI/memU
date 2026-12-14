@@ -51,9 +51,10 @@ def prepare_transcripts(
     Scans the host's sessions newest-first, asking each source to interpret its
     promoted cursor at ``manifest_path``. Append-only sources use a line count;
     sources with rewrite generations can invalidate that offset. The first
-    already-seen session with no new records ends the scan — older sessions cannot
-    hold newer activity. Sessions whose new records are all ``OTHER`` are staged as
-    seen but do not consume job capacity. The latest ``max_jobs`` sessions with
+    unchanged session ends the normal scan of its region. Tracked sessions
+    deferred by the job limit remain eligible past that point. Sessions with
+    only new ``OTHER`` records are staged as seen without using job capacity.
+    The latest ``max_jobs`` sessions with
     mineable records are written oldest-first as ``<idx>.jsonl`` (conversation)
     and ``<idx>_full.jsonl`` (conversation plus tool calls), with ``idx`` from 1.
 
@@ -78,12 +79,11 @@ def prepare_transcripts(
     stopped_regions: set[str] = set()
     for path in source.discover():
         region = source.scan_region(path)
-        if region in stopped_regions:
-            continue
-        if source.session_id(path) in skip:
-            continue
         key = source.key(path)
         previous = manifest.get(key)
+        deferred = previous is not None and previous.get("deferred") is True
+        if (region in stopped_regions and not deferred) or source.session_id(path) in skip:
+            continue
 
         try:
             read = source.read_incremental(path, previous)
@@ -96,8 +96,11 @@ def prepare_transcripts(
             observed[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
         elif read.changed and len(pending) < max_jobs:
             pending.append((path, key, read))
-        elif not read.changed and previous is not None:
-            # Already recorded and unchanged; older sessions in this region cannot be newer.
+        elif read.changed and previous is not None:
+            # Keep the committed offset for retry without queuing untracked history (#500).
+            observed[key] = {**previous, "deferred": True}
+        elif previous is not None:
+            previous.pop("deferred", None)
             stopped_regions.add(region)
 
     # Keep the latest max_jobs, then emit oldest-first so idx counts up with mtime.
