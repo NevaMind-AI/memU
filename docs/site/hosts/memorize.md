@@ -17,6 +17,8 @@ Extraction applies a strict **no-op gate** so transient chatter does not pollute
 - Brief 1–2 turn objective lookups (factual Q&A, syntax/API checks, plot or background trivia) and routine execution with no personal stance, pushback, premise correction, personal experience, or reusable constraint are skipped—even when the conversation mentions an entity already in memory.
 - Missing files on disk do not delete stored memories. Clearing an existing memory requires keeping its frontmatter `name`/`description`, setting `empty: true`, and leaving the body blank; `commit` removes the stale empty marker and cleared mirror.
 
+Claude Code's generated compaction summaries are skipped during `prepare`. New messages after a summary remain eligible for memorization.
+
 ## Index, naming, and splitting {#organization}
 
 During `prepare`, memory jobs receive a compact snapshot index (`path | name | chars | [updated_at |] description`, capped at 200 entries) from the shared read mirror instead of preloading every file body or writing an extra index file into `memory/`:
