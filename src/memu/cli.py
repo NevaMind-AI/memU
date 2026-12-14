@@ -41,7 +41,7 @@ from memu.app.memorize.lifecycle import (
     commit_memorize,
     prepare_memorize,
 )
-from memu.env import build_agentic_memory_backend_from_env, embedding_provider, env
+from memu.env import build_agentic_memory_backend_from_env, embedding_profile, embedding_provider, env, memory_mode
 from memu.hosts.bridging.resources import verify_resource_log
 
 MEMORIZE_WORKSPACE = "~/.memu/developer"
@@ -85,7 +85,8 @@ def _add_common_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _build_backend(args: argparse.Namespace) -> AgenticMemoryBackend:
-    profile: dict[str, Any] = {"provider": args.provider}
+    profile: dict[str, Any] = embedding_profile() if memory_mode() == "local" else {}
+    profile["provider"] = args.provider
     if args.embed_model:
         profile["embed_model"] = args.embed_model
     if args.base_url:

@@ -86,6 +86,8 @@ api_key = "ollama"
 
 memU 会将数据库文件路径中的 `~` 展开为用户主目录。升级时保留已有数据库路径。Windows 显式路径可写成 `db = 'C:\data\memu.sqlite3'`（TOML 字面量字符串）或 `db = "C:/data/memu.sqlite3"`。更换服务使用 `--embed-provider` / `--embed-model`；自定义接口使用 `--embed-base-url`。`embedding.batch_size` 必须是正整数。不填写模型、密钥、端点或批大小时，使用 provider 默认值及其支持的环境变量。
 
+在本地模式下，`memu commit` 和 `memu memorize commit` 使用共享的嵌入配置，包括 `embedding.batch_size`（`MEMU_EMBED_BATCH_SIZE`）。显式 CLI 参数会覆盖对应的配置。
+
 | 存储 | `local.db` 值 | 用途 |
 | --- | --- | --- |
 | SQLite | 绝对路径或 `sqlite:///...` URL | 本地持久化；同时只支持一个写入者 |
