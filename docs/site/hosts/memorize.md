@@ -63,8 +63,7 @@ Override the shared mirror or runs root with `MEMU_MIRROR_DIR` and `MEMU_RUNS_DI
 
 Memorization runs asynchronously and independently of [Retrieval and injection](retrieval.md):
 
-- **Codex, Claude Code, pi, and Hermes**: native hooks launch detached background workers guarded by a per-host workspace lock and a 30-minute startup cooldown.
-- **Cursor, OpenClaw, and WorkBuddy**: configured schedules or explicit `prepare` / `commit` runs mine completed sessions.
+- **Codex, Claude Code, pi, Hermes, Cursor, OpenClaw, and WorkBuddy**: host lifecycle hooks or plugins launch detached background workers guarded by a per-host workspace lock and a 30-minute startup cooldown (`prepare` / `commit` remain available for manual runs).
 
 Worker sessions record their own IDs and are excluded from future `prepare` scans so memorization never mines itself. Because processing happens out of band, a message from the current turn is not guaranteed to be searchable immediately.
 

@@ -63,8 +63,7 @@
 
 记忆沉淀异步执行，与[检索与注入](retrieval.md)生命周期相互独立：
 
-- **Codex、Claude Code、pi、Hermes**：由宿主 hook 异步拉起后台 worker，受每宿主工作区锁和 30 分钟冷却期控制。
-- **Cursor、OpenClaw、WorkBuddy**：通过配置好的定时任务或显式执行 `prepare` / `commit` 处理已完成会话。
+- **Codex、Claude Code、pi、Hermes、Cursor、OpenClaw、WorkBuddy**：均由宿主生命周期 hook 或插件异步拉起后台 worker，受每宿主工作区锁与 30 分钟启动冷却期约束（仍保留手动执行 `prepare` / `commit` 的入口）。
 
 后台 worker 会记录自身会话 ID 并在后续 `prepare` 扫描时跳过，防止无限递归挖掘自己。由于沉淀在后台完成，当前回合刚刚说出的内容不会立刻出现在下一次检索结果里。
 

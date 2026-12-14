@@ -14,16 +14,17 @@ from memu.hosts.cursor.cli import SPEC as CURSOR
 from memu.hosts.hermes.cli import SPEC as HERMES
 from memu.hosts.host_cli import DOCS, HostSpec
 from memu.hosts.openclaw.cli import SPEC as OPENCLAW
+from memu.hosts.pi.cli import SPEC as PI
 from memu.hosts.workbuddy.cli import SPEC as WORKBUDDY
 
-SPECS = (CLAUDE, CURSOR, HERMES, CODEX, OPENCLAW, WORKBUDDY)
+SPECS = (CLAUDE, CURSOR, HERMES, CODEX, OPENCLAW, WORKBUDDY, PI)
 
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.host)
 @pytest.mark.parametrize("filename", DOCS.values())
 def test_embedded_docs_render_names_only_from_host_spec(spec: HostSpec, filename: str) -> None:
     source = (files(spec.package) / filename).read_text(encoding="utf-8")
-    if spec.host in {"codex", "claude-code", "cursor", "openclaw", "workbuddy"} and filename == "BRIDGING_TASK.md":
+    if filename == "BRIDGING_TASK.md":
         assert source == ""
         return
 

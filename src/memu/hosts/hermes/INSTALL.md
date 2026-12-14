@@ -105,5 +105,4 @@ configured Hermes provider.
 
 The CLI worker clears inherited user session identity, sets `MEMU_BRIDGING_RUN=1`,
 and uses `prepare`, ordered self-evolve jobs, and `commit`. Explicit `hook-run`
-uses the same admission and worker identity path. See `memu-hermes docs task` for
-bridging details.
+uses the same admission and worker identity path.
