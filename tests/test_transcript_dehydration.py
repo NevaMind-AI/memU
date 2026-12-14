@@ -250,10 +250,23 @@ def test_codex_and_workbuddy_dehydrate_images_and_large_tool_payloads(tmp_path: 
     wb_dir = tmp_path / "wb" / "proj"
     wb_dir.mkdir(parents=True)
     wb_records: list[dict[str, Any]] = [
-        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Deploy carefully"}]},
+        {
+            "type": "message",
+            "role": "user",
+            "id": "u1",
+            "sessionId": "s1",
+            "cwd": "/repo",
+            "__codebuddyLocal": {"sensitiveUserInputReviewed": True},
+            "_meta": {"baggage": "workbuddy.client_platform=pc"},
+            "providerData": {"conversationRequestId": "req1"},
+            "message": {"usage": {"input_tokens": 50}},
+            "content": [{"type": "input_text", "text": "Deploy carefully", "providerData": {"annotations": []}}],
+        },
         {
             "type": "function_call_result",
             "name": "Bash",
+            "message": {"usage": {"input_tokens": 100}},
+            "providerData": {"toolResult": {"content": "UNBOUNDED-" + ("Z" * 5000)}},
             "output": {"type": "text", "text": "BEG-" + ("Z" * 5000) + "-END"},
         },
     ]
@@ -265,7 +278,10 @@ def test_codex_and_workbuddy_dehydrate_images_and_large_tool_payloads(tmp_path: 
         )
         == 1
     )
+    mem_wb = (out_w / "1.jsonl").read_text(encoding="utf-8")
+    assert "providerData" not in mem_wb and "_meta" not in mem_wb and "__codebuddyLocal" not in mem_wb
     full_w = [json.loads(line) for line in (out_w / "1_full.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert "providerData" not in full_w[1] and "message" not in full_w[1]
     assert full_w[1]["output"]["text"].startswith("BEG-") and "[truncated " in full_w[1]["output"]["text"]
 
 
