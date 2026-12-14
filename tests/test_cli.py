@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 import pathlib
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from memu import cli
+from memu import cli, env
 from memu.cli import build_parser, main
 from memu.env import database_config
 
@@ -108,3 +109,72 @@ def test_retrieve_and_list_files_use_selected_backend(
     assert main(["list-files"]) == 0
     assert calls == [("retrieve", "tea"), ("list", None)]
     assert "0 recall file(s)" in capsys.readouterr().out
+
+
+@pytest.fixture
+def local_cli_settings(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[pathlib.Path]:
+    config = tmp_path / "config.toml"
+    monkeypatch.setenv("MEMU_CONFIG", str(config))
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    monkeypatch.setenv("MEMU_EMBED_PROVIDER", "openai")
+    for name in ("MEMU_EMBED_BATCH_SIZE", "MEMU_EMBED_MODEL", "MEMU_BASE_URL", "MEMU_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    env.reload()
+    yield config
+    env.reload()
+
+
+@pytest.mark.parametrize("command", [["commit", "-"], ["memorize", "commit", "run-test"]])
+@pytest.mark.parametrize("source", ["environment", "toml"])
+def test_cli_preserves_configured_embedding_batch_size(
+    command: list[str], source: str, local_cli_settings: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if source == "environment":
+        monkeypatch.setenv("MEMU_EMBED_BATCH_SIZE", "2")
+    else:
+        local_cli_settings.write_text("[embedding]\nbatch_size = 2\n", encoding="utf-8")
+    received: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "build_agentic_memory_backend_from_env", lambda **kwargs: received.update(kwargs))
+    cli._build_backend(build_parser().parse_args([*command, "--db", ":memory:"]))
+    assert received["local_embedding_profile"]["embed_batch_size"] == 2
+    assert received["local_database"] == ":memory:"
+
+
+@pytest.mark.parametrize("command", [["commit", "-"], ["memorize", "commit", "run-test"]])
+def test_cli_flags_override_shared_embedding_settings(
+    command: list[str], local_cli_settings: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local_cli_settings.write_text('[embedding]\nbatch_size = 2\nmodel = "configured-model"\n', encoding="utf-8")
+    received: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "build_agentic_memory_backend_from_env", lambda **kwargs: received.update(kwargs))
+    args = build_parser().parse_args([
+        *command,
+        "--db",
+        ":memory:",
+        "--embed-model",
+        "cli-model",
+        "--base-url",
+        "http://localhost:1234/v1",
+        "--api-key",
+        "test-token",
+    ])
+    cli._build_backend(args)
+    assert received["local_embedding_profile"] == {
+        "provider": "openai",
+        "embed_batch_size": 2,
+        "embed_model": "cli-model",
+        "base_url": "http://localhost:1234/v1",
+        "api_key": "test-token",
+    }
+
+
+@pytest.mark.parametrize("command", [["commit", "-"], ["memorize", "commit", "run-test"]])
+def test_cloud_cli_ignores_invalid_local_embedding_batch_size(
+    command: list[str], local_cli_settings: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "cloud")
+    monkeypatch.setenv("MEMU_EMBED_BATCH_SIZE", "not-an-integer")
+    received: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "build_agentic_memory_backend_from_env", lambda **kwargs: received.update(kwargs))
+    cli._build_backend(build_parser().parse_args([*command, "--db", ":memory:"]))
+    assert "embed_batch_size" not in received["local_embedding_profile"]
