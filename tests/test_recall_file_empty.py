@@ -40,7 +40,10 @@ def test_empty_acknowledgement_is_local_metadata(tmp_path: Path, body: str) -> N
 
 
 @pytest.mark.parametrize("entrypoint", ["bridging", "memorize"])
-async def test_empty_transition_and_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrypoint: str) -> None:
+@pytest.mark.parametrize("final_newline", ["\n", ""], ids=["newline", "eof"])
+async def test_empty_transition_and_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrypoint: str, final_newline: str
+) -> None:
     layout = Layout.default(host="fake", base=tmp_path / "workspace")
     workspace = MemorizeWorkspace(layout.base)
     layout.memory.mkdir(parents=True)
@@ -93,12 +96,12 @@ async def test_empty_transition_and_retry(tmp_path: Path, monkeypatch: pytest.Mo
     # Successful restoration consumes the marker; a later accidental blank is rejected again.
     marker.write_bytes(original_marker)
     backend.commit_results.reset_mock()
-    path.write_text(header + "---\n", encoding="utf-8")
+    path.write_text(header + "---" + final_newline, encoding="utf-8")
     with pytest.raises(ValueError, match="requires empty: true"):
         await submit()
     backend.commit_results.assert_not_awaited()
 
-    path.write_text(header + "empty: true\n---\n", encoding="utf-8")
+    path.write_text(header + "empty: true\n---" + final_newline, encoding="utf-8")
     await submit()
     assert not path.exists()
     assert not json.loads(manifest.read_text(encoding="utf-8"))
