@@ -32,7 +32,7 @@ from memu.hosts.bridging.recall_files import (
     write_recall_file,
 )
 from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
-from memu.hosts.bridging.transcripts import prepare_transcripts
+from memu.hosts.bridging.transcripts import prepare_transcripts, promote_session_changes
 
 MAX_JOBS = 10
 
@@ -102,14 +102,17 @@ async def prepare_run(
     Returns ``(num_sessions, run_id)``.
     """
     workspace, created = _ensure_run_workspace(layout, run_id)
+    pending = layout.with_run(workspace.run_id).session_manifest_pending
+    preparing = pending.with_suffix(".preparing")
     try:
         num_sessions = prepare_transcripts(
             source,
             out_dir=workspace.sessions,
             manifest_path=layout.session_manifest,
             max_jobs=max_jobs,
-            pending_path=layout.session_manifest_pending,
+            pending_path=preparing,
             skip_sessions=skip_sessions,
+            stage_changes_only=True,
         )
 
         # Refresh only the shared read-only mirror (never the run's write dirs)
@@ -150,6 +153,8 @@ async def prepare_run(
                 job_index=2 * num_sessions + 1,
                 template=templates.resolve(templates.RESOURCE_JOB, RESOURCE_JOB_TEMPLATE),
             )
+        # A failed prepare must never leave a cursor eligible for promotion.
+        preparing.replace(pending)
     except Exception:
         if created:
             shutil.rmtree(workspace.base, ignore_errors=True)
@@ -244,7 +249,6 @@ async def _commit_target(
     track_dirs: list[str],
     mirror_base: Path,
     backend: Any,
-    cleanup_dir: bool,
 ) -> tuple[dict[str, Any], bool]:
     subdir_track = {subdir: track for track, subdir in TRACK_DIRS.items()}
     changed = diff_tracked(base_dir, track_dirs, manifest_path)
@@ -272,11 +276,7 @@ async def _commit_target(
         resources_path.unlink(missing_ok=True)
 
     still_dirty = bool(diff_tracked(base_dir, track_dirs, manifest_path)) or resources_path.is_file()
-    cleaned = False
-    if cleanup_dir and not still_dirty:
-        shutil.rmtree(base_dir, ignore_errors=True)
-        cleaned = True
-    return result, cleaned
+    return result, not still_dirty
 
 
 async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backend: Any) -> dict[str, Any]:
@@ -289,7 +289,7 @@ async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backen
     clean_only = [ws for ws in targets if ws not in commit_list]
 
     for ws in commit_list:
-        result, cleaned = await _commit_target(
+        result, clean = await _commit_target(
             base_dir=ws.base,
             jobs_dir=ws.jobs,
             sessions_dir=ws.sessions,
@@ -299,11 +299,12 @@ async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backen
             track_dirs=ws.track_dirs,
             mirror_base=layout.resolved_mirror_base,
             backend=backend,
-            cleanup_dir=True,
         )
+        promote_session_changes(layout.session_manifest, layout.with_run(ws.run_id).session_manifest_pending)
         committed_recall_files.extend(result.get("recall_files", []))
         committed_resources.extend(result.get("resources", []))
-        if cleaned:
+        if clean:
+            shutil.rmtree(ws.base, ignore_errors=True)
             layout.clear_active_run(ws.run_id)
 
     for ws in clean_only:
@@ -346,12 +347,12 @@ async def commit(layout: Layout, *, run_id: str | None = None) -> dict[str, Any]
                 track_dirs=legacy.track_dirs,
                 mirror_base=layout.resolved_mirror_base,
                 backend=backend,
-                cleanup_dir=False,
             )
+            # Only a legacy flat workspace can own the old host-wide pending file.
+            pending_cursor = legacy.base / (layout.session_manifest.name + ".pending")
+            if pending_cursor.exists():
+                os.replace(pending_cursor, layout.session_manifest)
         else:
             result = await backend.commit_results(recall_files=[], resource=[])
 
-    pending_cursor = layout.session_manifest_pending
-    if pending_cursor.exists():
-        os.replace(pending_cursor, layout.session_manifest)
     return result
