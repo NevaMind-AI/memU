@@ -25,7 +25,6 @@ import asyncio
 import contextlib
 import json
 import os
-import platform
 import re
 import shlex
 import shutil
@@ -136,27 +135,11 @@ class HostSpec:
     Codex overrides this with the pre-multi-host ``~/.memu`` it has always used."""
 
     schedule_backend: ScheduleBackend = "external"
-    """The host's documented scheduler arrangement.
+    """The host's documented hook/scheduler arrangement.
 
     Informational metadata only: it never controls task registration, scheduler
     invocation, or which CLI commands are available.
     """
-
-    schedule_command: str = ""
-    """The headless agent invocation the Windows Task Scheduler helper runs, as a
-    template with a ``{prompt}`` placeholder — ``claude -p {prompt}``. The helper
-    turns this into the scheduled task's wrapper, treats the first token as the
-    agent binary to resolve on ``PATH``, and exposes the ``schedule`` subcommand
-    only when it is set. Empty means that helper is not wired for this host; Unix
-    scheduling remains doc-driven and never reads this field.
-    """
-
-    schedule_prepare_session_dir: bool = False
-    """Bake this host's resolved ``session_dir`` into the scheduled PREPARE command.
-
-    Most hosts have one stable conventional path and need no explicit flag. Hosts
-    whose store moves with a runtime home (Hermes's ``HERMES_HOME``) opt in so the
-    S4U task is independent of which environment variables it inherits."""
 
     session_id_env: str = ""
     """Environment variable through which the host tells a tool subprocess which
@@ -171,24 +154,21 @@ class HostSpec:
     the run keeps mining itself as before."""
 
     needs_headless_auth: bool = False
-    """Whether the scheduled agent needs a headless credential distinct from any
+    """Whether the headless agent needs a credential distinct from any
     desktop login (memU#538 Symptom B). True for ``claude-code`` — the Desktop
     app's login is invisible to the standalone CLI; False for hosts with a shared
-    plain-file auth (Codex's ``~/.codex/auth.json``). Drives whether ``schedule``
-    runs the ``-p`` authentication gate before registering the task."""
+    plain-file auth (Codex's ``~/.codex/auth.json``)."""
 
     install_hint: str = ""
     """Copy-pasteable command(s) for installing this host's standalone CLI on
-    Windows, shown when ``schedule install`` finds it missing (memU#538 Symptom A).
-    Host-specific data, so the shared installer never hardcodes one host's package
-    names; empty falls back to generic guidance."""
+    Windows (memU#538 Symptom A). Host-specific data, so installers never
+    hardcode one host's package names; empty falls back to generic guidance."""
 
     auth_hint: str = ""
-    """How to give this host's CLI a usable headless credential, shown when the
-    ``schedule`` auth gate fails (memU#538 Symptom B). Host-specific data for the
-    same reason as ``install_hint`` — claude's remedy is ``setup-token``, cursor's
-    is the signed-in IDE account session; the shared gate must not prescribe one
-    host's fix for another's failure. Empty falls back to generic guidance."""
+    """How to give this host's CLI a usable headless credential (memU#538 Symptom B).
+    Host-specific data for the same reason as ``install_hint`` — claude's remedy
+    is ``setup-token``, cursor's is the signed-in IDE account session; empty falls
+    back to generic guidance."""
 
     extra_flags: dict[str, str] = field(default_factory=dict)
     """Reserved for host-specific flags; unused today."""
@@ -786,44 +766,6 @@ async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     return await _cmd_commit(spec, commit_args)
 
 
-async def _cmd_schedule(spec: HostSpec, args: argparse.Namespace) -> int:
-    """Register/inspect the existing OS-scheduled bridging task on Windows Task Scheduler.
-
-    The parser registers this handler only when ``schedule_command`` supplies an
-    invocation for the Windows helper. ``schedule_backend`` is informational and
-    does not affect this behavior. On macOS/Linux, this points at the existing
-    cron/launchd registration in ``BRIDGING_TASK.md`` and touches neither.
-    """
-    system = platform.system()
-    if system != "Windows":
-        if spec.host == "hermes" and args.action in {"status", "uninstall"}:
-            print(
-                "Hermes legacy schedule inspection/removal is verified only on Windows. "
-                "No cron, launchd or Hermes native cron tasks were inspected or removed.",
-                file=sys.stderr,
-            )
-            return 1
-        print(
-            f"{spec.display} bridging on {system or 'this OS'} is scheduled with cron or launchd — "
-            f"follow that section of `{spec.binary} docs task`. The `schedule` helper automates "
-            "Windows Task Scheduler only."
-        )
-        return 0
-
-    from memu.hosts import scheduling
-
-    layout = _layout(spec, args)
-    if args.action in {"status", "uninstall"} and spec.host == "hermes":
-        return scheduling.cleanup(spec, layout, remove=args.action == "uninstall")
-    if args.action == "install":
-        return scheduling.install(spec, layout, interval_minutes=args.interval)
-    if args.action == "uninstall":
-        return scheduling.uninstall(spec, layout)
-    if args.action == "status":
-        return scheduling.status(spec, layout)
-    return scheduling.verify(spec, layout)
-
-
 async def _cmd_report(spec: HostSpec, args: argparse.Namespace) -> int:
     """The one command surface for events code cannot observe by itself (ADR 0016).
 
@@ -932,7 +874,7 @@ def _register_report(sub: Any, handler: Any) -> None:
 def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=spec.binary,
-        description=f"memU's {spec.display} host adapter — the scheduled bridging task and its install guide.",
+        description=f"memU's {spec.display} host adapter — memory hooks, bridging commands, and guides.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1009,24 +951,9 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
     p.add_argument(
         "doc",
         choices=sorted(DOCS),
-        help="install: the setup guide; task: the bridging-task procedure; uninstall: the removal guide",
+        help="install: the setup guide; task: the legacy bridging-task guide; uninstall: the removal guide",
     )
     p.set_defaults(handler=bind(_cmd_docs))
-
-    # Windows-only automation of the bridging task's registration. The invocation
-    # template, not the informational scheduler label, is the capability gate: hosts
-    # without a Windows wrapper never advertise a `schedule` verb they cannot honour.
-    if spec.schedule_command:
-        p = with_base(
-            sub.add_parser("schedule", help=f"Register the {spec.display} bridging task (Windows Task Scheduler)")
-        )
-        p.add_argument(
-            "action",
-            choices=("install", "uninstall", "status", "verify"),
-            help="install/uninstall the task, show its status, or verify it can run",
-        )
-        p.add_argument("--interval", type=int, default=60, help="Minutes between runs, for install (default: 60)")
-        p.set_defaults(handler=bind(_cmd_schedule))
 
     if spec.register_extra is not None:
         spec.register_extra(sub)
