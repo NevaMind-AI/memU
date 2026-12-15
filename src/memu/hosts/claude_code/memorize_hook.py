@@ -44,7 +44,11 @@ def memorize_run(layout: Layout) -> Iterator[bool]:
 
 
 def stream_agent(argv: list[str], layout: Layout, prompt: str, timeout: int) -> None:
-    session_id = os.environ[SESSION_ENV]
+    existing = self_sessions.load(layout.self_sessions)
+    session_id = os.environ.get(SESSION_ENV, "")
+    if not session_id or session_id in existing:
+        session_id = str(uuid4())
+        os.environ[SESSION_ENV] = session_id
     self_sessions.remember(layout.self_sessions, session_id)
     env = cli_prepare.standalone_env()
     env[SESSION_ENV] = session_id
