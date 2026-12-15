@@ -920,7 +920,12 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
         required=not spec.session_dir,
         help=f"{spec.session_help}" + (f" (default: {spec.session_dir})" if spec.session_dir else ""),
     )
-    p.add_argument("--max-jobs", type=int, default=MAX_JOBS, help=f"Sessions per run (default: {MAX_JOBS})")
+    p.add_argument(
+        "--max-jobs",
+        type=int,
+        default=MAX_JOBS,
+        help=f"Prepared output groups (windows or coalesced batches) per run, emitting up to 2*N+1 job files (default: {MAX_JOBS})",
+    )
     p.set_defaults(handler=bind(_cmd_prepare))
 
     p = with_base(sub.add_parser("commit", help="Submit what the self-evolve jobs produced back into memU"))
@@ -962,7 +967,12 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
         hook = spec.hook
         p = with_base(sub.add_parser("hook-run", help="Run one background memorization pass"))
         p.add_argument("--session-dir", default=spec.session_dir, help=spec.session_help)
-        p.add_argument("--max-jobs", type=int, default=MAX_JOBS)
+        p.add_argument(
+            "--max-jobs",
+            type=int,
+            default=MAX_JOBS,
+            help=f"Prepared output groups (windows or coalesced batches) per run, emitting up to 2*N+1 job files (default: {MAX_JOBS})",
+        )
         p.add_argument("--agent", default="", help=f"Path to {hook.agent.argv[0]}")
         p.add_argument(
             "--console", action="store_true", help="Tee agent output to the run log and the foreground terminal"

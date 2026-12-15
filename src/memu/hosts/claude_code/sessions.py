@@ -53,6 +53,21 @@ _RECORD_PRIVATE_FIELDS = frozenset({
 _MESSAGE_PRIVATE_FIELDS = frozenset({"id", "model", "stop_details", "stop_reason", "usage"})
 
 
+def _extract_compact_summary(entry: dict[object, object]) -> str | None:
+    if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
+        return ""
+    if entry.get("isCompactSummary") is not True:
+        return None
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [b.get("text", "") for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)]
+        return "\n".join(t for t in texts if t)
+    return ""
+
+
 class ClaudeCodeTranscriptSource(TranscriptSource):
     """Claude Code writes one JSON object per line, usually one content block per record.
 
@@ -124,3 +139,10 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
 
     def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
         return project_message_envelope(clean, track)
+
+    def compaction_summary(self, record: str) -> str | None:
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return None
+        return _extract_compact_summary(entry) if isinstance(entry, dict) else None

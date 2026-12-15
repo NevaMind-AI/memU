@@ -67,6 +67,14 @@
 
 后台 worker 会记录自身会话 ID 并在后续 `prepare` 扫描时跳过，防止无限递归挖掘自己。由于沉淀在后台完成，当前回合刚刚说出的内容不会立刻出现在下一次检索结果里。
 
+## 超长会话与自动压缩处理 {#long-sessions}
+
+宿主在长会话中会触发内部上下文压缩（例如 Pi 的 `compaction`、Claude Code 的 `compact_boundary`），或在单条日志中积累数十 MB 的 base64 截图与大段工具输出。为防止 `prepare -> self-evolve -> commit` 阶段发生 worker 上下文溢出或工具读取截断：
+
+- **分轨清洗脱水（Dehydration）**：`memory` 轨（`<idx>.jsonl`）仅保留纯对话正文，剥离 `thinking` 推理、嵌入的工具调用/返回、base64 图片等二进制媒体及传输封装标签；`skill` 轨（`<idx>_full.jsonl`）同样剥离 `thinking` 和二进制媒体，并对超长工具参数和输出结果保留首尾截断（head+tail）。
+- **预算切片与结构边界**：超大增量只在超出单窗预算时触发切分，按“压缩边界优先、用户轮次边界其次”拆分为有界窗口（`memory ~32 KB` / `skill ~45 KB`），对尚未完成的会话暂存 `partial: true` 游标，避免被后续更新的新会话遮蔽；单窗不超 `16 KB / 20 KB` 的相邻短会话则会每组最多 6 个通过 `{"memu_boundary": "session_start", ...}` 分界符折叠合并；续接切片的只读前文与压缩摘要仅注入对应 job 指令作为参考上下文，不混入 `<idx>.jsonl` 增量数据。
+- **按产出组数限制 `--max-jobs`**：`--max-jobs`（默认 `10`）限定的是单轮产出的 `<idx>.jsonl` / `<idx>_full.jsonl` 组数（即最多 `2 * max_jobs + 1 = 21` 个 job 指令文件），而非原始 session 个数——当会话都很短小时一次最多可打包消化 `60` 个小会话，遇到超长会话时则先领走前 `10` 窗并靠 `partial: true` 下轮续传。
+
 ## 效果评估 {#benchmark}
 
 这些抽取规则都在 [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) 上用混合对话（编程、音乐、文学聊天）实测过：
