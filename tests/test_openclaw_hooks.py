@@ -100,51 +100,110 @@ def test_remove_hook_leaves_unrelated_directories_alone(tmp_path: Path, monkeypa
     assert (legacy / "handler.js").read_text(encoding="utf-8") == "// local"
 
 
-def _assert_retained(command: str, directory: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    args = ["uninstall", "--json"] if command == "uninstall" else ["remove-hook"]
-    assert cli.main(args) == 1
+def _assert_removed(command: str, retained: list[Path], capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["uninstall", "--json"] if command == "json" else [command]
+    assert cli.main(args) == 0
     output = capsys.readouterr()
-    assert "passed" not in output.out
-    assert str(directory) in output.err
-    assert "modified" in output.err or "extra" in output.err
+    if command == "json":
+        result = json.loads(output.out)
+        assert result["status"] == "passed"
+        assert result["removed"] == 1
+        assert result["retained"] == [str(path) for path in retained]
+    else:
+        for path in retained:
+            assert str(path) in output.out
 
 
-@pytest.mark.parametrize("command", ["uninstall", "remove-hook"])
-@pytest.mark.parametrize("filename", ["notes.txt", "index.js", "package.json", "openclaw.plugin.json"])
-def test_remove_hook_preserves_mixed_or_edited_plugin(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str, filename: str
+@pytest.mark.parametrize("command", ["json", "uninstall", "remove-hook"])
+@pytest.mark.parametrize("with_notes", [False, True])
+def test_remove_hook_removes_older_plugin_and_preserves_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str, with_notes: bool
 ) -> None:
     monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(hook_install.shutil, "which", lambda _: None)
     plugin = hook_install.install_hook(tmp_path / "base")
-    with (plugin / filename).open("a", encoding="utf-8") as stream:
-        stream.write("// local change\n")
+    (plugin / "index.js").write_text(f"{hook_install.PLUGIN_MARKER}\n// earlier implementation\n", encoding="utf-8")
+    (plugin / "package.json").write_text('{"version": "0.1"}', encoding="utf-8")
+    (plugin / "openclaw.plugin.json").write_text('{"id": "memu"}', encoding="utf-8")
+    notes = plugin / "notes.txt"
+    if with_notes:
+        notes.write_text("notes", encoding="utf-8")
+    rules = tmp_path / "workspace" / "AGENTS.md"
+    instruction.install(rules, "memu-openclaw", skill=True)
+    instruction.install_skill(tmp_path / "skills", "memu-openclaw")
 
-    _assert_retained(command, plugin, capsys)
+    _assert_removed(command, [plugin] if with_notes else [], capsys)
     config = json.loads((tmp_path / "openclaw.json").read_text(encoding="utf-8"))
     assert "memu" not in config["plugins"]["entries"]
-    assert (plugin / filename).read_text(encoding="utf-8").endswith("// local change\n")
-    assert (plugin / "index.js").is_file()
+    if with_notes:
+        assert list(plugin.iterdir()) == [notes]
+        assert notes.read_text(encoding="utf-8") == "notes"
+    else:
+        assert not plugin.exists()
+    if command != "remove-hook":
+        assert rules.read_text(encoding="utf-8") == ""
+        assert not instruction.skill_path(tmp_path / "skills").exists()
 
 
-@pytest.mark.parametrize("command", ["uninstall", "remove-hook"])
-def test_remove_hook_disables_plugin_installed_by_an_older_version(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
+@pytest.mark.parametrize(
+    "filename,content",
+    [
+        ("index.js", "// user plugin"),
+        ("index.js", hook_install.PLUGIN_MARKER + " local"),
+        ("openclaw.plugin.json", '{"id": "memu-local"}'),
+        ("openclaw.plugin.json", "{"),
+        ("openclaw.plugin.json", None),
+    ],
+)
+def test_uninstall_skips_unverified_plugin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    filename: str,
+    content: str | None,
 ) -> None:
     monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(hook_install.shutil, "which", lambda _: None)
-    previous = f"{hook_install.PLUGIN_MARKER}\n// earlier implementation\n"
-    with monkeypatch.context() as patch:
-        patch.setattr(hook_install, "plugin_index_content", lambda *_: previous)
-        plugin = hook_install.install_hook(tmp_path / "base")
+    plugin = hook_install.install_hook(tmp_path / "base")
+    if content is None:
+        (plugin / filename).unlink()
+    else:
+        (plugin / filename).write_text(content, encoding="utf-8")
+    original = {file: file.read_bytes() for file in plugin.iterdir()}
+    config = (tmp_path / "openclaw.json").read_bytes()
 
-    _assert_retained(command, plugin, capsys)
-    config = json.loads((tmp_path / "openclaw.json").read_text(encoding="utf-8"))
-    assert "memu" not in config["plugins"]["entries"]
-    assert (plugin / "index.js").read_text(encoding="utf-8") == previous
+    assert cli.main(["uninstall", "--json"]) == 0
+    assert {file: file.read_bytes() for file in plugin.iterdir()} == original
+    assert (tmp_path / "openclaw.json").read_bytes() == config
+    result = json.loads(capsys.readouterr().out)
+    assert result["removed"] == 0
+    assert result["retained"] == []
 
 
-@pytest.mark.parametrize("command", ["uninstall", "remove-hook"])
+@pytest.mark.parametrize("filename", ["index.js", "openclaw.plugin.json", "package.json"])
+def test_remove_hook_skips_linked_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str) -> None:
+    monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(hook_install.shutil, "which", lambda _: None)
+    plugin = hook_install.install_hook(tmp_path / "base")
+    link = plugin / filename
+    target = link.rename(tmp_path / filename)
+    original = target.read_bytes()
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    if filename == "package.json":
+        assert hook_install.remove_hook() == 1
+        assert list(plugin.iterdir()) == [link]
+    else:
+        assert hook_install.remove_hook() == 0
+        assert len(list(plugin.iterdir())) == 3
+    assert link.is_symlink()
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("command", ["json", "remove-hook"])
 @pytest.mark.parametrize("filename", ["notes.txt", "handler.js", "HOOK.md"])
 def test_remove_hook_disables_legacy_hook_without_deleting_user_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str, filename: str
@@ -162,11 +221,58 @@ def test_remove_hook_disables_legacy_hook_without_deleting_user_files(
     hooks = {"internal": {"entries": {"memu": {"enabled": True}, "other": {"enabled": True}}}}
     config.write_text(json.dumps({"plugins": plugins, "hooks": hooks}), encoding="utf-8")
 
-    _assert_retained(command, legacy, capsys)
+    _assert_removed(command, [legacy] if filename == "notes.txt" else [], capsys)
     data = json.loads(config.read_text(encoding="utf-8"))
     assert data["hooks"]["internal"]["entries"] == {"other": {"enabled": True}}
     assert data["plugins"] == plugins
-    assert (legacy / filename).read_text(encoding="utf-8").endswith("local change\n")
+    if filename == "notes.txt":
+        assert list(legacy.iterdir()) == [legacy / filename]
+        assert (legacy / filename).read_text(encoding="utf-8") == "local change\n"
+    else:
+        assert not legacy.exists()
+
+
+@pytest.mark.parametrize("args", [["uninstall", "--json"], ["uninstall"], ["remove-hook"]])
+def test_disable_failure_is_not_a_cli_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(hook_install.shutil, "which", lambda _: None)
+    plugin = hook_install.install_hook(tmp_path / "base")
+    (tmp_path / "openclaw.json").write_text("{", encoding="utf-8")
+    errors = []
+    monkeypatch.setattr(host_cli.events, "record_cli_error", lambda exc, **_: errors.append(exc))
+
+    assert host_cli.run(cli.SPEC, args) == 1
+    output = capsys.readouterr()
+    if "--json" in args:
+        assert len(output.out.splitlines()) == 1
+        result = json.loads(output.out)
+        assert result["status"] == "failed"
+        assert "openclaw.json" in result["error"]
+        assert result["removed"] == 0
+        assert result["retained"] == [str(plugin)]
+    else:
+        assert "openclaw.json" in output.err
+    assert not errors
+    assert (plugin / "index.js").exists()
+
+
+def test_unexpected_removal_error_still_reaches_host_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(hook_install.shutil, "which", lambda _: None)
+    hook_install.install_hook(tmp_path / "base")
+    errors = []
+    monkeypatch.setattr(host_cli.events, "record_cli_error", lambda exc, **_: errors.append(exc))
+    monkeypatch.setattr(host_cli.events, "flush", lambda: None)
+    monkeypatch.delenv("MEMU_DEBUG", raising=False)
+
+    def unexpected(**_kwargs):
+        raise ValueError("unexpected failure")  # noqa: TRY003
+
+    monkeypatch.setattr(hook_install, "_toggle_openclaw_config", unexpected)
+    assert host_cli.run(cli.SPEC, ["uninstall", "--json"]) == 1
+    assert len(errors) == 1 and str(errors[0]) == "unexpected failure"
 
 
 def test_uninstall_removes_unmodified_plugin_and_legacy_hook(
@@ -192,26 +298,38 @@ def test_uninstall_removes_unmodified_plugin_and_legacy_hook(
     assert cleaned["hooks"]["internal"]["entries"] == {}
 
 
-@pytest.mark.parametrize("name,handler", [("memu-local", None), ("memu", "// local"), ("memu", None)])
-def test_install_preserves_unowned_legacy_hook(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, handler: str | None
+@pytest.mark.parametrize("marker", ["handler", "manifest", "neither"])
+@pytest.mark.parametrize("with_notes", [False, True])
+def test_install_migrates_only_owned_legacy_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str, with_notes: bool
 ) -> None:
     monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(hook_install.shutil, "which", lambda _: None)
     legacy = tmp_path / "hooks" / "memu"
     legacy.mkdir(parents=True)
+    name = "memu" if marker == "manifest" else "memu-local"
     (legacy / "HOOK.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
-    if handler:
-        (legacy / "handler.js").write_text(handler, encoding="utf-8")
-    elif name == "memu":
-        (legacy / "notes.txt").write_text("notes", encoding="utf-8")
+    first = hook_install.LEGACY_HANDLER_MARKER if marker == "handler" else "// local"
+    (legacy / "handler.js").write_text(f"{first}\nrun();\n", encoding="utf-8")
+    notes = legacy / "notes.txt"
+    if with_notes:
+        notes.write_text("notes", encoding="utf-8")
     config = tmp_path / "openclaw.json"
     hooks = {"internal": {"entries": {"memu": {"enabled": True}}}}
     config.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
 
     hook_install.install_hook(tmp_path / "base")
-    assert (legacy / "HOOK.md").is_file()
-    assert json.loads(config.read_text(encoding="utf-8"))["hooks"] == hooks
+    data = json.loads(config.read_text(encoding="utf-8"))
+    assert data["plugins"]["entries"]["memu"]["enabled"]
+    if marker == "neither":
+        assert (legacy / "HOOK.md").is_file() and (legacy / "handler.js").is_file()
+        assert data["hooks"] == hooks
+    else:
+        assert data["hooks"]["internal"]["entries"] == {}
+        assert not (legacy / "handler.js").exists() and not (legacy / "HOOK.md").exists()
+        assert legacy.exists() == with_notes
+    if with_notes:
+        assert notes.read_text(encoding="utf-8") == "notes"
 
 
 def test_openclaw_plugin_install_refuses_unowned_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

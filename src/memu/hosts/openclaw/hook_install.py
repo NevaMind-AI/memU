@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -78,9 +77,12 @@ def target() -> Path:
     return path
 
 
-def _has_marker(directory: Path, filename: str, marker: str) -> bool:
-    entry = directory / filename
-    if directory.parent.is_symlink() or directory.is_symlink() or entry.is_symlink() or not entry.is_file():
+def _regular_file(path: Path) -> bool:
+    return not path.is_symlink() and path.is_file()
+
+
+def _has_marker(entry: Path, marker: str) -> bool:
+    if not _regular_file(entry):
         return False
     with entry.open("rb") as stream:
         return stream.readline().rstrip(b"\r\n") == marker.encode("utf-8")
@@ -89,40 +91,31 @@ def _has_marker(directory: Path, filename: str, marker: str) -> bool:
 def _legacy_internal_hook_files(path: Path) -> list[Path]:
     if path.parent.is_symlink() or path.is_symlink() or not path.is_dir():
         return []
-    # There is no bundled legacy template to verify additional code or prose against.
-    known = {"handler.js": [LEGACY_HANDLER_MARKER], "HOOK.md": ["---", LEGACY_HOOK_MD_MARKER, "---"]}
-    entries = list(path.iterdir())
-    for entry in entries:
-        if entry.is_symlink() or not entry.is_file() or entry.name not in known:
-            return []
-        if entry.read_text(encoding="utf-8", errors="replace").splitlines() != known[entry.name]:
-            return []
-    return entries
+    handler = path / "handler.js"
+    manifest = path / "HOOK.md"
+    if not _has_marker(handler, LEGACY_HANDLER_MARKER) and not (
+        _regular_file(manifest)
+        and manifest.read_text(encoding="utf-8", errors="replace").splitlines() == ["---", LEGACY_HOOK_MD_MARKER, "---"]
+    ):
+        return []
+    return [entry for entry in (handler, manifest) if _regular_file(entry)]
 
 
 def _owned_plugin_files(path: Path) -> list[Path]:
-    if not path.is_dir():
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_dir():
         return []
-    entries = list(path.iterdir())
-    if {entry.name for entry in entries} != {"index.js", "package.json", "openclaw.plugin.json"}:
+    index = path / "index.js"
+    manifest = path / "openclaw.plugin.json"
+    if not _has_marker(index, PLUGIN_MARKER) or not _regular_file(manifest):
         return []
-    if any(entry.is_symlink() or not entry.is_file() for entry in entries):
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except ValueError:
         return []
-    # The interpreter and directories are installation-specific. Compare the rest to the shipped template.
-    index = (path / "index.js").read_text(encoding="utf-8", errors="replace")
-    template = re.sub(
-        r'^const (PYTHON|BASE_DIR|SESSION_DIR) = "(?:[^"\\\n]|\\.)*";$',
-        r"const \1 = __MEMU_\1__;",
-        index,
-        flags=re.MULTILINE,
-    )
-    if (
-        template != files("memu.hosts.openclaw").joinpath("index.js").read_text(encoding="utf-8")
-        or (path / "package.json").read_text(encoding="utf-8", errors="replace") != plugin_package_content()
-        or (path / "openclaw.plugin.json").read_text(encoding="utf-8", errors="replace") != plugin_manifest_content()
-    ):
+    if not isinstance(data, dict) or data.get("id") != PLUGIN_ID:
         return []
-    return entries
+    package = path / "package.json"
+    return [index, manifest, package] if _regular_file(package) else [index, manifest]
 
 
 def plugin_index_content(base: Path, session_dir: Path | None = None) -> str:
@@ -212,6 +205,10 @@ def _update_openclaw_json(config_path: Path, *, enabled: bool, plugin: bool, cle
     return True
 
 
+class _ConfigBlocked(ValueError):
+    """OpenClaw configuration cannot be updated safely."""
+
+
 def _toggle_openclaw_config(*, enabled: bool, plugin: bool = True, clear_legacy: bool = False) -> bool:
     cli_enabled = False
     executable = shutil.which("openclaw") if plugin else None
@@ -233,7 +230,7 @@ def _toggle_openclaw_config(*, enabled: bool, plugin: bool = True, clear_legacy:
 
     config_path = openclaw_home() / "openclaw.json"
     if config_path.is_symlink():
-        raise ValueError("OpenClaw openclaw.json is a symlink; inspect ownership before updating")
+        raise _ConfigBlocked("OpenClaw openclaw.json is a symlink; inspect ownership before updating")
     if not config_path.exists() and not enabled:
         return True
     # The plugins command does not disable a legacy internal hook.
@@ -259,50 +256,62 @@ def _toggle_openclaw_config(*, enabled: bool, plugin: bool = True, clear_legacy:
     )
 
 
-def _remove_owned_files(entries: list[Path]) -> int:
+def _remove_owned_files(entries: list[Path]) -> None:
     if not entries:
-        return 0
+        return
     for entry in entries:
         entry.unlink()
-    entries[0].parent.rmdir()
-    return 1
+    directory = entries[0].parent
+    if not any(directory.iterdir()):
+        directory.rmdir()
 
 
 def install_hook(base: Path, session_dir: Path | None = None) -> Path:
     destination = target()
-    _remove_owned_files(_legacy_internal_hook_files(openclaw_home() / "hooks" / PLUGIN_ID))
+    legacy_files = _legacy_internal_hook_files(openclaw_home() / "hooks" / PLUGIN_ID)
     destination.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(destination / "openclaw.plugin.json", plugin_manifest_content())
     _atomic_write_text(destination / "package.json", plugin_package_content())
     _atomic_write_text(destination / "index.js", plugin_index_content(base, session_dir))
-    if not _toggle_openclaw_config(enabled=True):
+    if not _toggle_openclaw_config(enabled=True, clear_legacy=bool(legacy_files)):
         raise ValueError("Failed to enable memU plugin in OpenClaw configuration")
+    _remove_owned_files(legacy_files)
     return destination
 
 
-def remove_hook() -> int:
-    home = openclaw_home()
-    plugin = home / "extensions" / PLUGIN_ID
-    legacy = home / "hooks" / PLUGIN_ID
-    # A marker identifies the configuration to disable even after an upgrade or local edits.
-    has_plugin = _has_marker(plugin, "index.js", PLUGIN_MARKER)
-    legacy_files = _legacy_internal_hook_files(legacy)
-    has_legacy = bool(legacy_files) or _has_marker(legacy, "handler.js", LEGACY_HANDLER_MARKER)
-    if not has_plugin and not has_legacy:
-        return 0
-    if not _toggle_openclaw_config(enabled=False, plugin=has_plugin, clear_legacy=has_legacy):
-        raise ValueError("Could not disable memU in openclaw.json. Check the configuration and retry.")
+def _disable_hooks(*, plugin: bool, legacy: bool) -> None:
+    try:
+        disabled = _toggle_openclaw_config(enabled=False, plugin=plugin, clear_legacy=legacy)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _ConfigBlocked(f"Could not disable memU in openclaw.json: {exc}") from exc
+    if not disabled:
+        raise _ConfigBlocked("Could not disable memU in openclaw.json. Check the configuration and retry.")
 
-    plugin_files = _owned_plugin_files(plugin) if has_plugin else []
-    removed = _remove_owned_files(plugin_files) + _remove_owned_files(legacy_files)
-    retained = []
-    if has_plugin and not plugin_files:
-        retained.append(str(plugin))
-    if has_legacy and not legacy_files:
-        retained.append(str(legacy))
+
+def remove_hook(*, retained: list[str] | None = None) -> int:
+    """Count removed plugins/hooks, including those whose directory still contains user files."""
+    home = openclaw_home()
+    plugin_files = _owned_plugin_files(home / "extensions" / PLUGIN_ID)
+    legacy_files = _legacy_internal_hook_files(home / "hooks" / PLUGIN_ID)
+    owned = [entries for entries in (plugin_files, legacy_files) if entries]
+    if not owned:
+        return 0
+    try:
+        _disable_hooks(plugin=bool(plugin_files), legacy=bool(legacy_files))
+        for entries in owned:
+            _remove_owned_files(entries)
+    finally:
+        if retained is not None:
+            for entries in owned:
+                directory = entries[0].parent
+                if directory.exists():
+                    retained.append(str(directory))
+    return len(owned)
+
+
+def _report_retained(retained: list[str]) -> None:
     if retained:
-        raise ValueError(f"Disabled memU. Retained {', '.join(retained)} because of modified, missing or extra files.")
-    return removed
+        print(f"Retained directories with other files: {', '.join(retained)}")
 
 
 async def _install_hook_cmd(args: argparse.Namespace) -> int:
@@ -313,8 +322,14 @@ async def _install_hook_cmd(args: argparse.Namespace) -> int:
 
 
 async def _remove_hook_cmd(_args: argparse.Namespace) -> int:
-    removed = remove_hook()
+    retained: list[str] = []
+    try:
+        removed = remove_hook(retained=retained)
+    except _ConfigBlocked as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print(f"Removed {removed} memU OpenClaw plugin/hook(s)")
+    _report_retained(retained)
     return 0
 
 
@@ -427,6 +442,14 @@ async def _install(args: argparse.Namespace) -> int:
     )
 
 
+def _uninstall_failure(args: argparse.Namespace, error: Exception, removed: int, retained: list[str]) -> int:
+    if getattr(args, "json", False):
+        print(json.dumps({"status": "failed", "error": str(error), "removed": removed, "retained": retained}))
+    else:
+        print(str(error), file=sys.stderr)
+    return 1
+
+
 async def _uninstall(args: argparse.Namespace) -> int:
     home = openclaw_home()
     lock = home / ".memu-hooks-lock"
@@ -435,25 +458,37 @@ async def _uninstall(args: argparse.Namespace) -> int:
         if not acquired:
             print("Another OpenClaw plugin update is running", file=sys.stderr)
             return 2
-        instruction.check_skill_cleanup(home / "skills", "memu-openclaw")
-        removed = remove_hook()
-        cleaned = instruction.cleanup(
-            [home / "workspace" / "AGENTS.md"],
-            "memu-openclaw",
-            skills_dir=home / "skills",
-        )
+        retained: list[str] = []
+        try:
+            instruction.check_skill_cleanup(home / "skills", "memu-openclaw")
+        except ValueError as exc:
+            return _uninstall_failure(args, exc, 0, retained)
+        try:
+            removed = remove_hook(retained=retained)
+        except _ConfigBlocked as exc:
+            return _uninstall_failure(args, exc, 0, retained)
+        try:
+            cleaned = instruction.cleanup(
+                [home / "workspace" / "AGENTS.md"],
+                "memu-openclaw",
+                skills_dir=home / "skills",
+            )
+        except ValueError as exc:
+            return _uninstall_failure(args, exc, removed, retained)
     notice = "Restart the OpenClaw gateway (`openclaw gateway restart`) to unload the memU plugin."
     if getattr(args, "json", False):
         print(
             json.dumps({
                 "status": "passed",
                 "removed": removed,
+                "retained": retained,
                 "retrieval_artifacts_removed": len(cleaned),
                 "notice": notice,
             })
         )
     else:
         print(f"Removed {removed} memU OpenClaw plugin/hook(s) and {len(cleaned)} retrieval artifact(s). {notice}")
+        _report_retained(retained)
     return 0
 
 
