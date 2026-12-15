@@ -63,45 +63,34 @@ def test_claude_task_guide_uses_host_spec_tokens() -> None:
     assert "{{" not in task_doc and "{{" not in install_doc
 
 
-def test_legacy_task_script_is_limited_to_the_given_task() -> None:
-    script = windows.unregister_if_present_script("memu-remember-claude-code")
-    assert "memu-remember-claude-code" in script
-    assert "memu-bridging-claude-code" not in script
+def test_legacy_task_script_is_limited_to_the_given_task(tmp_path: Path) -> None:
+    spec = dataclasses.replace(CLAUDE, former_task_names=())
+    script = windows.cleanup_script(spec, Layout.default(spec.host, tmp_path), remove=True)
+    assert "memu-bridging-claude-code" in script
+    assert "memu-remember-claude-code" not in script
     assert windows.TASK_PATH in script
     assert "Get-ScheduledTask" in script
     assert "Unregister-ScheduledTask" in script
 
 
-def test_claude_uninstall_removes_only_known_identities(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "spec", [CLAUDE, dataclasses.replace(CLAUDE, former_task_names=("memu-old-one", "memu-old-two"))]
+)
+def test_windows_uninstall_checks_every_name_together(
+    spec: HostSpec, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     scripts: list[str] = []
     monkeypatch.setattr(windows.platform, "system", lambda: "Windows")
 
     def execute(script: str) -> subprocess.CompletedProcess[str]:
         scripts.append(script)
-        return subprocess.CompletedProcess([], 0, "", "")
+        return subprocess.CompletedProcess([], 1, "", "inspection denied")
 
     monkeypatch.setattr(windows, "_run_powershell", execute)
 
-    assert windows.uninstall(CLAUDE, Layout.default(host=CLAUDE.host, base=tmp_path)) == 0
-    assert len(scripts) == 2
-    assert "memu-remember-claude-code" in scripts[0]
-    assert "memu-bridging-claude-code" in scripts[1]
-
-
-def test_windows_uninstall_checks_every_former_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    spec = dataclasses.replace(CLAUDE, former_task_names=("memu-old-one", "memu-old-two"))
-    scripts: list[str] = []
-    monkeypatch.setattr(windows.platform, "system", lambda: "Windows")
-
-    def execute(script: str) -> subprocess.CompletedProcess[str]:
-        scripts.append(script)
-        return subprocess.CompletedProcess([], 0, "", "")
-
-    monkeypatch.setattr(windows, "_run_powershell", execute)
-
-    assert windows.uninstall(spec, Layout.default(host=spec.host, base=tmp_path)) == 0
-    assert len(scripts) == len(spec.all_task_names)
-    assert all(any(name in script for script in scripts) for name in spec.all_task_names)
+    assert windows.uninstall(spec, Layout.default(host=spec.host, base=tmp_path)) == 2
+    assert len(scripts) == 1
+    assert all(name in scripts[0] for name in spec.all_task_names)
 
 
 def test_cursor_headless_hook_carries_the_trust_flag() -> None:
@@ -193,7 +182,7 @@ def test_hook_host_schedule_actions_on_every_platform(
     monkeypatch: pytest.MonkeyPatch, spec: HostSpec, system: str, action: str
 ) -> None:
     monkeypatch.setattr(windows.platform, "system", lambda: system)
-    if spec is CLAUDE and (action == "uninstall" or (action == "status" and system == "Darwin")):
+    if spec is CLAUDE and (action == "uninstall" or (action == "status" and system in {"Darwin", "Windows"})):
         args = build_parser(spec).parse_args(["schedule", action])
         assert args.action == action and callable(args.handler)
         return
@@ -206,22 +195,24 @@ def test_hook_host_schedule_actions_on_every_platform(
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("exit_code", (0, 1))
-def test_claude_legacy_uninstall_delegates_to_shared_helper(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit_code: int
+@pytest.mark.parametrize("action", ("status", "uninstall"))
+@pytest.mark.parametrize("exit_code", (0, 1, 2))
+def test_claude_legacy_schedule_delegates_to_shared_helper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str, exit_code: int
 ) -> None:
     from memu.hosts import scheduling
 
     monkeypatch.setattr(windows.platform, "system", lambda: "Windows")
     calls: list[Layout] = []
 
-    def uninstall(spec: HostSpec, layout: Layout) -> int:
+    def cleanup(spec: HostSpec, layout: Layout, *, remove: bool) -> int:
         assert spec is CLAUDE
+        assert remove is (action == "uninstall")
         calls.append(layout)
         return exit_code
 
-    monkeypatch.setattr(scheduling, "uninstall", uninstall)
-    assert run(CLAUDE, ["schedule", "uninstall", "--base-dir", str(tmp_path)]) == exit_code
+    monkeypatch.setattr(scheduling, "cleanup", cleanup)
+    assert run(CLAUDE, ["schedule", action, "--base-dir", str(tmp_path)]) == exit_code
     assert len(calls) == 1 and calls[0].base == tmp_path
 
 
@@ -233,9 +224,9 @@ def test_claude_legacy_uninstall_reports_unperformed_unix_cleanup(
 
     monkeypatch.setattr(windows.platform, "system", lambda: system)
 
-    def unexpected(spec: HostSpec, layout: Layout) -> int:
+    def unexpected(spec: HostSpec, layout: Layout, *, remove: bool) -> int:
         pytest.fail("Unix cleanup must not invoke the Windows helper")
 
-    monkeypatch.setattr(scheduling, "uninstall", unexpected)
+    monkeypatch.setattr(scheduling, "cleanup", unexpected)
     assert run(CLAUDE, ["schedule", "uninstall"]) == 1
     assert "No scheduled tasks were inspected or removed" in capsys.readouterr().err

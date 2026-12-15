@@ -16,6 +16,12 @@
 
 后台记忆 hook 同样在提交时运行，分离的 worker 受准入检查、锁和冷却期约束；注册成功不代表处理已完成。写入与检索保持相同后端，并检查用户自行配置的历史定时任务是否造成重复处理。
 
+## Windows 旧计划任务 {#windows-schedules}
+
+运行 `memu-claude-code schedule status` 可以只读检查 Claude Code 的旧计划任务。需要移除时，单独运行 `memu-claude-code schedule uninstall`。如果安装时改过默认目录，两条命令都要加上原来的 `--base-dir <目录>`。
+
+退出码为 0 时，查看 JSON 中的 `status`。检查结果为 `registered`（已注册）或 `absent`（未注册）。移除时，命令确认 `absent` 后才删除生成的文件，保留 `bridge.log`。退出码为 2 表示无法检查。退出码为 1 时，查看 `reason` 和 `errors`。如果原因为 `running`，命令已停用后续触发，请等当前任务自然结束后重试。完整步骤见 `memu-claude-code docs uninstall`。
+
 ## 激活与验证 {#verify}
 
 ```sh
