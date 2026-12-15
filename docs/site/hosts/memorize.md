@@ -21,6 +21,8 @@ Claude Code's generated compaction summaries are skipped during `prepare`. New m
 
 ## Index, naming, and splitting {#organization}
 
+If the mirror filename including `.md` exceeds 255 UTF-8 bytes, memU uses a shorter filename based on a SHA-256 hash. The original name stays in the Markdown frontmatter and the store. Keep the frontmatter `name` when editing the file.
+
 During `prepare`, memory jobs receive a compact snapshot index (`path | name | chars | [updated_at |] description`, capped at 200 entries) from the shared read mirror instead of preloading every file body or writing an extra index file into `memory/`:
 
 - **Routing cues, not proof**: filenames and one-line descriptions only narrow down candidates. If a related file is under ~1,200 characters, the extractor reads its full body before deciding to patch or skip; if a file is already `>= 1,200` characters or covers a different subject/work/module, it opens a sibling file instead of bloating the existing one past ~1,500 characters.
