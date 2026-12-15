@@ -17,7 +17,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
+
+TranscriptTrack = Literal["memory", "skill"]
 
 
 class RecordKind(Enum):
@@ -84,6 +86,14 @@ class TranscriptSource(ABC):
     def sanitize(self, path: Path, record: str) -> str:
         """Rewrite one kept record before it enters a prepared transcript."""
         return record
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        """Project a sanitized record onto the ``memory`` or ``skill`` track.
+
+        Defaults to keeping ``clean`` unchanged so custom sources stay compatible;
+        returning ``None`` omits a record that carries no signal for ``track``.
+        """
+        return clean
 
     def exists(self) -> bool:
         """Whether the host has a session log here at all — the prepare gate.
