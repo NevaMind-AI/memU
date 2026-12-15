@@ -195,8 +195,10 @@ def test_hook_host_schedule_actions_on_every_platform(
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("action", ("status", "uninstall"))
-@pytest.mark.parametrize("exit_code", (0, 1, 2))
+@pytest.mark.parametrize(
+    ("action", "exit_code"),
+    [("status", 0), ("status", 1), ("status", 2), ("status", 3), ("uninstall", 0), ("uninstall", 1), ("uninstall", 2)],
+)
 def test_claude_legacy_schedule_delegates_to_shared_helper(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str, exit_code: int
 ) -> None:

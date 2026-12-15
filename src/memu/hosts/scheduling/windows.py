@@ -278,7 +278,9 @@ def _claude_cleanup(script: str, layout: Layout, *, remove: bool) -> int:
     )
     for error in report.errors:
         print(error, file=sys.stderr)
-    return 2 if report.reason == "inspect_failed" else int(bool(report.reason))
+    if report.reason:
+        return 2 if report.reason == "inspect_failed" else 1
+    return 0 if report.verified_absent else 3
 
 
 def cleanup(spec: HostSpec, layout: Layout, *, remove: bool) -> int:

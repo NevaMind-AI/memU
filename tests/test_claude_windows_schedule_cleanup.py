@@ -36,7 +36,7 @@ def _run(base, capsys, action, status, reason, code):
     result = json.loads(captured.out)
     assert set(result) == {"status", "reason", "matched", "removed", "registrations", "errors"}
     assert (result["status"], result["reason"]) == (status, reason), result
-    assert bool(result["errors"]) == bool(code)
+    assert bool(result["errors"]) == (status == "failed")
     assert captured.err == "".join(f"{error}\n" for error in result["errors"])
     for name in ARTIFACTS:
         if action == "uninstall" and code == 0:
@@ -187,7 +187,7 @@ REMOVALS = [f"remove {CURRENT}", f"remove {FORMER}"]
 @requires_powershell
 def test_both_names_and_working_directories_then_readback(monkeypatch, base, capsys):
     calls = _scheduler(monkeypatch, base, "$items[$former].State = 'Disabled'")
-    result = _run(base, capsys, "status", "registered", None, 0)
+    result = _run(base, capsys, "status", "registered", None, 3)
     assert calls == READS and result["removed"] == []
     assert result["matched"] == [CURRENT, FORMER]
     current, former = result["registrations"]
