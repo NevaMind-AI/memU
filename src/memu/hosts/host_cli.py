@@ -755,10 +755,11 @@ def _prepared_output_count(run_layout: Any) -> int:
         return 0
 
 
-def _drop_stale_pending_cursor(layout: Layout, committed_outputs: int) -> None:
-    if committed_outputs > 0:
-        with contextlib.suppress(OSError):
-            layout.session_manifest_pending.unlink(missing_ok=True)
+def _drop_stale_pending_cursor(layout: Layout) -> None:
+    # Prepare staged the entire run. Even a first-batch failure can leave files
+    # for a manual commit, which must not acknowledge unprocessed batches.
+    with contextlib.suppress(OSError):
+        layout.session_manifest_pending.unlink(missing_ok=True)
 
 
 async def _run_streaming_batches(
@@ -792,7 +793,7 @@ async def _run_streaming_batches(
                 prompt=prompt,
             )
         except Exception:
-            _drop_stale_pending_cursor(layout, committed_outputs)
+            _drop_stale_pending_cursor(layout)
             raise
         is_last = batch_idx == len(batches) - 1
         budget_hit = not is_last and (time.monotonic() - started) >= wall_budget
@@ -807,7 +808,7 @@ async def _run_streaming_batches(
                 finalize_incomplete_run=budget_hit,
             )
         except Exception:
-            _drop_stale_pending_cursor(layout, committed_outputs)
+            _drop_stale_pending_cursor(layout)
             _record_commit(
                 spec,
                 layout,

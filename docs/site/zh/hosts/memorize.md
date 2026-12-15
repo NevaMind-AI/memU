@@ -76,6 +76,8 @@
 - **按产出组数限制 `--max-jobs`**：`--max-jobs`（默认 `10`）限定的是单轮产出的 `<idx>.jsonl` / `<idx>_full.jsonl` 组数（即最多 `2 * max_jobs + 1 = 21` 个 job 指令文件），而非原始 session 个数——当会话都很短小时一次最多可打包消化 `60` 个小会话，遇到超长会话时则先领走前 `10` 窗并靠 `partial: true` 下轮续传。
 - **动态合并隔离与逐批微提交（Streaming Micro-Commit）**：hook 自动管线会将小会话批次合并放进同一次 headless worker 调用（总负载 `<= 50 KB`），而将大窗口或拆分片段自动隔离为单窗一进程；每个批次跑完即刻提交入库、刷新共享只读镜像及后续 job 的记忆索引，并推进 `.session_manifest.<host>.json` 游标。若中途异常或达到 `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS`（默认 20 分钟）软预算，已完成批次保留有效、剩余窗口留待下轮续跑。
 
+多批次运行中，如果首批任务执行或提交失败，手动运行 `commit --run-id <id>` 可以保存已暂存的文件，且不会推进会话游标。下一轮可能再次处理首批对话，并继续处理剩余对话。
+
 ## 效果评估 {#benchmark}
 
 这些抽取规则都在 [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) 上用混合对话（编程、音乐、文学聊天）实测过：

@@ -90,6 +90,52 @@ def test_batch_wall_budget_seconds_parses_and_rejects_invalid(monkeypatch: pytes
     assert batch_wall_budget_seconds() == 42.5
 
 
+@pytest.mark.parametrize("failure", ["worker", "commit"])
+def test_manual_retry_after_first_batch_failure_keeps_unprocessed_turns(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    sessions = tmp_path / "source"
+    sessions.mkdir()
+    lines = [_pi_user(f"turn-{idx} " + "X" * 9000) for idx in range(6)]
+    (sessions / "long.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    base = tmp_path / "base"
+    layout = Layout.default("pi", base)
+    monkeypatch.setattr(host_cli, "_refresh_retrieval", lambda _: None)
+    monkeypatch.setattr(host_cli.events, "flush", lambda: None)
+    monkeypatch.setattr(pipeline.templates, "resolve", lambda _key, fallback: fallback)
+    saved: list[str] = []
+
+    class Backend:
+        async def list_all_recall_files(self, **_kwargs: Any) -> dict[str, Any]:
+            return {"recall_files": [], "next_cursor": None}
+
+        async def commit_results(self, **kwargs: Any) -> dict[str, Any]:
+            if failure == "commit":
+                raise RuntimeError("first commit failed")  # noqa: TRY003
+            saved.extend(file["name"] for file in kwargs["recall_files"])
+            return {"recall_files": kwargs["recall_files"], "resources": []}
+
+    def worker(_agent: Any, run_layout: Layout, **_kwargs: Any) -> None:
+        (run_layout.memory / "first.md").write_text("---\nname: first\n---\nfirst batch\n", encoding="utf-8")
+        if failure == "worker":
+            raise RuntimeError("first worker failed")  # noqa: TRY003
+
+    monkeypatch.setattr(pipeline, "build_agentic_memory_backend_from_env", Backend)
+    monkeypatch.setattr(host_cli.hooks, "run_agent", worker)
+    args = ["--base-dir", str(base), "--session-dir", str(sessions)]
+    assert pi_cli.main(["hook-run", *args, "--agent", "pi"]) == 1
+    run_id = layout.active_run_id()
+    assert run_id is not None
+    assert "turn-5 " in (layout.sessions / "2.jsonl").read_text(encoding="utf-8")
+
+    failure = ""
+    assert pi_cli.main(["commit", "--base-dir", str(base), "--run-id", run_id]) == 0
+    assert saved == ["first"]
+    assert pi_cli.main(["prepare", *args]) == 0
+    prepared = "".join(path.read_text(encoding="utf-8") for path in layout.sessions.glob("[0-9]*.jsonl"))
+    assert all(f"turn-{idx} " in prepared for idx in (3, 4, 5))
+
+
 def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

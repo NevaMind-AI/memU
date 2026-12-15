@@ -76,6 +76,8 @@ Upstream host harnesses can compact long conversations (e.g., Pi `compaction`, C
 - **Job-group cap (`--max-jobs`)**: `--max-jobs` (default `10`) bounds the number of prepared output pairs per run (up to `2 * max_jobs + 1` job instruction files, i.e., `21` by default) rather than raw source session count—so one run can pack up to `60` small sessions via coalescing, or advance the leading `10` prefix windows of an oversized session while leaving the tail staged via `partial: true`.
 - **Dynamic worker batching and streaming micro-commit**: Hook-driven runs pack small prepared outputs together (`<= 50 KB` total per headless worker call) while isolating split or large windows one-per-worker. Each batch commits immediately to the store and shared read mirror, refreshes remaining job memory indexes, and advances `.session_manifest.<host>.json` incrementally so crashes or reaching `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS` (default 20 minutes) never discard completed batches.
 
+If the first worker or its commit fails in a multi-batch run, a manual `commit --run-id <id>` can save staged files without advancing the session cursor. The next pass can process the first batch again along with the remaining turns.
+
 ## Benchmarks {#benchmark}
 
 We test these extraction rules on [`XnneHangLab/memory-bench`](https://github.com/XnneHangLab/memory-bench) across mixed coding, music, and story conversations:
