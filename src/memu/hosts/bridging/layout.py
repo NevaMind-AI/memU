@@ -317,7 +317,7 @@ class Layout:
         only commit knows what survived into the store. Promoting on commit is
         what makes a bare ``prepare`` harmless and a run that dies mid-pipeline
         recoverable instead of silently lossy (#518)."""
-        return self.session_manifest.with_name(self.session_manifest.name + ".pending")
+        return self._target_base() / (self.session_manifest.name + ".pending")
 
     @property
     def run_marker(self) -> Path:

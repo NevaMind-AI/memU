@@ -11,7 +11,10 @@ import logging
 from collections.abc import Collection
 from pathlib import Path
 
+from filelock import FileLock
+
 from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
+from memu.hosts.bridging.layout import _atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +89,8 @@ def prepare_transcripts(
     max_jobs: int,
     pending_path: Path,
     skip_sessions: Collection[str] = (),
+    *,
+    stage_changes_only: bool = False,
 ) -> int:
     """Extract new session turns into numbered transcripts and *stage* the cursor.
 
@@ -103,6 +108,8 @@ def prepare_transcripts(
     goes to ``pending_path``, and only a successful ``commit`` promotes it. So
     a bare ``prepare`` — or a run that dies before commit — leaves the durable
     cursor untouched, and every unmined turn stays selectable next time.
+    With ``stage_changes_only``, record the before and after cursors for this
+    run's sessions so a later commit can merge them with other completed runs.
 
     ``skip_sessions`` holds the ids of the bridging runs' own sessions
     (:mod:`memu.hosts.bridging.self_sessions`). They are passed over rather than
@@ -127,11 +134,35 @@ def prepare_transcripts(
         (out_dir / f"{idx}.jsonl").write_text("\n".join(messages) + "\n", encoding="utf-8")
         (out_dir / f"{idx}_full.jsonl").write_text("\n".join(full) + "\n", encoding="utf-8")
 
-        manifest[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
+        observed[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
 
-    manifest.update(observed)
-
-    pending_path.parent.mkdir(parents=True, exist_ok=True)
-    pending_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-
+    staged = (
+        {key: {"before": manifest.get(key), "after": value} for key, value in observed.items()}
+        if stage_changes_only
+        else {**manifest, **observed}
+    )
+    _atomic_write_json(pending_path, staged)
     return len(selected)
+
+
+def promote_session_changes(manifest_path: Path, pending_path: Path) -> None:
+    """Merge only the sessions acknowledged by one successful run."""
+    if not pending_path.is_file():
+        return
+    changes = json.loads(pending_path.read_text(encoding="utf-8"))
+    with FileLock(str(manifest_path) + ".lock", timeout=10):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+        for key, change in changes.items():
+            current = manifest.get(key)
+            after = change["after"]
+            # Another commit may have advanced this session since prepare.
+            # Offsets are comparable only within the same transcript generation.
+            if current == change["before"] or (
+                current is not None
+                and current.get("container") == after.get("container")
+                and current.get("generation") == after.get("generation")
+                and current["lines"] < after["lines"]
+            ):
+                manifest[key] = after
+        _atomic_write_json(manifest_path, manifest)
+    pending_path.unlink(missing_ok=True)

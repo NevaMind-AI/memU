@@ -208,6 +208,83 @@ async def test_repeated_prepare_reoffers_the_same_sessions(rig) -> None:
     assert (first, second) == (1, 1), "an uncommitted batch must stay selectable"
 
 
+@pytest.mark.parametrize("second", ["prepared", "failed"])
+async def test_commit_only_promotes_its_own_session_cursor(rig, monkeypatch, second) -> None:
+    from unittest.mock import AsyncMock
+
+    source, layout, service = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    assert first is not None
+    with (source.root() / "s1.jsonl").open("a") as log:
+        log.write('{"role":"user","content":"later"}\n')
+
+    if second == "failed":
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "list_all_recall_files", AsyncMock(side_effect=RuntimeError("offline")))
+            with pytest.raises(RuntimeError, match="offline"):
+                await prepare(source, layout, verify_command="verify")
+    else:
+        await prepare(source, layout, verify_command="verify")
+
+    await commit(layout, run_id=first)
+    assert json.loads(layout.session_manifest.read_text())["s1.jsonl"]["lines"] == 2
+    assert await prepare(source, layout, verify_command="verify") == 1
+    assert (layout.sessions / "1.jsonl").read_text().splitlines() == ['{"role":"user","content":"later"}']
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+async def test_overlapping_commits_keep_the_furthest_committed_cursor(rig, newest_first) -> None:
+    source, layout, _ = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    with (source.root() / "s1.jsonl").open("a") as log:
+        log.write('{"role":"user","content":"later"}\n')
+    await prepare(source, layout, verify_command="verify")
+    second = layout.active_run_id()
+    assert first and second and first != second
+
+    earlier, later = (second, first) if newest_first else (first, second)
+    await commit(layout, run_id=earlier)
+    assert layout.with_run(later).session_manifest_pending.exists()
+    await commit(layout, run_id=later)
+    assert json.loads(layout.session_manifest.read_text())["s1.jsonl"]["lines"] == 3
+    assert await prepare(source, layout, verify_command="verify") == 0
+
+
+async def test_committing_disjoint_runs_preserves_both_sessions(rig) -> None:
+    source, layout, _ = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    assert first is not None
+    (source.root() / "s2.jsonl").write_text('{"role":"user","content":"new session"}\n')
+    await prepare(source, layout, verify_command="verify", skip_sessions={"s1"})
+    second = layout.active_run_id()
+    assert second is not None
+
+    await commit(layout, run_id=second)
+    assert set(json.loads(layout.session_manifest.read_text())) == {"s2.jsonl"}
+    await commit(layout, run_id=first)
+    assert set(json.loads(layout.session_manifest.read_text())) == {"s1.jsonl", "s2.jsonl"}
+
+
+async def test_older_commit_cannot_replace_a_shorter_rewritten_transcript(rig, monkeypatch) -> None:
+    from memu.hosts.base import TranscriptRead
+
+    source, layout, _ = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    assert first is not None
+    cursor = {"container": "sqlite", "generation": "rewritten", "lines": 1}
+    monkeypatch.setattr(source, "read_incremental", lambda *_: TranscriptRead(["new"], 0, cursor))
+    await prepare(source, layout, verify_command="verify")
+    second = layout.active_run_id()
+    assert second is not None
+    await commit(layout, run_id=second)
+    await commit(layout, run_id=first)
+    assert json.loads(layout.session_manifest.read_text())["s1.jsonl"] == {**cursor, "last_timestamp": None}
+
+
 async def test_commit_promotes_the_cursor_exactly_once(rig) -> None:
     source, layout, _ = rig
 
