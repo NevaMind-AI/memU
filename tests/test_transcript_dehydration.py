@@ -9,6 +9,7 @@ from typing import Any
 
 from memu.hosts.bridging.dehydrate import (
     TOOL_OUTPUT_LIMIT,
+    build_prior_context_boundary,
     compact_tool_arguments_string,
     project_message_envelope,
     strip_transport_noise,
@@ -393,6 +394,20 @@ def test_dehydrate_edge_cases() -> None:
     })
     assert "https://example.com/a.png" in (project_message_envelope(short_img_line, "skill") or "")
     assert project_message_envelope(short_img_line, "memory") is None
+
+
+def test_prior_context_turn_respects_the_byte_budget() -> None:
+    turn = _line({"type": "user", "message": {"role": "user", "content": "\u8bb0" * 40_000}})
+
+    marker = build_prior_context_boundary([turn], max_bytes=3072)
+    assert marker is not None
+    recent = json.loads(marker)["recent_turns"]
+    assert len(json.dumps(recent, ensure_ascii=False).encode("utf-8")) <= 3072
+
+    # A summary that uses up the budget leaves no room for the turn.
+    marker = build_prior_context_boundary([turn], compaction_summary="\u8bb0" * 1200, max_bytes=3072)
+    assert marker is not None
+    assert "recent_turns" not in json.loads(marker)
 
 
 def test_compact_tool_arguments_string_preserves_anchor_fields_and_skips_wrapper_only_sessions(
