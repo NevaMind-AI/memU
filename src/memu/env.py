@@ -152,11 +152,11 @@ def database_config(db: str) -> dict[str, Any]:
     if db.startswith("sqlite://"):
         return {"metadata_store": {"provider": "sqlite", "dsn": db}}
     path = Path(db).expanduser()
+    # SQLAlchemy would treat the rest of the filename as a query string.
+    if "?" in str(path):
+        raise ConfigError("MEMU_DB", "SQLite file paths cannot contain '?'. Choose a path without '?'.")
     path.parent.mkdir(parents=True, exist_ok=True)
-    # SQLAlchemy treats '?' as a query delimiter. SQLite URI mode decodes
-    # the escaped path after SQLAlchemy has parsed the URL.
-    dsn = f"sqlite:///{path.absolute().as_uri()}?uri=true" if "?" in str(path) else f"sqlite:///{path}"
-    return {"metadata_store": {"provider": "sqlite", "dsn": dsn}}
+    return {"metadata_store": {"provider": "sqlite", "dsn": f"sqlite:///{path}"}}
 
 
 def embedding_provider() -> str:

@@ -15,7 +15,7 @@ import pytest
 
 from memu import cli
 from memu.cli import build_parser, main
-from memu.env import database_config
+from memu.env import ConfigError, database_config
 
 
 def test_parser_covers_all_entry_points() -> None:
@@ -51,6 +51,26 @@ def test_database_config_dispatch(tmp_path: pathlib.Path) -> None:
     assert url["metadata_store"]["dsn"] == "sqlite:////Users/x/.memu/memu.sqlite3"
     uri = "sqlite:///file:notes.db?mode=ro&uri=true"
     assert database_config(uri)["metadata_store"]["dsn"] == uri
+
+
+def test_database_config_rejects_question_marks_before_mkdir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for path in ("notes?personal.db", str(tmp_path / "notes?work.db"), "new/folder?name/notes.db"):
+        with pytest.raises(ConfigError, match=r"MEMU_DB.*\?"):
+            database_config(path)
+    assert not (tmp_path / "new").exists()
+
+
+def test_cli_rejects_question_mark_in_sqlite_path(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    monkeypatch.setenv("MEMU_DEBUG", "0")
+    assert main(["list-files", "--db", str(tmp_path / "notes?work.db")]) == 1
+    assert "SQLite file paths cannot contain '?'" in capsys.readouterr().err
+    assert not (tmp_path / "notes").exists()
 
 
 def test_commit_missing_payload_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
