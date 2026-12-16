@@ -92,6 +92,8 @@ memU 会将数据库文件路径中的 `~` 展开为用户主目录。升级时�
 | Postgres | `postgresql://...` 或 `postgres://...` DSN | 并发访问；安装 `memu-cli[postgres]` |
 | 内存 | `:memory:` 或 `inmemory` | 临时测试；不同 CLI 进程之间不持久化 |
 
+使用 `memu memorize prepare --db` 指定 SQLite 文件路径或普通 `sqlite:///...` URL 后，即使切换目录，返回的提交命令也会使用同一文件。提交时显式传入的 `--db` 优先。对于 PostgreSQL 连接串、SQLite `file:` URI 和带查询参数的 SQLite URL，提交时需再次传入 `--db`。memU 不会将这些值写入运行目录或输出的命令。
+
 宿主适配器要求显式配置 Local 存储。写入与检索需使用相同数据库、provider 和模型。远程 Embedding 服务会接收被嵌入的文本，且可能收费；完全离线运行需要本地 Embedding。
 
 ## 检索设置 {#retrieval}

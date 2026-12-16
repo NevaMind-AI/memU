@@ -92,6 +92,8 @@ memU expands `~` in the database file path to your home directory. Keep your exi
 | Postgres | `postgresql://...` or `postgres://...` DSN | Concurrent access; install `memu-cli[postgres]` |
 | In-memory | `:memory:` or `inmemory` | Disposable testing; no persistence across CLI processes |
 
+When you pass a SQLite file path or a plain `sqlite:///...` URL to `memu memorize prepare --db`, the returned commit command reuses that file even from another directory. An explicit `--db` at commit takes precedence. For PostgreSQL connection strings, SQLite `file:` URIs and SQLite URLs with query parameters, repeat `--db` at commit. memU keeps these values out of the run files and the printed command.
+
 Host adapters require an explicit local store. Keep the same database, provider and model for recording and retrieval. Remote embedding services receive the text being embedded and may charge for usage; fully offline operation requires local embeddings.
 
 ## Retrieval settings {#retrieval}
