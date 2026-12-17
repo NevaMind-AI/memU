@@ -71,7 +71,7 @@
 
 宿主在长会话中会触发内部上下文压缩（例如 Pi 的 `compaction`、Claude Code 的 `compact_boundary`），或在单条日志中积累数十 MB 的 base64 截图与大段工具输出。为防止 `prepare -> self-evolve -> commit` 阶段发生 worker 上下文溢出或工具读取截断：
 
-- **分轨清洗脱水（Dehydration）**：`memory` 轨（`<idx>.jsonl`）仅保留纯对话正文，剥离 `thinking` 推理、嵌入的工具调用/返回、base64 图片等二进制媒体及传输封装标签；`skill` 轨（`<idx>_full.jsonl`）同样剥离 `thinking` 和二进制媒体，并对超长工具参数和输出结果保留首尾截断（head+tail）。
+- **分轨清洗脱水（Dehydration）**：`memory` 轨（`<idx>.jsonl`）仅保留纯对话正文，剥离 `thinking` 推理、嵌入的工具调用/返回、base64 图片等二进制媒体及传输封装标签；`skill` 轨（`<idx>_full.jsonl`）同样剥离 `thinking` 和二进制媒体，并对超长工具参数和输出结果保留首尾截断（head+tail）。处理 Hermes 会话时，memU 会先缩短过长的工具参数。如果调用数组仍超过 1,000 个字符，数组末尾的 `_truncated` 字段会标明省略了多少次调用。
 - **预算切片与结构边界**：超大增量只在超出单窗预算时触发切分，按“压缩边界优先、用户轮次边界其次”拆分为有界窗口（`memory ~32 KB` / `skill ~45 KB`），对尚未完成的会话暂存 `partial: true` 游标，避免被后续更新的新会话遮蔽；单窗不超 `16 KB / 20 KB` 的相邻短会话则会每组最多 6 个通过 `{"memu_boundary": "session_start", ...}` 分界符折叠合并；续接切片的只读前文与压缩摘要仅注入对应 job 指令作为参考上下文，不混入 `<idx>.jsonl` 增量数据。
 - **按产出组数限制 `--max-jobs`**：`--max-jobs`（默认 `10`）限定的是单轮产出的 `<idx>.jsonl` / `<idx>_full.jsonl` 组数（即最多 `2 * max_jobs + 1 = 21` 个 job 指令文件），而非原始 session 个数——当会话都很短小时一次最多可打包消化 `60` 个小会话，遇到超长会话时则先领走前 `10` 窗并靠 `partial: true` 下轮续传。
 - **动态合并隔离与逐批微提交（Streaming Micro-Commit）**：hook 自动管线会将小会话批次合并放进同一次 headless worker 调用（总负载 `<= 50 KB`），而将大窗口或拆分片段自动隔离为单窗一进程；每个批次跑完即刻提交入库、刷新共享只读镜像及后续 job 的记忆索引，并推进 `.session_manifest.<host>.json` 游标。若中途异常或达到 `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS`（默认 20 分钟）软预算，已完成批次保留有效、剩余窗口留待下轮续跑。
