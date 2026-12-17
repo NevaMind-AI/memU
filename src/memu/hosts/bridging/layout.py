@@ -99,6 +99,10 @@ class RunWorkspace:
         return self.base / "resources.md"
 
     @property
+    def streaming_marker(self) -> Path:
+        return self.base / ".streaming"
+
+    @property
     def meta_file(self) -> Path:
         """Metadata tying this run workspace to its host and allocation timestamp."""
         return self.base / ".run.json"

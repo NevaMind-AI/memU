@@ -326,6 +326,10 @@ async def _commit_target(
 
 
 async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backend: Any) -> dict[str, Any]:
+    targets = [ws for ws in targets if not ws.streaming_marker.exists()]
+    if not targets:
+        msg = "Streaming runs cannot be committed manually. Run prepare again to retry remaining turns."
+        raise ValueError(msg)
     committed_recall_files: list[dict[str, Any]] = []
     committed_resources: list[dict[str, Any]] = []
     dirty_targets = [
