@@ -57,6 +57,8 @@
 - **按次隔离写暂存区（`~/.memu/runs/run-<id>/`）**：每次 `prepare` 原子分配一个独立 `run-<id>` 目录，存放当次的 `sessions/`、`jobs/`、`.memory_manifest.json`、`.resource.tmp`、`resources.md` 以及可写的 `memory/` / `skill/` 目录。并发的 `retrieve` 或后续新 `prepare` 都不会覆盖这里的未提交修改；`verify-resources --run-id <id>` 与 `commit --run-id <id>` 可精确定位目标 run，`commit` 还会核对提交前后的文件 SHA-256，防止并发提交窗口内的新改动被误删或吞掉。无残留改动的已提交 run 目录会自动回收清理。
 - **各宿主独立状态（`~/.memu/hosts/<host>/`）**：各宿主的会话游标（`.session_manifest.<host>.json`）、自排除会话、活跃 run 指针（`.bridging_active_run.<host>.json`）、工作区锁、冷却期与日志继续按宿主隔离保存。
 
+每次运行独立暂存会话进度。连续执行两次 `prepare` 后，如果只用 `commit --run-id <id>` 提交第一次任务，下次 `prepare` 仍会选取只有第二次任务读到的新消息。先提交较新的任务，再提交较早的任务，也不会让同一份会话记录的已提交进度倒退。
+
 可通过 `MEMU_MIRROR_DIR` 与 `MEMU_RUNS_DIR` 覆盖共享镜像或写暂存根目录（见[配置](../reference/configuration.md#environment)）。
 
 ## 触发时机与延迟 {#timing}

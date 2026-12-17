@@ -12,7 +12,10 @@ from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
 from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
+from memu.hosts.bridging.layout import _atomic_write_json
 from memu.hosts.bridging.windowing import (
     COALESCE_MAX_SEGMENTS,
     MEMORY_WINDOW_BYTES,
@@ -122,6 +125,7 @@ def prepare_transcripts(
     skill_budget_bytes: int | None = SKILL_WINDOW_BYTES,
     coalesce_small_sessions: bool = False,
     include_prior_context: bool = False,
+    stage_changes_only: bool = False,
 ) -> int:
     """Extract new session turns into budget-bounded numbered transcripts and *stage* the cursor.
 
@@ -172,14 +176,52 @@ def prepare_transcripts(
         (out_dir / f"{idx}.jsonl").write_text("\n".join(output.memory_lines) + "\n", encoding="utf-8")
         (out_dir / f"{idx}_full.jsonl").write_text("\n".join(output.skill_lines) + "\n", encoding="utf-8")
         for segment in output.segments:
-            manifest[segment.key] = segment.cursor_at_end()
+            observed[segment.key] = segment.cursor_at_end()
 
     if outputs:
         _windows_metadata_path(out_dir).write_text(serialize_windows_metadata(outputs), encoding="utf-8")
 
-    manifest.update(observed)
-
-    pending_path.parent.mkdir(parents=True, exist_ok=True)
-    pending_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-
+    staged = (
+        {
+            key: {"before": manifest.get(key), "after": value}
+            for key, value in observed.items()
+            if value != manifest.get(key)
+        }
+        if stage_changes_only
+        else {**manifest, **observed}
+    )
+    _atomic_write_json(pending_path, staged)
     return len(outputs)
+
+
+def promote_session_changes(
+    manifest_path: Path, pending_path: Path, *, segments: Collection[dict[str, Any]] | None = None
+) -> None:
+    """Merge only the sessions acknowledged by one successful run."""
+    if not pending_path.is_file():
+        return
+    changes = json.loads(pending_path.read_text(encoding="utf-8"))
+    if segments is not None:
+        # A split session can span batches. Keep the original prepare baseline.
+        changes = {
+            seg["key"]: {"before": changes[seg["key"]]["before"], "after": seg["cursor"]}
+            for seg in segments
+            if seg["key"] in changes
+        }
+    with FileLock(str(manifest_path) + ".lock", timeout=10):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+        for key, change in changes.items():
+            current = manifest.get(key)
+            after = change["after"]
+            # Another commit may have advanced this session since prepare.
+            # Offsets are comparable only within the same transcript generation.
+            if current == change["before"] or (
+                current is not None
+                and current.get("container") == after.get("container")
+                and current.get("generation") == after.get("generation")
+                and current["lines"] < after["lines"]
+            ):
+                manifest[key] = after
+        _atomic_write_json(manifest_path, manifest)
+    if segments is None:
+        pending_path.unlink(missing_ok=True)

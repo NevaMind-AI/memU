@@ -57,6 +57,8 @@ Host memorization and retrieval organize `~/.memu/` like temporary per-run workt
 - **Isolated per-run staging (`~/.memu/runs/run-<id>/`)**: each `prepare` allocates a dedicated `run-<id>` workspace holding `sessions/`, `jobs/`, `.memory_manifest.json`, `.resource.tmp`, `resources.md`, and staging `memory/` / `skill/` write directories. Concurrent `retrieve` calls or subsequent `prepare` runs never overwrite uncommitted edits here. `verify-resources --run-id <id>` and `commit --run-id <id>` target a specific run, and `commit` verifies pre-commit SHA-256 digests after the backend responds so mid-commit edits on disk are never cleared or swallowed. Clean completed run directories are removed automatically.
 - **Per-host state (`~/.memu/hosts/<host>/`)**: host-scoped session cursors (`.session_manifest.<host>.json`), self-session filters, active-run pointer (`.bridging_active_run.<host>.json`), lock, cooldown, and hook logs remain isolated per host.
 
+Each run stages its own session progress. If you run `prepare` twice and commit only the first run with `commit --run-id <id>`, turns seen only by the second run remain eligible for the next `prepare`. Committing an older run later does not rewind an already committed position in the same transcript.
+
 Override the shared mirror or runs root with `MEMU_MIRROR_DIR` and `MEMU_RUNS_DIR` (see [Configuration](../reference/configuration.md#environment)).
 
 ## Trigger timing and latency {#timing}

@@ -342,6 +342,7 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
         if allocated_dir is not None:
             shutil.rmtree(allocated_dir, ignore_errors=True)
         raise
+    args.run_id = run_id
     num_jobs = 2 * num_sessions + 1 if num_sessions else 0
     print(f"prepared {num_sessions} session(s) -> {num_jobs} job(s) in {target_layout.jobs}")
     if num_sessions == 0:
@@ -792,7 +793,7 @@ async def _run_streaming_batches(
                 prompt=prompt,
             )
         except Exception:
-            _drop_stale_pending_cursor(layout, committed_outputs)
+            _drop_stale_pending_cursor(run_layout, committed_outputs)
             raise
         is_last = batch_idx == len(batches) - 1
         budget_hit = not is_last and (time.monotonic() - started) >= wall_budget
@@ -807,7 +808,7 @@ async def _run_streaming_batches(
                 finalize_incomplete_run=budget_hit,
             )
         except Exception:
-            _drop_stale_pending_cursor(layout, committed_outputs)
+            _drop_stale_pending_cursor(run_layout, committed_outputs)
             _record_commit(
                 spec,
                 layout,
@@ -867,11 +868,7 @@ async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     code = await _cmd_prepare(spec, args)
     if code:
         return code
-    run_id = getattr(args, "run_id", None) or layout.active_run_id()
-    run_layout = layout.with_run(run_id) if run_id else layout
-    commit_args = args
-    if run_id and not getattr(args, "run_id", None):
-        commit_args = argparse.Namespace(**vars(args), run_id=run_id)
+    run_layout = layout.with_run(args.run_id)
 
     num_outputs = _prepared_output_count(run_layout)
     batches = plan_worker_batches(run_layout.sessions, run_layout.jobs, num_outputs)
@@ -890,7 +887,7 @@ async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
         if args.console and hook.stream_output is None:
             raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
         hooks.run_agent(hook.agent, run_layout, executable=args.agent, stream_output=hook.stream_output)
-    return await _cmd_commit(spec, commit_args)
+    return await _cmd_commit(spec, args)
 
 
 async def _cmd_report(spec: HostSpec, args: argparse.Namespace) -> int:
