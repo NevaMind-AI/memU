@@ -756,12 +756,6 @@ def _prepared_output_count(run_layout: Any) -> int:
         return 0
 
 
-def _drop_stale_pending_cursor(layout: Layout, committed_outputs: int) -> None:
-    if committed_outputs > 0:
-        with contextlib.suppress(OSError):
-            layout.session_manifest_pending.unlink(missing_ok=True)
-
-
 async def _run_streaming_batches(
     spec: HostSpec,
     layout: Layout,
@@ -782,6 +776,9 @@ async def _run_streaming_batches(
     all_resources: list[dict[str, Any]] = []
     committed_outputs = 0
 
+    # Only batch commits may consume these edits, even if a worker exits mid-write.
+    workspace = layout.run_workspace(run_layout.run_id)
+    workspace.streaming_marker.touch()
     for batch_idx, batch in enumerate(batches):
         prompt = hooks.batch_jobs_prompt(run_layout, batch.job_files)
         try:
@@ -793,7 +790,7 @@ async def _run_streaming_batches(
                 prompt=prompt,
             )
         except Exception:
-            _drop_stale_pending_cursor(run_layout, committed_outputs)
+            run_layout.session_manifest_pending.unlink(missing_ok=True)
             raise
         is_last = batch_idx == len(batches) - 1
         budget_hit = not is_last and (time.monotonic() - started) >= wall_budget
@@ -808,7 +805,7 @@ async def _run_streaming_batches(
                 finalize_incomplete_run=budget_hit,
             )
         except Exception:
-            _drop_stale_pending_cursor(run_layout, committed_outputs)
+            run_layout.session_manifest_pending.unlink(missing_ok=True)
             _record_commit(
                 spec,
                 layout,
