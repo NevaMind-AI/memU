@@ -14,25 +14,31 @@ from memu.hosts.bridging import Layout
 from memu.hosts.codex import cli, hook_status, notify_console
 
 
-def run_hook(base):
-    return cli.main(["hook-run", "--base-dir", str(base)])
+def run_hook(base, *args):
+    return cli.main(["hook-run", "--base-dir", str(base), *args])
 
 
 @pytest.fixture
 def pipeline(monkeypatch):
     calls = []
 
-    async def prepare(*_):
+    async def prepare(_source, layout, **_):
         calls.append("prepare")
-        return 0
+        layout.sessions.mkdir()
+        layout.jobs.mkdir()
+        (layout.sessions / "1.jsonl").touch()
+        (layout.jobs / "1.txt").touch()
+        return 1
 
-    async def commit(*_):
+    async def commit(layout, *, run_id, **_):
+        assert layout.run_workspace(run_id).streaming_marker.is_file()
         calls.append("commit")
-        return 0
+        return {}
 
-    monkeypatch.setattr(host_cli, "_cmd_prepare", prepare)
-    monkeypatch.setattr(host_cli, "_cmd_commit", commit)
-    monkeypatch.setattr(host_cli.hooks, "pending_jobs", lambda _: True)
+    monkeypatch.setattr(host_cli, "prepare", prepare)
+    monkeypatch.setattr(host_cli, "commit_batch", commit)
+    monkeypatch.setattr(host_cli, "_refresh_retrieval", lambda _: None)
+    monkeypatch.setattr(host_cli.events, "flush", lambda: None)
     monkeypatch.setattr(host_cli.hooks, "run_agent", lambda *a, **k: calls.append("evolve"))
     return calls
 
@@ -78,7 +84,7 @@ def test_admitted_outcomes_consume_cooldown_and_release_lock(tmp_path, monkeypat
     monkeypatch.setattr(notify_console.time, "time", lambda: 36000.0)
     if outcome == "exception":
 
-        async def fail(*_):
+        async def fail(*_, automatic):
             raise RuntimeError("synthetic pipeline failure")  # noqa: TRY003
 
         monkeypatch.setattr(host_cli, "_cmd_prepare", fail)
@@ -86,13 +92,15 @@ def test_admitted_outcomes_consume_cooldown_and_release_lock(tmp_path, monkeypat
         monkeypatch.setattr(host_cli.events, "record_cli_error", lambda *a, **k: None)
     elif outcome == "nonzero":
 
-        async def nonzero(*_):
+        async def nonzero(*_, automatic):
             return 2
 
         monkeypatch.setattr(host_cli, "_cmd_prepare", nonzero)
     elif outcome == "no_input":
-        monkeypatch.setattr(host_cli.hooks, "pending_jobs", lambda _: False)
+        monkeypatch.setattr(host_cli, "_prepared_output_count", lambda _: 0)
     assert run_hook(tmp_path) == (1 if outcome == "exception" else 2 if outcome == "nonzero" else 0)
+    if outcome == "no_input":
+        assert pipeline == ["prepare", "commit"]
     with notify_console._workspace_lock(tmp_path) as acquired:
         assert acquired
     assert run_hook(tmp_path) == 0
@@ -139,7 +147,7 @@ with memorize_run(Layout.default('codex', sys.argv[1])) as admitted:
 import sys
 from memu.hosts.codex import cli
 from memu.hosts import host_cli
-async def forbidden(*_):
+async def forbidden(*_, automatic):
     raise AssertionError('busy worker touched pipeline')
 host_cli._cmd_prepare = forbidden
 sys.exit(cli.main(['hook-run', '--base-dir', sys.argv[1]]))
@@ -201,7 +209,6 @@ def test_worker_status_distinguishes_admission(tmp_path, status):
 
 def test_title_then_user_content_waits_for_later_admitted_run(tmp_path, monkeypatch):
     from memu.hosts.bridging import pipeline
-    from memu.hosts.codex.sessions import CodexTranscriptSource
 
     layout = Layout.default("codex", tmp_path / "workspace")
     source_dir = tmp_path / "source"
@@ -225,28 +232,22 @@ def test_title_then_user_content_waits_for_later_admitted_run(tmp_path, monkeypa
     monkeypatch.setattr(notify_console.time, "time", lambda: clock[0])
     selected = []
 
-    async def prepare(*_):
-        await pipeline.prepare(CodexTranscriptSource(source_dir), layout, verify_command="unused")
-        selected.append((layout.sessions / "1.jsonl").read_text())
-        return 0
+    def evolve(_agent, run_layout, **_):
+        selected.append((run_layout.sessions / "1.jsonl").read_text())
 
-    async def commit(*_):
-        await pipeline.commit(layout)
-        return 0
-
-    monkeypatch.setattr(host_cli, "_cmd_prepare", prepare)
-    monkeypatch.setattr(host_cli, "_cmd_commit", commit)
-    monkeypatch.setattr(host_cli.hooks, "run_agent", lambda *a, **k: None)
+    monkeypatch.setattr(host_cli, "_refresh_retrieval", lambda _: None)
+    monkeypatch.setattr(host_cli.events, "flush", lambda: None)
+    monkeypatch.setattr(host_cli.hooks, "run_agent", evolve)
     append("Generate a concise task title")
-    assert run_hook(layout.base) == 0
+    assert run_hook(layout.base, "--session-dir", str(source_dir)) == 0
     cursor = layout.session_manifest.read_bytes()
     append("new user content after title")
     clock[0] += 1
-    assert run_hook(layout.base) == 0
+    assert run_hook(layout.base, "--session-dir", str(source_dir)) == 0
     assert layout.session_manifest.read_bytes() == cursor
     assert len(selected) == 1
     clock[0] += 1800
-    assert run_hook(layout.base) == 0
+    assert run_hook(layout.base, "--session-dir", str(source_dir)) == 0
     assert "new user content after title" in selected[1]
     assert "Generate a concise task title" not in selected[1]
     assert layout.session_manifest.read_bytes() != cursor
@@ -329,7 +330,7 @@ def test_logged_worker_admission_and_failure(tmp_path, monkeypatch, pipeline, ou
         state.mkdir()  # A real I/O error must not be treated as corrupt content.
     elif outcome == "failed":
 
-        async def fail(*_):
+        async def fail(*_, automatic):
             return 2
 
         monkeypatch.setattr(host_cli, "_cmd_prepare", fail)
