@@ -14,8 +14,8 @@ from memu.hosts.bridging import Layout
 from memu.hosts.codex import cli, hook_status, notify_console
 
 
-def run_hook(base, *args):
-    return cli.main(["hook-run", "--base-dir", str(base), *args])
+def run_hook(base, session_dir=None):
+    return cli.main(["hook-run", "--base-dir", str(base), "--session-dir", str(session_dir or base)])
 
 
 @pytest.fixture
@@ -239,15 +239,15 @@ def test_title_then_user_content_waits_for_later_admitted_run(tmp_path, monkeypa
     monkeypatch.setattr(host_cli.events, "flush", lambda: None)
     monkeypatch.setattr(host_cli.hooks, "run_agent", evolve)
     append("Generate a concise task title")
-    assert run_hook(layout.base, "--session-dir", str(source_dir)) == 0
+    assert run_hook(layout.base, source_dir) == 0
     cursor = layout.session_manifest.read_bytes()
     append("new user content after title")
     clock[0] += 1
-    assert run_hook(layout.base, "--session-dir", str(source_dir)) == 0
+    assert run_hook(layout.base, source_dir) == 0
     assert layout.session_manifest.read_bytes() == cursor
     assert len(selected) == 1
     clock[0] += 1800
-    assert run_hook(layout.base, "--session-dir", str(source_dir)) == 0
+    assert run_hook(layout.base, source_dir) == 0
     assert "new user content after title" in selected[1]
     assert "Generate a concise task title" not in selected[1]
     assert layout.session_manifest.read_bytes() != cursor
@@ -334,9 +334,8 @@ def test_logged_worker_admission_and_failure(tmp_path, monkeypatch, pipeline, ou
             return 2
 
         monkeypatch.setattr(host_cli, "_cmd_prepare", fail)
-    monkeypatch.setattr(
-        sys, "argv", ["worker", "--label", "test", "--background", "--", "hook-run", "--base-dir", str(tmp_path)]
-    )
+    args = ["hook-run", "--base-dir", str(tmp_path), "--session-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", ["worker", "--label", "test", "--background", "--", *args])
     monkeypatch.setattr(host_cli.events, "flush", lambda: None)
     monkeypatch.setattr(host_cli.events, "record_cli_error", lambda *a, **k: None)
     lock = notify_console._workspace_lock(tmp_path) if outcome == "busy" else contextlib.nullcontext()
