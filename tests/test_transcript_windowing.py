@@ -218,6 +218,54 @@ def test_coalesce_small_sessions_adds_boundaries_while_isolating_large_windows(t
     assert [m["session_id"] for m in markers] == ["small1", "small2", "small3"]
 
 
+def test_coalesced_prior_context_matches_session_and_track(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / "sessions"
+    root.mkdir()
+    tool = {"type": "message", "message": {"role": "toolResult", "content": [{"type": "text", "text": "ok"}]}}
+    sessions = {
+        "fresh.jsonl": [_pi_user("Write the docs in English.")],
+        "tools.jsonl": [_pi_user("Only run the mobile tests."), tool],
+        "chat.jsonl": [{"type": "compaction", "summary": "Backend project."}, _pi_user("Use pytest here.")],
+    }
+    for idx, (name, records) in enumerate(sessions.items()):
+        path = root / name
+        path.write_text("".join(_j(record) + "\n" for record in records), encoding="utf-8")
+        os.utime(path, (1000 + idx, 1000 + idx))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(_j({"tools.jsonl": {"lines": 1}, "chat.jsonl": {"lines": 1}}), encoding="utf-8")
+    out = tmp_path / "out"
+    count = prepare_transcripts(
+        PiTranscriptSource(root),
+        out,
+        manifest,
+        10,
+        tmp_path / "pending.json",
+        coalesce_small_sessions=True,
+        include_prior_context=True,
+    )
+    assert count == 1
+    jobs = tmp_path / "jobs"
+    prepare_instruction_jobs(jobs, out, tmp_path / "mem", tmp_path / "skill", tmp_path / "rlog", count)
+    memory = (jobs / "1.txt").read_text(encoding="utf-8")
+    skill = (jobs / "2.txt").read_text(encoding="utf-8")
+    assert "Only run the mobile tests." not in memory
+    assert "Only run the mobile tests." in skill
+    assert "Backend project." in memory and "Backend project." in skill
+
+    entries = json.loads((out / ".windows.json").read_text(encoding="utf-8"))["1"]
+    assert "prior_context" not in entries[0]
+    for idx, name in enumerate(("tools", "chat"), start=1):
+        marker = entries[idx]["prior_context"]
+        prior = json.loads(marker)
+        assert prior["session_id"] == name
+        assert prior["key"] == f"{name}.jsonl"
+        assert prior["segment"] == f"{idx + 1}/3"
+        assert marker in skill
+        assert (marker in memory) == (name == "chat")
+    for filename in ("1.jsonl", "1_full.jsonl"):
+        assert "prior_context_readonly" not in (out / filename).read_text(encoding="utf-8")
+
+
 def test_streamed_skip_read_and_zero_turn_compaction_gate(tmp_path: pathlib.Path) -> None:
     root = tmp_path / "sessions"
     proj = root / "--proj--"

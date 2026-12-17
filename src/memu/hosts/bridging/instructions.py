@@ -283,8 +283,8 @@ def _format_memory_index(memory_dir: Path) -> str:
     return "\n".join(lines)
 
 
-def _load_prior_contexts(session_dir: Path) -> dict[int, str]:
-    """Load optional per-output read-only prior context from ``.windows.json``."""
+def _load_prior_contexts(session_dir: Path) -> dict[tuple[int, str], str]:
+    """Include history only for sessions present in each track's transcript."""
     meta_path = session_dir / ".windows.json"
     if not meta_path.is_file():
         return {}
@@ -294,14 +294,18 @@ def _load_prior_contexts(session_dir: Path) -> dict[int, str]:
         return {}
     if not isinstance(raw, dict):
         return {}
-    contexts: dict[int, str] = {}
+    contexts: dict[tuple[int, str], list[str]] = {}
     for key, entries in raw.items():
         if not str(key).isdigit() or not isinstance(entries, list) or not entries:
             continue
-        first = entries[0]
-        if isinstance(first, dict) and isinstance(first.get("prior_context"), str) and first["prior_context"].strip():
-            contexts[int(key)] = first["prior_context"]
-    return contexts
+        for entry in entries:
+            prior = entry.get("prior_context") if isinstance(entry, dict) else None
+            if not isinstance(prior, str) or not prior.strip():
+                continue
+            for track in ("memory", "skill"):
+                if entry.get(f"{track}_bytes"):
+                    contexts.setdefault((int(key), track), []).append(prior)
+    return {target: "\n".join(parts) for target, parts in contexts.items()}
 
 
 _MEMORY_INDEX_HEADER = "\n## Existing memory index (snapshot at prepare)\n\n"
@@ -389,7 +393,7 @@ def prepare_instruction_jobs(
             track_dir=memory_dir,
             write_dir=memory_dir,
         )
-        if prior := prior_contexts.get(idx):
+        if prior := prior_contexts.get((idx, "memory")):
             instruction += (
                 "\n## Read-only prior context (grounding only — do NOT mine)\n\n"
                 "This background context is read-only from earlier in the same session. Use it ONLY to "
@@ -414,7 +418,7 @@ def prepare_instruction_jobs(
             write_dir=skill_dir,
             resource_log=resource_log,
         )
-        if prior := prior_contexts.get(idx):
+        if prior := prior_contexts.get((idx, "skill")):
             instruction += (
                 "\n## Read-only prior context (grounding only — do NOT mine)\n\n"
                 "This background context is read-only from earlier in the same session. Never extract skills "
