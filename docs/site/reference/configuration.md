@@ -86,6 +86,8 @@ A browser GET of an API base URL is not an embedding request and may return Not 
 
 memU expands `~` in the database file path to your home directory. Keep your existing database path when upgrading. On Windows, an explicit path can be written as `db = 'C:\data\memu.sqlite3'` (TOML literal string) or `db = "C:/data/memu.sqlite3"`. Change `--embed-provider` / `--embed-model` for another service; use `--embed-base-url` for a custom endpoint. `embedding.batch_size` must be a positive integer. Omitted model, key, endpoint and batch size follow provider defaults and supported provider environment variables.
 
+memU rejects plain SQLite file paths containing `?` on all platforms. Use a path such as `notes-work.db`. In an explicit `sqlite:///` URL, `?` still starts the query string. If you previously used `notes?work.db`, check `notes` for existing data before switching paths. memU does not move that data automatically.
+
 | Store | `local.db` value | Use |
 | --- | --- | --- |
 | SQLite | Absolute path or `sqlite:///...` URL | Local persistence; one writer at a time |
