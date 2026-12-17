@@ -275,7 +275,7 @@ def _refresh_retrieval(spec: HostSpec) -> None:
         print(f"note: could not refresh the retrieval procedure ({exc})", file=sys.stderr)
 
 
-async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
+async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace, *, automatic: bool = False) -> int:
     source = spec.source_factory(args.session_dir)
     if not source.exists():
         print(f"error: no {spec.display} session log at {source.root()}", file=sys.stderr)
@@ -319,7 +319,7 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
     allocated_dir: Path | None = None
     run_id = getattr(args, "run_id", None)
     if run_id is None:
-        allocated = layout.allocate_run()
+        allocated = layout.allocate_run(automatic=automatic)
         run_id = allocated.run_id
         allocated_dir = allocated.base
         target_layout = layout.with_run(run_id)
@@ -767,7 +767,7 @@ async def _run_streaming_batches(
     console: bool,
 ) -> int:
     hook = spec.hook
-    if console and hook.stream_output is None:
+    if batches and console and hook.stream_output is None:
         raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
 
     started = time.monotonic()
@@ -776,12 +776,12 @@ async def _run_streaming_batches(
     all_resources: list[dict[str, Any]] = []
     committed_outputs = 0
 
-    # Only batch commits may consume these edits, even if a worker exits mid-write.
-    workspace = layout.run_workspace(run_layout.run_id)
-    workspace.streaming_marker.touch()
+    # Even a quiet run must acknowledge observed sessions and clean its own workspace.
+    if not batches:
+        batches = [WorkerBatch(output_indices=(), job_files=(), total_bytes=0, is_isolated=False, segments=())]
     for batch_idx, batch in enumerate(batches):
-        prompt = hooks.batch_jobs_prompt(run_layout, batch.job_files)
-        try:
+        if batch.job_files:
+            prompt = hooks.batch_jobs_prompt(run_layout, batch.job_files) if len(batches) > 1 else None
             hooks.run_agent(
                 hook.agent,
                 run_layout,
@@ -789,9 +789,6 @@ async def _run_streaming_batches(
                 stream_output=hook.stream_output,
                 prompt=prompt,
             )
-        except Exception:
-            run_layout.session_manifest_pending.unlink(missing_ok=True)
-            raise
         is_last = batch_idx == len(batches) - 1
         budget_hit = not is_last and (time.monotonic() - started) >= wall_budget
         commit_started = time.monotonic()
@@ -805,7 +802,6 @@ async def _run_streaming_batches(
                 finalize_incomplete_run=budget_hit,
             )
         except Exception:
-            run_layout.session_manifest_pending.unlink(missing_ok=True)
             _record_commit(
                 spec,
                 layout,
@@ -862,14 +858,14 @@ async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     if hook is None:
         raise RuntimeError(f"{spec.display} has no notify hook")  # noqa: TRY003
     layout = _layout(spec, args)
-    code = await _cmd_prepare(spec, args)
+    code = await _cmd_prepare(spec, args, automatic=True)
     if code:
         return code
     run_layout = layout.with_run(args.run_id)
 
-    num_outputs = _prepared_output_count(run_layout)
-    batches = plan_worker_batches(run_layout.sessions, run_layout.jobs, num_outputs)
-    if len(batches) >= 2:
+    try:
+        num_outputs = _prepared_output_count(run_layout)
+        batches = plan_worker_batches(run_layout.sessions, run_layout.jobs, num_outputs)
         return await _run_streaming_batches(
             spec,
             layout,
@@ -879,12 +875,9 @@ async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
             executable=args.agent,
             console=bool(args.console),
         )
-
-    if hooks.pending_jobs(run_layout):
-        if args.console and hook.stream_output is None:
-            raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
-        hooks.run_agent(hook.agent, run_layout, executable=args.agent, stream_output=hook.stream_output)
-    return await _cmd_commit(spec, args)
+    except Exception:
+        run_layout.session_manifest_pending.unlink(missing_ok=True)
+        raise
 
 
 async def _cmd_report(spec: HostSpec, args: argparse.Namespace) -> int:

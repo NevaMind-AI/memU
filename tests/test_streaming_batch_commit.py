@@ -91,15 +91,21 @@ def test_batch_wall_budget_seconds_parses_and_rejects_invalid(monkeypatch: pytes
 
 
 @pytest.mark.parametrize("failure", ["worker", "commit"])
-@pytest.mark.parametrize("failed_batch", [1, 2])
+@pytest.mark.parametrize(
+    ("turns", "failed_batch", "explicit_first"), [(3, 1, False), (3, 1, True), (6, 1, False), (6, 2, False)]
+)
 def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, failure: str, failed_batch: int
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    turns: int,
+    failed_batch: int,
+    explicit_first: bool,
 ) -> None:
     sessions = tmp_path / "source"
     sessions.mkdir()
     session_file = sessions / "2026_long.jsonl"
-    # Six turns split into two three-turn batches.
-    lines = [_pi_user(f"turn-{idx} durable preference {idx}: " + ("X" * 9000)) for idx in range(6)]
+    lines = [_pi_user(f"turn-{idx} durable preference {idx}: " + ("X" * 9000)) for idx in range(turns)]
     session_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     base = tmp_path / "base"
@@ -143,7 +149,7 @@ def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
         del executable, stream_output
         step = len(store) + 1
         if not retry:
-            assert prompt is not None
+            assert (prompt is None) == (turns == 3)
         if retry and len(calls) == failed_batch:
             first = (run_layout.sessions / "1.jsonl").read_text(encoding="utf-8")
             assert f"turn-{3 * (failed_batch - 1)} " in first
@@ -169,7 +175,6 @@ def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
     assert run_id is not None
     assert (layout.memory / f"pref-batch{failed_batch}.md").is_file()
     assert layout.resources.is_file()
-    assert not layout.session_manifest_pending.exists()
     key = "2026_long.jsonl"
     if failed_batch == 2:
         assert calls[1]["committed_so_far"] == 1
@@ -184,11 +189,15 @@ def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
     before = layout.session_manifest.read_bytes() if layout.session_manifest.exists() else None
     attempts = len(submitted)
     retry = True
-    for flags in ([], ["--run-id", run_id]):
-        assert pi_cli.main(["commit", "--base-dir", str(base), *flags]) != 0
+    explicit = ["--run-id", run_id]
+    for flags in (explicit, []) if explicit_first else ([], explicit):
+        rc = pi_cli.main(["commit", "--base-dir", str(base), *flags])
         assert len(submitted) == attempts
+        assert rc != 0
         assert (layout.session_manifest.read_bytes() if layout.session_manifest.exists() else None) == before
 
+    assert not layout.session_manifest_pending.exists()
+    assert layout.run_workspace(run_id).streaming_marker.is_file()
     # A fresh manual run can commit alongside the failed workspace without consuming it.
     other = tmp_path / "other"
     other.mkdir()
@@ -212,11 +221,13 @@ def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
     assert manual_manifest == (json.loads(before) if before else {})
 
     adm_clock[0] += 1800.0
+    before_retry = len(submitted)
     assert pi_cli.main(args) == 0
-    assert [f["name"] for f in store] == ["pref-batch1", "pref-batch2"]
+    assert len(submitted) - before_retry == turns // 3 - (failed_batch - 1)
+    assert [f["name"] for f in store] == ["pref-batch1", "pref-batch2"][: turns // 3]
     final_manifest = json.loads(layout.session_manifest.read_text(encoding="utf-8"))
     assert final_manifest["manual.jsonl"]["lines"] == 1
-    assert final_manifest[key]["lines"] == 6
+    assert final_manifest[key]["lines"] == turns
     assert "partial" not in final_manifest[key]
     assert not layout.session_manifest_pending.exists()
 

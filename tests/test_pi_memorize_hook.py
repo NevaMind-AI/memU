@@ -91,6 +91,8 @@ def test_pi_hook_runs_pipeline_with_guard_and_cooldown(tmp_path, monkeypatch, fa
 
     class Backend:
         async def list_all_recall_files(self, **kwargs):
+            [preparing] = layout.pending_runs()
+            assert preparing.streaming_marker.is_file()
             return {"recall_files": [], "next_cursor": None}
 
         async def commit_results(self, **kwargs):
@@ -123,7 +125,7 @@ def test_pi_hook_runs_pipeline_with_guard_and_cooldown(tmp_path, monkeypatch, fa
     assert cli.main(args) == int(failure)
     assert bool(committed) is not failure
     assert layout.session_manifest.exists() is not failure
-    assert layout.session_manifest_pending.exists() is failure
+    assert not layout.session_manifest_pending.exists()
     assert os.environ["PI_SESSION_ID"] == "foreground"
     assert "MEMU_BRIDGING_RUN" not in os.environ
     assert cli.main(args) == 0
