@@ -8,8 +8,10 @@ import sqlite3
 from typing import Any
 
 from memu.hosts.bridging.dehydrate import (
+    TOOL_ARG_JSON_LIMIT,
     TOOL_OUTPUT_LIMIT,
     compact_tool_arguments_string,
+    project_hermes_record,
     project_message_envelope,
     strip_transport_noise,
     truncate_head_tail,
@@ -285,6 +287,60 @@ def test_codex_and_workbuddy_dehydrate_images_and_large_tool_payloads(tmp_path: 
     assert full_w[1]["output"]["text"].startswith("BEG-") and "[truncated " in full_w[1]["output"]["text"]
 
 
+def test_hermes_skill_keeps_paths_in_parallel_tool_calls() -> None:
+    paths = ["/work/reader.py", "/work/解析.py", "/work/writer.py"]
+    calls = [
+        {
+            "id": f"call_{idx}",
+            "type": "function",
+            "function": {"name": "write_file", "arguments": _line({"content": "x" * 2000, "path": path})},
+        }
+        for idx, path in enumerate(paths)
+    ]
+    record = _line({"role": "assistant", "tool_calls": json.dumps(calls)})
+    assert project_hermes_record(record, "memory") is None
+    skill = project_hermes_record(record, "skill")
+    assert skill is not None
+    raw = json.loads(skill)["tool_calls"]
+    assert len(raw) <= TOOL_ARG_JSON_LIMIT
+    kept = json.loads(raw)
+    assert [call["id"] for call in kept] == [call["id"] for call in calls]
+    assert [json.loads(call["function"]["arguments"])["path"] for call in kept] == paths
+    assert all(call["function"]["name"] == "write_file" for call in kept)
+
+
+def test_hermes_skill_keeps_short_calls_unchanged_and_preserves_object_arguments() -> None:
+    args = {"path": "/work/config.toml", "content": "small"}
+    calls = [{"id": "c1", "name": "write_file", "arguments": args}]
+    record = _line({"role": "assistant", "tool_calls": json.dumps(calls)})
+    assert project_hermes_record(record, "skill") == record
+
+    args["content"] = "x" * 2000
+    skill = project_hermes_record(_line({"role": "assistant", "tool_calls": json.dumps(calls)}), "skill")
+    assert skill is not None
+    kept = json.loads(json.loads(skill)["tool_calls"])
+    assert kept[0]["arguments"]["path"] == args["path"]
+    assert "[truncated " in kept[0]["arguments"]["content"]
+
+    # Bulky metadata must not crowd the path out of the final pass.
+    args.update({f"field_{i}": "x" * 100 for i in range(50)})
+    skill = project_hermes_record(_line({"role": "assistant", "tool_calls": json.dumps(calls)}), "skill")
+    assert skill is not None
+    assert json.loads(json.loads(skill)["tool_calls"])[0]["arguments"]["path"] == args["path"]
+
+
+def test_hermes_skill_limits_large_call_lists_without_splitting_json() -> None:
+    calls = [{"name": "read_file", "arguments": {"path": f"/work/{i}.py"}} for i in range(50)]
+    record = _line({"role": "assistant", "tool_calls": json.dumps(calls)})
+    skill = project_hermes_record(record, "skill")
+    assert skill is not None
+    raw = json.loads(skill)["tool_calls"]
+    assert len(raw) <= TOOL_ARG_JSON_LIMIT
+    kept = json.loads(raw)
+    assert kept[0] == calls[0]
+    assert kept[-1]["_truncated"] == len(calls) - len(kept) + 1
+
+
 def test_hermes_and_cursor_and_openclaw_track_projection(tmp_path: pathlib.Path) -> None:
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
@@ -305,7 +361,7 @@ def test_hermes_and_cursor_and_openclaw_track_projection(tmp_path: pathlib.Path)
     mem_h = [json.loads(line) for line in (out_h / "1.jsonl").read_text(encoding="utf-8").splitlines()]
     full_h = [json.loads(line) for line in (out_h / "1_full.jsonl").read_text(encoding="utf-8").splitlines()]
     assert "tool_calls" not in mem_h[0]
-    assert "[truncated " in full_h[0]["tool_calls"]
+    assert "[truncated " in json.loads(full_h[0]["tool_calls"])[0]["arg"]
     assert full_h[1]["content"].startswith("TOP-") and full_h[1]["content"].endswith("-BOT")
 
     cursor_dir = tmp_path / "cursor" / "p" / "agent-transcripts" / "s1"
