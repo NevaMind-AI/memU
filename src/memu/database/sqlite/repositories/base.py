@@ -47,16 +47,10 @@ class SQLiteRepoBase:
         """Normalize an embedding read from the JSON column to list[float]."""
         if embedding is None:
             return None
-        # Legacy/defensive: tolerate a JSON-encoded string if one slipped in.
-        if isinstance(embedding, str):
-            try:
-                return [float(x) for x in json.loads(embedding)]
-            except (json.JSONDecodeError, TypeError):
-                logger.debug("Could not parse embedding JSON: %s", embedding)
-                return None
-        # Handle list format (the JSON column deserializes to a Python list).
         try:
-            return [float(x) for x in embedding]
+            # Legacy rows store a JSON string inside the JSON column.
+            values = json.loads(embedding) if isinstance(embedding, str) else embedding
+            return [float(x) for x in values]
         except (ValueError, TypeError, OverflowError):
             logger.debug("Could not normalize embedding %s", embedding)
             return None

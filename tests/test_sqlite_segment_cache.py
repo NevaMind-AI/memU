@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from sqlalchemy import update
 
 from memu.app.settings import DefaultUserModel
 from memu.database.models import RecallFileSegment
@@ -39,6 +41,22 @@ def seed(store: SQLiteStore, count: int, *, user: str = "u1", track: str = "memo
         )
         for i in range(count)
     ]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("invalid", ["n/a", 10**400], ids=["nonnumeric", "overflow"])
+def test_invalid_embedding_does_not_hide_valid_segments(store: SQLiteStore, legacy: bool, invalid: str | int) -> None:
+    good, bad = seed(store, 2)
+    table = store._sqla_models.RecallFileSegment.__table__
+    with store._sessions.engine.begin() as conn:
+        for segment, values in ((good, [1.0, 0.0]), (bad, [invalid, 0.0])):
+            conn.execute(
+                update(table).where(table.c.id == segment.id).values(embedding=json.dumps(values) if legacy else values)
+            )
+
+    hits = store.recall_file_segment_repo.vector_search_segments([1.0, 0.0], 2)
+    assert [segment.id for segment, _ in hits] == [good.id]
+    assert hits[0][1] == pytest.approx(1.0)
 
 
 class CountingCache(list[RecallFileSegment]):
