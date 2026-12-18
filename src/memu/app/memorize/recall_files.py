@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from memu.hosts.bridging.layout import TRACK_DIRS
+from memu.app.memorize.workspace import TRACK_DIRS
 
 
 def _format_timestamp(value: Any) -> str | None:

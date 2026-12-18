@@ -11,11 +11,11 @@ import pytest
 
 from memu.app.memorize.input import MemorizeInput, MessageInput
 from memu.app.memorize.lifecycle import MemorizeWorkspace, commit_memorize, prepare_memorize
+from memu.app.memorize.recall_files import read_recall_file, read_recall_file_metadata
 from memu.hosts import host_cli, retrieval
 from memu.hosts.base import RecordKind, TranscriptSource
 from memu.hosts.bridging import Layout, commit, pipeline
 from memu.hosts.bridging.pipeline import prepare_run
-from memu.hosts.bridging.recall_files import read_recall_file, read_recall_file_metadata
 from memu.hosts.codex.cli import SPEC as CODEX_SPEC
 from memu.hosts.hooks import _agent_base_dir
 

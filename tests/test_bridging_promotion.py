@@ -287,8 +287,8 @@ async def test_older_commit_cannot_replace_a_shorter_rewritten_transcript(rig, m
 
 @pytest.mark.parametrize("stop", ["budget", "complete", "rewrite"])
 async def test_streaming_progress_interleaved_with_manual_prepare(rig, monkeypatch, stop) -> None:
+    from memu.app.memorize.batching import plan_worker_batches
     from memu.hosts.base import TranscriptRead
-    from memu.hosts.bridging.batching import plan_worker_batches
     from memu.hosts.bridging.pipeline import commit_batch, prepare_run
 
     source, layout, _ = rig
@@ -338,11 +338,13 @@ async def test_promotion_failure_preserves_working_files(rig, monkeypatch) -> No
         raise OSError("save failed")  # noqa: TRY003
 
     monkeypatch.setattr(transcripts, "_atomic_write_json", fail_save)
-    with pytest.raises(OSError, match="save failed"):
+    with pytest.raises(RuntimeError, match=r"save failed.*do not resubmit"):
         await commit(layout)
     assert layout.session_manifest_pending.is_file()
     assert (layout.sessions / "1.jsonl").is_file()
     assert (layout.jobs / "1.txt").is_file()
+    with pytest.raises(RuntimeError, match="do not resubmit"):
+        await commit(layout)
 
 
 async def test_commit_promotes_the_cursor_exactly_once(rig) -> None:

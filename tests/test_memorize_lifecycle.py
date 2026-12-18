@@ -104,8 +104,8 @@ async def test_prepare_mirrors_all_pages_and_returns_ordered_jobs(tmp_path: Path
 
     assert backend.list_cursors == [None, "1"]
     assert [path.name for path in prepared.jobs] == ["1.txt", "2.txt", "3.txt"]
-    assert (workspace.memory / "profile.md").exists()
-    assert (workspace.skill / "deploy.md").exists()
+    assert not list(workspace.memory.iterdir())
+    assert not list(workspace.skill.iterdir())
     for job, target, filename in [
         (prepared.jobs[0], workspace.memory, "profile.md"),
         (prepared.jobs[1], workspace.skill, "deploy.md"),
@@ -115,7 +115,7 @@ async def test_prepare_mirrors_all_pages_and_returns_ordered_jobs(tmp_path: Path
         assert f"Never modify `{target}`" not in instructions
         assert f"Never modify `{mirror}`" in instructions
         assert f"under `{target}`" in instructions
-        assert (mirror / filename).read_bytes() == (target / filename).read_bytes()
+        assert (mirror / filename).is_file()
     assert not (workspace.base / "other" / "ignored.md").exists()
     assert str(prepared.transcript.memory_path) in prepared.jobs[0].read_text(encoding="utf-8")
     assert str(prepared.transcript.skill_path) in prepared.jobs[1].read_text(encoding="utf-8")
@@ -285,3 +285,18 @@ async def test_noop_commit_allows_next_session(tmp_path: Path) -> None:
 async def test_commit_requires_active_run(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="no active run"):
         await commit_memorize(MemorizeWorkspace(tmp_path / "workspace"), FakeBackend())
+
+
+async def test_commit_of_preexisting_in_place_run_uses_its_baseline(tmp_path: Path) -> None:
+    workspace = MemorizeWorkspace(tmp_path)
+    workspace.memory.mkdir()
+    note = workspace.memory / "note.md"
+    note.write_text("---\nname: note\n---\noriginal", encoding="utf-8")
+    lifecycle_module.prepare_jobs(
+        workspace, workspace.base, 0, verify_command="verify", resolve_template=lambda _name, fallback: fallback
+    )
+    workspace.active_run.write_text('{"schema_version":"1.0"}', encoding="utf-8")
+    note.write_text("---\nname: note\n---\nlegacy edit", encoding="utf-8")
+    backend = FakeBackend()
+    await commit_memorize(workspace, backend)
+    assert [note["content"] for note in backend.commits[0]["recall_files"]] == ["legacy edit"]

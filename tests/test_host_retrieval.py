@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from memu import env
+from memu.app.memorize.recall_files import write_recall_file
 from memu.hosts import retrieval
-from memu.hosts.bridging.recall_files import write_recall_file
 
 
 def _result() -> dict:
@@ -174,7 +174,7 @@ def test_projection_returns_empty_layers() -> None:
     ],
 )
 @pytest.mark.parametrize("mode", ["local", "cloud"])
-async def test_configured_cutoff_filters_before_mirroring(tmp_path, monkeypatch, query, kind, expected, mode):
+async def test_configured_cutoff_preserves_user_scope(tmp_path, monkeypatch, query, kind, expected, mode):
     monkeypatch.setattr(env, "_file_values", lambda: {})
     monkeypatch.setenv("MEMU_MEMORY_MODE", mode)
     for category, score in (("SHORT", "0.4"), ("LONG", "0.6"), ("EXTRACTED", "0.4")):
@@ -201,7 +201,8 @@ async def test_configured_cutoff_filters_before_mirroring(tmp_path, monkeypatch,
         "retained_segments": expected,
         "returned_hits": expected,
     }
-    assert (tmp_path / "memory/coffee-preferences.md").exists() is bool(expected)
+    assert not (tmp_path / "memory/coffee-preferences.md").exists()
+    assert all("path" not in hit and "content" in hit for hit in result["hits"])
     assert len(result["resources"]) == 1  # Segment calibration does not cover resources.
 
 

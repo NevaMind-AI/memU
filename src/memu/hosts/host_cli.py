@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import os
 import re
 import shlex
@@ -38,13 +39,13 @@ from pathlib import Path
 from typing import Any, Literal
 
 from memu import events
+from memu.app.memorize.batching import WorkerBatch, plan_worker_batches
+from memu.app.memorize.instructions import refresh_memory_job_indexes
+from memu.app.memorize.resources import verify_resource_log
 from memu.hosts import config_cmd, hooks, instruction, retrieval, templates
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging import Layout, commit, prepare, self_sessions
-from memu.hosts.bridging.batching import WorkerBatch, batch_wall_budget_seconds, plan_worker_batches
-from memu.hosts.bridging.instructions import refresh_memory_job_indexes
 from memu.hosts.bridging.pipeline import MAX_JOBS, commit_batch
-from memu.hosts.bridging.resources import verify_resource_log
 
 ScheduleBackend = Literal["os", "native", "external", "hook"]
 """The existing scheduler arrangement a host documents; informational only."""
@@ -749,6 +750,24 @@ async def _cmd_hook_run(spec: HostSpec, args: argparse.Namespace) -> int:
     return await _run_hook_pipeline(spec, args)
 
 
+DEFAULT_BATCH_WALL_BUDGET_SECONDS = 20 * 60
+BATCH_BUDGET_ENV = "MEMU_MEMORIZE_BATCH_BUDGET_SECONDS"
+
+
+def batch_wall_budget_seconds() -> float:
+    """Resolve the soft multi-batch wall-clock cap from the environment."""
+    raw = os.environ.get(BATCH_BUDGET_ENV, "").strip()
+    if not raw:
+        return float(DEFAULT_BATCH_WALL_BUDGET_SECONDS)
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return float(DEFAULT_BATCH_WALL_BUDGET_SECONDS)
+    if not math.isfinite(parsed) or parsed <= 0:
+        return float(DEFAULT_BATCH_WALL_BUDGET_SECONDS)
+    return parsed
+
+
 def _prepared_output_count(run_layout: Any) -> int:
     try:
         return sum(1 for path in run_layout.sessions.glob("*.jsonl") if path.stem.isdigit())
@@ -821,7 +840,7 @@ async def _run_streaming_batches(
             remaining_indices = tuple(i for rem in batches[batch_idx + 1 :] for i in rem.output_indices)
             refresh_memory_job_indexes(
                 run_layout.jobs,
-                layout.mirror_memory,
+                run_layout.run_mirror_memory,
                 run_layout.memory,
                 indices=remaining_indices,
             )

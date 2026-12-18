@@ -69,6 +69,41 @@ async def example():
 
 This example makes embedding requests and writes to the SQLite store. Use a test database when trying it.
 
+## Prepare jobs for a third-party executor
+
+The Developer CLI and first-party Host adapters share the Memorize job and commit machinery. Python integrations can use it without installing a Host. The integration supplies validated conversations, runs the jobs with its own executor, and chooses when to commit. Use a separate workspace per concurrent run and the same backend throughout a run.
+
+```python
+from pathlib import Path
+
+from memu.app.memorize import (
+    MemorizeInput, MemorizeWorkspace, MessageInput,
+    commit_memorize_batch, plan_memorize_batches, prepare_memorize,
+)
+
+async def memorize(service, execute_jobs):
+    workspace = MemorizeWorkspace(Path("runs/example-run"))
+    prepared = await prepare_memorize(
+        MemorizeInput(items=[MessageInput(role="user", content="Prefer local tests.")]),
+        workspace,
+        service,
+        user={"user_id": "alice"},
+        verify_command="my-integration verify-resources example-run",
+        windowed=True,
+    )
+    batches = plan_memorize_batches(prepared)
+    for index, batch in enumerate(batches):
+        await execute_jobs([workspace.jobs / name for name in batch.job_files])
+        await commit_memorize_batch(
+            workspace, service, batch=batch, num_outputs=len(prepared.transcripts),
+            is_final_batch=index == len(batches) - 1,
+        )
+```
+
+`execute_jobs` and the resource-verification command belong to your integration. The verifier can use `verify_resource_log` from `memu.app.memorize.resources` with `workspace.resource_log` and `workspace.resources`. Execute batches serially and commit only after every job in the current batch succeeds. For a single commit, execute `prepared.jobs` and call `commit_memorize(workspace, service)` instead. The default preserves one transcript pair per input; `windowed=True` dehydrates tool records and applies the shared window budgets. Keep all scope fields needed for isolation in `user`; omitting it uses the backend's default, not a separate tenant.
+
+A backend rejection preserves the staged files for retry. If a commit reports it was acknowledged but cleanup failed, do not submit that run again. If completion is ambiguous (for example, a connection breaks during commit), check the store before retrying. Files modified during a successful commit are kept for a follow-up commit.
+
 ## Scope and failure handling
 
 The default user model provides `user_id` and `agent_id`. Configure a custom model through `user_config` when needed. Pass the intended `user` on writes and `where` on reads. Unknown filter fields raise `ValueError`; an omitted scope does not provide tenant isolation.

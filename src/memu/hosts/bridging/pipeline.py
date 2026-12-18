@@ -19,20 +19,15 @@ from pathlib import Path
 from typing import Any
 
 from memu import events
+from memu.agentic_backend import AgenticMemoryBackend
+from memu.app.memorize.batching import WorkerBatch
+from memu.app.memorize.materialize import _atomic_write_text
+from memu.app.memorize.workflow import commit_workspace, has_pending_edits, prepare_jobs, refresh_mirror
 from memu.env import build_agentic_memory_backend_from_env
 from memu.hosts import templates
 from memu.hosts.base import TranscriptSource
-from memu.hosts.bridging.batching import WorkerBatch
-from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
-from memu.hosts.bridging.layout import TRACK_DIRS, Layout, RunWorkspace
-from memu.hosts.bridging.manifest import diff_tracked, hash_file, load_manifest, save_manifest, snapshot_tracked
-from memu.hosts.bridging.recall_files import (
-    finalize_recall_file,
-    prune_recall_mirror,
-    read_recall_file,
-    write_recall_file,
-)
-from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
+from memu.hosts.bridging.layout import Layout, RunWorkspace
+from memu.hosts.bridging.mirror import mirror_scope, use_shared_mirror
 from memu.hosts.bridging.transcripts import prepare_transcripts, promote_session_changes
 
 # Caps prepared `<idx>.jsonl` / `<idx>_full.jsonl` output groups per run (at most
@@ -64,26 +59,13 @@ async def _refresh_shared_mirror(
 ) -> None:
     started = time.monotonic()
     listed = 0
-    cursor: str | None = None
-    kept: set[Path] = set()
+
+    def count_page(count: int) -> None:
+        nonlocal listed
+        listed += count
+
     try:
-        for subdir in TRACK_DIRS.values():
-            (mirror_base / subdir).mkdir(parents=True, exist_ok=True)
-        while True:
-            result = await backend.list_all_recall_files(cursor=cursor)
-            page = result["recall_files"]
-            listed += len(page)
-            for recall_file in page:
-                target_subdir = TRACK_DIRS.get(recall_file.get("track"))
-                if target_subdir is None:
-                    continue
-                written = write_recall_file(mirror_base, target_subdir, recall_file)
-                if written is not None:
-                    kept.add(written)
-            cursor = result.get("next_cursor")
-            if not cursor:
-                break
-        prune_recall_mirror(mirror_base, kept)
+        await refresh_mirror(backend, mirror_base, count_page=count_page)
     except Exception:
         events.record_list(started=started, listed=listed, success=False, host=host, session_id_env=session_id_env)
         raise
@@ -109,6 +91,11 @@ async def prepare_run(
     pending = layout.with_run(workspace.run_id).session_manifest_pending
     preparing = pending.with_suffix(".preparing")
     try:
+        backend = build_agentic_memory_backend_from_env()
+        mirror = _run_mirror(workspace, backend, layout.resolved_mirror_base)
+        scope = mirror_scope(backend)
+        if scope is not None:
+            _atomic_write_text(workspace.store_marker, scope)
         num_sessions = prepare_transcripts(
             source,
             out_dir=workspace.sessions,
@@ -123,42 +110,8 @@ async def prepare_run(
 
         # Refresh only the shared read-only mirror (never the run's write dirs)
         # so uncommitted edits inside any run-<id> workspace cannot be overwritten (#847).
-        backend = build_agentic_memory_backend_from_env()
-        await _refresh_shared_mirror(
-            backend,
-            layout.resolved_mirror_base,
-            host=host,
-            session_id_env=session_id_env,
-        )
-
-        for subdir in workspace.track_dirs:
-            (workspace.base / subdir).mkdir(parents=True, exist_ok=True)
-        if not workspace.memory_manifest.exists():
-            snapshot_tracked(workspace.base, workspace.track_dirs, workspace.memory_manifest)
-
-        workspace.resource_log.unlink(missing_ok=True)
-        workspace.resources.unlink(missing_ok=True)
-
-        prepare_instruction_jobs(
-            job_dir=workspace.jobs,
-            session_dir=workspace.sessions,
-            memory_dir=workspace.memory,
-            skill_dir=workspace.skill,
-            resource_log=workspace.resource_log,
-            num_sessions=num_sessions,
-            read_memory_dir=layout.mirror_memory,
-            read_skill_dir=layout.mirror_skill,
-            memory_template=templates.resolve(templates.MEMORY_JOB, MEMORY_JOB_TEMPLATE),
-            skill_template=templates.resolve(templates.SKILL_JOB, SKILL_JOB_TEMPLATE),
-        )
-        if num_sessions:
-            prepare_resource_job(
-                job_dir=workspace.jobs,
-                verify_command=verify_command,
-                resource_file=workspace.resources,
-                job_index=2 * num_sessions + 1,
-                template=templates.resolve(templates.RESOURCE_JOB, RESOURCE_JOB_TEMPLATE),
-            )
+        await _refresh_shared_mirror(backend, mirror, host=host, session_id_env=session_id_env)
+        prepare_jobs(workspace, mirror, num_sessions, verify_command=verify_command, resolve_template=templates.resolve)
         # A failed prepare must never leave a cursor eligible for promotion.
         preparing.replace(pending)
     except Exception:
@@ -193,173 +146,82 @@ async def prepare(
     return num_sessions
 
 
-def _workspace_has_pending_edits(
-    base_dir: Path, track_dirs: list[str], manifest_path: Path, resources_path: Path
-) -> bool:
-    if diff_tracked(base_dir, track_dirs, manifest_path):
-        return True
-    return bool(read_resources(resources_path))
-
-
-def _update_mirror_after_commit(
-    mirror_base: Path,
-    submitted: list[dict[str, Any]],
-    result: dict[str, Any],
-) -> None:
-    returned_by_key = {
-        (rf.get("track"), rf.get("name")): rf
-        for rf in result.get("recall_files", [])
-        if isinstance(rf, dict) and rf.get("track") and rf.get("name")
-    }
-    for recall_file in submitted:
-        target = returned_by_key.get((recall_file.get("track"), recall_file.get("name")), recall_file)
-        subdir = TRACK_DIRS.get(target.get("track") or "")
-        if subdir is not None:
-            write_recall_file(mirror_base, subdir, target)
-
-
-def _finalize_and_update_manifest(
-    base_dir: Path,
-    track_dirs: list[str],
-    manifest_path: Path,
-    changed: list[Path],
-    recall_files: list[dict[str, Any]],
-    submitted_hashes: list[str],
-) -> None:
-    new_manifest = {key: value for key, value in load_manifest(manifest_path).items() if (base_dir / key).is_file()}
-    for path, recall_file, pre_hash in zip(changed, recall_files, submitted_hashes, strict=True):
-        key = path.relative_to(base_dir).as_posix()
-        if path.is_file() and hash_file(path) == pre_hash:
-            finalize_recall_file(path, recall_file)
-            if path.is_file():
-                new_manifest[key] = hash_file(path)
-            else:
-                new_manifest.pop(key, None)
-        else:
-            # File changed mid-commit (#849): preserve the newer bytes on disk and
-            # leave it unmarked so the next commit picks it up.
-            new_manifest.pop(key, None)
-    # Also ensure track dirs without manifest won't fail on reload later.
-    _ = track_dirs
-    save_manifest(manifest_path, new_manifest)
-
-
-def _cleanup_working_files(
-    *,
-    jobs_dir: Path,
-    sessions_dir: Path,
-    resource_log: Path,
-    resources_path: Path,
-    submitted_resources_hash: str | None,
-    cleanup_job_files: Collection[str] | None,
-    cleanup_session_indices: Collection[int] | None,
-) -> None:
-    if cleanup_job_files is None:
-        for stale in jobs_dir.glob("*.txt"):
-            stale.unlink()
-    else:
-        for name in cleanup_job_files:
-            (jobs_dir / name).unlink(missing_ok=True)
-
-    if cleanup_session_indices is None:
-        for stale in sessions_dir.glob("*.jsonl"):
-            stale.unlink()
-        (sessions_dir / ".windows.json").unlink(missing_ok=True)
-    else:
-        for idx in cleanup_session_indices:
-            (sessions_dir / f"{idx}.jsonl").unlink(missing_ok=True)
-            (sessions_dir / f"{idx}_full.jsonl").unlink(missing_ok=True)
-
-    resource_log.unlink(missing_ok=True)
-    if (
-        resources_path.is_file()
-        and submitted_resources_hash is not None
-        and hash_file(resources_path) == submitted_resources_hash
-    ):
-        resources_path.unlink(missing_ok=True)
+def _run_mirror(workspace: RunWorkspace, backend: AgenticMemoryBackend, shared: Path) -> Path:
+    scope = mirror_scope(backend)
+    if workspace.store_marker.is_file() and workspace.store_marker.read_text(encoding="utf-8") != scope:
+        msg = "the run was prepared with another memory store; restore that configuration"
+        raise ValueError(msg)
+    if workspace.local_mirror.is_dir() or not use_shared_mirror(shared, scope):
+        return workspace.local_mirror
+    return shared
 
 
 async def _commit_target(
+    workspace: RunWorkspace,
+    backend: AgenticMemoryBackend,
     *,
-    base_dir: Path,
-    jobs_dir: Path,
-    sessions_dir: Path,
-    manifest_path: Path,
-    resource_log: Path,
-    resources_path: Path,
-    track_dirs: list[str],
     mirror_base: Path,
-    backend: Any,
     run_layout: Layout | None = None,
     segments: Collection[dict[str, Any]] | None = None,
     cleanup_job_files: Collection[str] | None = None,
     cleanup_session_indices: Collection[int] | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    subdir_track = {subdir: track for track, subdir in TRACK_DIRS.items()}
-    changed = diff_tracked(base_dir, track_dirs, manifest_path)
-    recall_files = [read_recall_file(path, subdir_track[path.relative_to(base_dir).parts[0]]) for path in changed]
-    submitted_hashes = [hash_file(path) for path in changed]
-    submitted_resources_hash = hash_file(resources_path) if resources_path.is_file() else None
-    resources = read_resources(resources_path)
+    def promote() -> None:
+        if run_layout is not None:
+            promote_session_changes(run_layout.session_manifest, run_layout.session_manifest_pending, segments=segments)
 
-    result: dict[str, Any] = await backend.commit_results(recall_files=recall_files, resource=resources)
-
-    if base_dir.resolve() != mirror_base.resolve():
-        _update_mirror_after_commit(mirror_base, recall_files, result)
-    _finalize_and_update_manifest(base_dir, track_dirs, manifest_path, changed, recall_files, submitted_hashes)
-
-    if run_layout is not None:
-        promote_session_changes(run_layout.session_manifest, run_layout.session_manifest_pending, segments=segments)
-
-    _cleanup_working_files(
-        jobs_dir=jobs_dir,
-        sessions_dir=sessions_dir,
-        resource_log=resource_log,
-        resources_path=resources_path,
-        submitted_resources_hash=submitted_resources_hash,
+    return await commit_workspace(
+        workspace,
+        backend,
+        mirror=_run_mirror(workspace, backend, mirror_base),
+        promote=promote,
         cleanup_job_files=cleanup_job_files,
         cleanup_session_indices=cleanup_session_indices,
+        keep_guard_on_clean=run_layout is not None and cleanup_session_indices is None,
     )
 
-    still_dirty = bool(diff_tracked(base_dir, track_dirs, manifest_path)) or resources_path.is_file()
-    return result, not still_dirty
+
+def _retire_run(layout: Layout, workspace: RunWorkspace) -> None:
+    # Make the run unreachable before recursive deletion can partially succeed.
+    discarded = workspace.base.with_name(f".{workspace.run_id}.finished")
+    try:
+        workspace.base.rename(discarded)
+    except OSError as exc:
+        msg = f"could not retire run {workspace.run_id}: {exc}; do not resubmit acknowledged work"
+        raise RuntimeError(msg) from exc
+    layout.clear_active_run(workspace.run_id)
+    shutil.rmtree(discarded, ignore_errors=True)
 
 
 async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backend: Any) -> dict[str, Any]:
     targets = [ws for ws in targets if not ws.streaming_marker.exists()]
+    if targets and all(ws.commit_guard.exists() for ws in targets):
+        msg = "run commit in progress or acknowledged; do not resubmit"
+        raise RuntimeError(msg)
+    targets = [ws for ws in targets if not ws.commit_guard.exists()]
     if not targets:
         msg = "Streaming runs cannot be committed manually. Run prepare again to retry remaining turns."
         raise ValueError(msg)
     committed_recall_files: list[dict[str, Any]] = []
     committed_resources: list[dict[str, Any]] = []
-    dirty_targets = [
-        ws for ws in targets if _workspace_has_pending_edits(ws.base, ws.track_dirs, ws.memory_manifest, ws.resources)
-    ]
+    dirty_targets = [ws for ws in targets if has_pending_edits(ws)]
     commit_list = dirty_targets or [targets[-1]]
     clean_only = [ws for ws in targets if ws not in commit_list]
 
     for ws in commit_list:
         result, clean = await _commit_target(
-            base_dir=ws.base,
-            jobs_dir=ws.jobs,
-            sessions_dir=ws.sessions,
-            manifest_path=ws.memory_manifest,
-            resource_log=ws.resource_log,
-            resources_path=ws.resources,
-            track_dirs=ws.track_dirs,
+            ws,
+            backend,
             mirror_base=layout.resolved_mirror_base,
-            backend=backend,
             run_layout=layout.with_run(ws.run_id),
         )
         committed_recall_files.extend(result.get("recall_files", []))
         committed_resources.extend(result.get("resources", []))
         if clean:
-            shutil.rmtree(ws.base, ignore_errors=True)
-            layout.clear_active_run(ws.run_id)
+            _retire_run(layout, ws)
 
     for ws in clean_only:
-        shutil.rmtree(ws.base, ignore_errors=True)
-        layout.clear_active_run(ws.run_id)
+        _retire_run(layout, ws)
 
     return {"recall_files": committed_recall_files, "resources": committed_resources}
 
@@ -388,15 +250,9 @@ async def commit(layout: Layout, *, run_id: str | None = None) -> dict[str, Any]
         elif (layout.base / ".memory_manifest.json").is_file() or (layout.base / "resources.md").is_file():
             legacy = RunWorkspace(base=layout.base, run_id="legacy")
             result, _ = await _commit_target(
-                base_dir=legacy.base,
-                jobs_dir=legacy.jobs,
-                sessions_dir=legacy.sessions,
-                manifest_path=legacy.memory_manifest,
-                resource_log=legacy.resource_log,
-                resources_path=legacy.resources,
-                track_dirs=legacy.track_dirs,
+                legacy,
+                backend,
                 mirror_base=layout.resolved_mirror_base,
-                backend=backend,
             )
             # Only a legacy flat workspace can own the old host-wide pending file.
             pending_cursor = legacy.base / (layout.session_manifest.name + ".pending")
@@ -426,27 +282,14 @@ async def commit_batch(
     )
     backend = build_agentic_memory_backend_from_env()
     clean_all = is_final_batch or finalize_incomplete_run
-    cleanup_job_files = (
-        None
-        if clean_all
-        else [
-            *[f"{idx}.txt" for idx in batch.output_indices],
-            *[f"{num_outputs + idx}.txt" for idx in batch.output_indices],
-        ]
-    )
+    cleanup_job_files = None if clean_all else batch.track_job_files(num_outputs)
     cleanup_session_indices = None if clean_all else batch.output_indices
 
     run_layout = layout.with_run(resolved_run_id) if resolved_run_id else None
     result, clean = await _commit_target(
-        base_dir=run_ws.base,
-        jobs_dir=run_ws.jobs,
-        sessions_dir=run_ws.sessions,
-        manifest_path=run_ws.memory_manifest,
-        resource_log=run_ws.resource_log,
-        resources_path=run_ws.resources,
-        track_dirs=run_ws.track_dirs,
+        run_ws,
+        backend,
         mirror_base=layout.resolved_mirror_base,
-        backend=backend,
         run_layout=run_layout,
         segments=None if is_final_batch else batch.segments,
         cleanup_job_files=cleanup_job_files,
@@ -456,6 +299,5 @@ async def commit_batch(
         if not is_final_batch:
             run_layout.session_manifest_pending.unlink(missing_ok=True)
         if clean:
-            shutil.rmtree(run_ws.base, ignore_errors=True)
-            layout.clear_active_run(run_ws.run_id)
+            _retire_run(layout, run_ws)
     return result

@@ -96,7 +96,7 @@ memU 会将数据库文件路径中的 `~` 展开为用户主目录。升级时�
 
 使用 `memu memorize prepare --db` 指定 SQLite 文件路径或普通 `sqlite:///...` URL 后，即使切换目录，返回的提交命令也会使用同一文件。提交时显式传入的 `--db` 优先。对于 PostgreSQL 连接串、SQLite `file:` URI 和带查询参数的 SQLite URL，提交时需再次传入 `--db`。memU 不会将这些值写入运行目录或输出的命令。
 
-在 `memu memorize prepare` 返回的工作目录中，`mirror/memory/` 和 `mirror/skill/` 存放原始内容的只读副本。请在工作目录根部的 `memory/` 和 `skill/` 中编辑文件。修改前先检查同一次运行中较早的任务是否已经更新了这些文件。
+`memu memorize prepare` 创建的新运行中，`memory/` 和 `skill/` 输出目录初始为空。原文件位于本次运行的只读 `mirror/memory/` 和 `mirror/skill/` 中，不与其他运行或数据库共享。后续任务先读暂存版本，没有时再读镜像。如果集成原来直接编辑 `memory/profile.md`，现在应读取 `mirror/memory/profile.md`，再将修改后的完整内容写入 `memory/profile.md`，保留原有 `name` 和文件名。技能文件也遵循同一规则。已准备的旧运行仍可按原清单提交。
 
 宿主适配器要求显式配置 Local 存储。写入与检索需使用相同数据库、provider 和模型。远程 Embedding 服务会接收被嵌入的文本，且可能收费；完全离线运行需要本地 Embedding。
 

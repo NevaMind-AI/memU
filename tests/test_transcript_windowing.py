@@ -7,8 +7,8 @@ import os
 import pathlib
 from typing import Any
 
+from memu.app.memorize.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
 from memu.hosts.base import TranscriptSource
-from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
 from memu.hosts.bridging.transcripts import prepare_transcripts
 from memu.hosts.claude_code.desktop_sessions import ClaudeDesktopTranscriptSource
 from memu.hosts.claude_code.sessions import ClaudeCodeTranscriptSource
@@ -95,7 +95,16 @@ def test_split_prefers_compaction_then_turn_boundaries_and_rolls_prior_context(t
     assert "Turn 2 topic B" in json.dumps(p3["recent_turns"])
 
     job_dir = tmp_path / "jobs"
-    prepare_instruction_jobs(job_dir, out, tmp_path / "mem", tmp_path / "skill", tmp_path / "rlog", count)
+    prepare_instruction_jobs(
+        job_dir,
+        out,
+        tmp_path / "mem",
+        tmp_path / "skill",
+        tmp_path / "rlog",
+        count,
+        read_memory_dir=tmp_path / "mirror-memory",
+        read_skill_dir=tmp_path / "mirror-skill",
+    )
     job2 = (job_dir / "2.txt").read_text(encoding="utf-8")
     assert "## Read-only prior context" in job2
     assert "Discussed topic A constraints." in job2

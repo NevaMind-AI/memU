@@ -96,7 +96,7 @@ memU rejects plain SQLite file paths containing `?` on all platforms. Use a path
 
 When you pass a SQLite file path or a plain `sqlite:///...` URL to `memu memorize prepare --db`, the returned commit command reuses that file even from another directory. An explicit `--db` at commit takes precedence. For PostgreSQL connection strings, SQLite `file:` URIs and SQLite URLs with query parameters, repeat `--db` at commit. memU keeps these values out of the run files and the printed command.
 
-In the workspace returned by `memu memorize prepare`, treat `mirror/memory/` and `mirror/skill/` as read-only copies of the originals. Make edits in `memory/` and `skill/` at the workspace root. Check these working files for changes from earlier jobs in the same run.
+A new `memu memorize prepare` run starts with empty `memory/` and `skill/` output directories. Originals are in the run's read-only `mirror/memory/` and `mirror/skill/`, isolated from other runs and databases. Later jobs read the staged version first and fall back to the mirror. If an integration used to edit `memory/profile.md` in place, read `mirror/memory/profile.md` instead and write the complete updated file to `memory/profile.md`, retaining its `name` and filename. The same rule applies to skills. Previously prepared runs can still be committed with their original manifest.
 
 Host adapters require an explicit local store. Keep the same database, provider and model for recording and retrieval. Remote embedding services receive the text being embedded and may charge for usage; fully offline operation requires local embeddings.
 
