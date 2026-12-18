@@ -64,7 +64,9 @@ def test_developer_and_codex_stage_and_commit_the_same_two_track_outputs(
 
     def developer_prepare(db: Path) -> dict:
         assert cli.main(["memorize", "prepare", *payload_paths, "--db", str(db), "--json"]) == 0
-        return json.loads(capsys.readouterr().out)
+        result = json.loads(capsys.readouterr().out)
+        assert isinstance(result, dict)
+        return result
 
     prepared = developer_prepare(store)
     isolated = developer_prepare(other_store)
