@@ -69,6 +69,41 @@ async def example():
 
 此示例会请求 Embedding 并写入 SQLite。尝试时请使用测试数据库。
 
+## 为第三方执行器准备任务
+
+Developer CLI 与第一方宿主共用 Memorize 的任务准备和提交逻辑。Python 集成无需安装官方宿主：由集成传入校验后的对话，使用自己的执行器运行任务，并选择提交时机。并发运行使用不同的工作区；同一次运行使用同一后端。
+
+```python
+from pathlib import Path
+
+from memu.app.memorize import (
+    MemorizeInput, MemorizeWorkspace, MessageInput,
+    commit_memorize_batch, plan_memorize_batches, prepare_memorize,
+)
+
+async def memorize(service, execute_jobs):
+    workspace = MemorizeWorkspace(Path("runs/example-run"))
+    prepared = await prepare_memorize(
+        MemorizeInput(items=[MessageInput(role="user", content="Prefer local tests.")]),
+        workspace,
+        service,
+        user={"user_id": "alice"},
+        verify_command="my-integration verify-resources example-run",
+        windowed=True,
+    )
+    batches = plan_memorize_batches(prepared)
+    for index, batch in enumerate(batches):
+        await execute_jobs([workspace.jobs / name for name in batch.job_files])
+        await commit_memorize_batch(
+            workspace, service, batch=batch, num_outputs=len(prepared.transcripts),
+            is_final_batch=index == len(batches) - 1,
+        )
+```
+
+`execute_jobs` 与资源校验命令由集成方提供。校验时可调用 `memu.app.memorize.resources` 的 `verify_resource_log`，传入 `workspace.resource_log` 和 `workspace.resources`。请顺序执行各批次，仅当本批所有任务成功后再提交。若只想提交一次，执行 `prepared.jobs` 后调用 `commit_memorize(workspace, service)`。默认每份输入生成一对记录；`windowed=True` 对工具记录脱水并使用共享窗口预算。请在 `user` 中传入隔离所需的全部作用域字段；省略时使用后端默认作用域，不会自动隔离租户。
+
+后端拒绝提交时会保留暂存文件以便重试。如果已确认提交成功但清理失败，请勿重提该运行。如果无法确定是否提交成功（例如提交期间连接断开），先检查存储库再决定是否重试。成功提交期间写入的新改动会保留，供后续提交。
+
 ## Scope 与失败处理
 
 默认用户模型包含 `user_id` 和 `agent_id`，需要时通过 `user_config` 配置自定义模型。写入传入对应 `user`，读取传入 `where`。未知过滤字段会抛出 `ValueError`；省略 scope 不会提供租户隔离。

@@ -14,18 +14,18 @@ from typing import Any
 
 from filelock import FileLock
 
-from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
-from memu.hosts.bridging.layout import _atomic_write_json
-from memu.hosts.bridging.windowing import (
+from memu.app.memorize.materialize import write_outputs
+from memu.app.memorize.windowing import (
     COALESCE_MAX_SEGMENTS,
     MEMORY_WINDOW_BYTES,
     SKILL_WINDOW_BYTES,
     PreparedWindow,
     plan_outputs,
-    serialize_windows_metadata,
-    split_session_windows,
 )
+from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
+from memu.hosts.bridging.layout import _atomic_write_json
 from memu.hosts.bridging.windowing import last_timestamp as _last_timestamp
+from memu.hosts.bridging.windowing import split_session_windows
 
 logger = logging.getLogger(__name__)
 
@@ -172,14 +172,10 @@ def prepare_transcripts(
 
     _clear_prepared_dir(out_dir)
 
-    for idx, output in enumerate(outputs, start=1):
-        (out_dir / f"{idx}.jsonl").write_text("\n".join(output.memory_lines) + "\n", encoding="utf-8")
-        (out_dir / f"{idx}_full.jsonl").write_text("\n".join(output.skill_lines) + "\n", encoding="utf-8")
+    write_outputs(out_dir, outputs)
+    for output in outputs:
         for segment in output.segments:
             observed[segment.key] = segment.cursor_at_end()
-
-    if outputs:
-        _windows_metadata_path(out_dir).write_text(serialize_windows_metadata(outputs), encoding="utf-8")
 
     staged = (
         {

@@ -8,14 +8,13 @@ from typing import Any
 
 import pytest
 
-from memu.hosts import host_cli
-from memu.hosts.bridging import Layout, pipeline
-from memu.hosts.bridging.batching import (
-    DEFAULT_BATCH_WALL_BUDGET_SECONDS,
-    batch_wall_budget_seconds,
+from memu.app.memorize.batching import (
     plan_worker_batches,
 )
-from memu.hosts.bridging.instructions import prepare_instruction_jobs
+from memu.app.memorize.instructions import prepare_instruction_jobs
+from memu.hosts import host_cli
+from memu.hosts.bridging import Layout, pipeline
+from memu.hosts.host_cli import DEFAULT_BATCH_WALL_BUDGET_SECONDS, batch_wall_budget_seconds
 from memu.hosts.pi import cli as pi_cli
 
 
@@ -308,7 +307,7 @@ def test_wall_budget_halt_keeps_completed_batches_and_defers_remaining(
 
 
 def test_refresh_memory_job_indexes_updates_remaining_job_files_in_place(tmp_path: pathlib.Path) -> None:
-    from memu.hosts.bridging.instructions import refresh_memory_job_indexes
+    from memu.app.memorize.instructions import refresh_memory_job_indexes
 
     jobs = tmp_path / "jobs"
     sessions = tmp_path / "sessions"
@@ -325,6 +324,7 @@ def test_refresh_memory_job_indexes_updates_remaining_job_files_in_place(tmp_pat
         tmp_path / "rlog",
         2,
         read_memory_dir=read_mem,
+        read_skill_dir=tmp_path / "mirror-skill",
     )
     assert "(no existing memory files yet" in (jobs / "2.txt").read_text(encoding="utf-8")
 

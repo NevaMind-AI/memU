@@ -7,13 +7,13 @@ import pathlib
 import sqlite3
 from typing import Any
 
-from memu.hosts.bridging.dehydrate import (
+from memu.app.memorize.dehydrate import (
     TOOL_OUTPUT_LIMIT,
     compact_tool_arguments_string,
-    project_message_envelope,
     strip_transport_noise,
     truncate_head_tail,
 )
+from memu.hosts.bridging.dehydrate import project_message_envelope
 from memu.hosts.bridging.transcripts import prepare_transcripts
 from memu.hosts.claude_code.desktop_sessions import ClaudeDesktopTranscriptSource
 from memu.hosts.claude_code.sessions import ClaudeCodeTranscriptSource

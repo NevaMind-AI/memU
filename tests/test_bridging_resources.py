@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from memu.hosts.bridging import resources
+from memu.app.memorize import resources
 
 
 def test_verify_retains_existing_native_absolute_paths(tmp_path: Path) -> None:

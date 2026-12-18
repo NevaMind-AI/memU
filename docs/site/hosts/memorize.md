@@ -66,7 +66,7 @@ Skill jobs record resource paths for verification before commit. Cloud does not 
 
 ## Where are files and progress stored? {#workspace}
 
-The default layout has two sets of `memory/` and `skill/` directories. Agents read existing files from the shared mirror and write drafts only in the current run's workspace.
+The default layout has two sets of `memory/` and `skill/` directories. New write directories start empty. Agents write drafts only in the current run and read a staged version before falling back to the mirror. Hosts targeting the same configured store share one mirror. If its root belongs to another store, `prepare` uses a private `mirror/` under the run instead. Use separate host state roots if you also want independent session cursors.
 
 ```text
 ~/.memu/

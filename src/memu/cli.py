@@ -41,8 +41,8 @@ from memu.app.memorize.lifecycle import (
     commit_memorize,
     prepare_memorize,
 )
+from memu.app.memorize.resources import verify_resource_log
 from memu.env import build_agentic_memory_backend_from_env, embedding_provider, env, memory_mode
-from memu.hosts.bridging.resources import verify_resource_log
 
 MEMORIZE_WORKSPACE = "~/.memu/developer"
 MAX_MEMORIZE_SESSIONS = 10
@@ -298,11 +298,12 @@ async def _cmd_memorize_commit(args: argparse.Namespace) -> int:
     workspace = _memorize_workspace(args.run_id)
     _apply_prepared_database(workspace, args)
     result = await commit_memorize(workspace, _build_backend(args))
-    try:
-        shutil.rmtree(workspace.base)
-    except OSError as exc:
-        msg = f"run {args.run_id} committed, but cleanup failed; use memu memorize discard {args.run_id}: {exc}"
-        raise RuntimeError(msg) from exc
+    if not workspace.active_run.exists():
+        try:
+            shutil.rmtree(workspace.base)
+        except OSError as exc:
+            msg = f"run {args.run_id} committed, but cleanup failed; use memu memorize discard {args.run_id}: {exc}"
+            raise RuntimeError(msg) from exc
     if args.json:
         _print_json(result)
         return 0

@@ -25,12 +25,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-BASE_DIR = "~/.memu"
+from memu.app.memorize.workspace import BASE_DIR as BASE_DIR
+from memu.app.memorize.workspace import TRACK_DIRS, Workspace
+
 MIRROR_DIR_ENV = "MEMU_MIRROR_DIR"
 RUNS_DIR_ENV = "MEMU_RUNS_DIR"
-
-TRACK_DIRS: dict[str, str] = {"memory": "memory", "skill": "skill"}
-"""RecallFile ``track`` -> the subdirectory its files are mirrored into."""
 
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
@@ -57,46 +56,18 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 @dataclass(frozen=True)
-class RunWorkspace:
+class RunWorkspace(Workspace):
     """Isolated per-run staging directory under ``runs/run-<id>/``."""
 
-    base: Path
     run_id: str
 
     @property
-    def sessions(self) -> Path:
-        """Transcripts sliced out of the host's session log this run."""
-        return self.base / "sessions"
+    def local_mirror(self) -> Path:
+        return self.base / "mirror"
 
     @property
-    def jobs(self) -> Path:
-        """The numbered job-instruction files the agent works through."""
-        return self.base / "jobs"
-
-    @property
-    def memory(self) -> Path:
-        """Staging write directory for newly created or patched memory files."""
-        return self.base / TRACK_DIRS["memory"]
-
-    @property
-    def skill(self) -> Path:
-        """Staging write directory for newly created or patched skill files."""
-        return self.base / TRACK_DIRS["skill"]
-
-    @property
-    def memory_manifest(self) -> Path:
-        """Content hashes of staged files already submitted from this workspace."""
-        return self.base / ".memory_manifest.json"
-
-    @property
-    def resource_log(self) -> Path:
-        """Raw append-only log of files the sessions touched, written by the skill jobs."""
-        return self.base / ".resource.tmp"
-
-    @property
-    def resources(self) -> Path:
-        """The verified, describe-me resource file the agent annotates."""
-        return self.base / "resources.md"
+    def store_marker(self) -> Path:
+        return self.base / ".memorize_store"
 
     @property
     def streaming_marker(self) -> Path:
@@ -104,12 +75,7 @@ class RunWorkspace:
 
     @property
     def meta_file(self) -> Path:
-        """Metadata tying this run workspace to its host and allocation timestamp."""
         return self.base / ".run.json"
-
-    @property
-    def track_dirs(self) -> list[str]:
-        return list(TRACK_DIRS.values())
 
 
 @dataclass(frozen=True)
@@ -168,6 +134,14 @@ class Layout:
     def mirror_memory(self) -> Path:
         """Shared read-only memory mirror directory."""
         return self.resolved_mirror_base / TRACK_DIRS["memory"]
+
+    @property
+    def run_mirror_memory(self) -> Path:
+        if self.run_id is not None:
+            local = self.run_workspace(self.run_id).local_mirror
+            if local.is_dir():
+                return local / TRACK_DIRS["memory"]
+        return self.mirror_memory
 
     @property
     def mirror_skill(self) -> Path:

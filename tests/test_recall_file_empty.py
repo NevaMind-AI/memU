@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from memu.app.memorize.instructions import prepare_instruction_jobs
 from memu.app.memorize.lifecycle import MemorizeWorkspace, commit_memorize
+from memu.app.memorize.manifest import snapshot_tracked
+from memu.app.memorize.recall_files import read_recall_file
 from memu.hosts.bridging import Layout, pipeline
-from memu.hosts.bridging.instructions import prepare_instruction_jobs
-from memu.hosts.bridging.manifest import snapshot_tracked
-from memu.hosts.bridging.recall_files import read_recall_file
 
 
 @pytest.mark.parametrize("body", ["", " \n\t"])
@@ -113,6 +113,8 @@ def test_custom_memory_jobs_include_empty_submission_contract(tmp_path: Path) ->
         tmp_path / "skill",
         tmp_path / "resource-log",
         1,
+        read_memory_dir=tmp_path / "mirror-memory",
+        read_skill_dir=tmp_path / "mirror-skill",
         memory_template="Custom {input_path} {track_dir}",
     )
     job = (tmp_path / "jobs/1.txt").read_text(encoding="utf-8")

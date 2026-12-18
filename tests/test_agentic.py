@@ -16,9 +16,9 @@ import pytest
 from memu.app import MemoryService
 from memu.app.memorize import lifecycle
 from memu.app.memorize.input import MemorizeInput, MessageInput
+from memu.app.memorize.manifest import diff_tracked
 from memu.hosts.base import RecordKind, TranscriptSource
 from memu.hosts.bridging import Layout, pipeline
-from memu.hosts.bridging.manifest import diff_tracked
 
 
 class FakeEmbeddingClient:
@@ -208,7 +208,7 @@ async def test_cleanup_failure_retry_cannot_overwrite_a_later_commit(
         raise PermissionError(msg)
 
     with monkeypatch.context() as patch:
-        patch.setattr(lifecycle, "snapshot_tracked", fail_snapshot)
+        patch.setattr("memu.app.memorize.workflow.save_manifest", fail_snapshot)
         with pytest.raises(RuntimeError, match="committed, but cleanup failed"):
             await lifecycle.commit_memorize(workspace, service)
 
@@ -652,8 +652,9 @@ async def test_recall_commit_ignores_non_markdown_files(
         assert layout.session_manifest.exists()
         assert not layout.session_manifest_pending.exists()
         assert not work_root.exists()
-        assert (layout.mirror_memory / "notes.md").is_file()
-        assert (layout.mirror_skill / "checks.md").is_file()
+        if service.database_config.metadata_store.provider == "sqlite":
+            assert (layout.mirror_memory / "notes.md").is_file()
+            assert (layout.mirror_skill / "checks.md").is_file()
     else:
         result = await lifecycle.commit_memorize(workspace, service)
         assert not workspace.active_run.exists()
@@ -778,9 +779,10 @@ async def test_memorize_body_edit_preserves_metadata_ending_in_dashes(
     session = MemorizeInput(items=[MessageInput(role="user", content="Remember Markdown formatting")])
     await lifecycle.prepare_memorize(session, workspace, service, verify_command="memu verify")
 
-    mirror = getattr(workspace, track) / f"{name}.md"
+    mirror = workspace.mirror / track / f"{name}.md"
+    staged = workspace.base / track / mirror.name
     updated_body = "Updated body\n---\nAnother section"
-    mirror.write_text(mirror.read_text(encoding="utf-8").replace("Original body", updated_body), encoding="utf-8")
+    staged.write_text(mirror.read_text(encoding="utf-8").replace("Original body", updated_body), encoding="utf-8")
     await lifecycle.commit_memorize(workspace, service)
 
     stored = (await service.list_all_recall_files())["recall_files"]

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from memu.app.memorize import instructions
 from memu.hosts import templates
-from memu.hosts.bridging import instructions
 
 
 def test_embedded_memory_template_preserves_placeholder_contract_and_rules() -> None:
@@ -27,10 +27,12 @@ def test_memory_index_handles_empty_or_missing_dir(tmp_path: Path) -> None:
     instructions.prepare_instruction_jobs(
         tmp_path / "jobs",
         tmp_path / "sessions",
-        memory_dir,
+        tmp_path / "staged-memory",
         tmp_path / "skill",
         tmp_path / "resource-log",
         1,
+        read_memory_dir=memory_dir,
+        read_skill_dir=tmp_path / "mirror-skill",
     )
     assert not memory_dir.exists()
     job_text = (tmp_path / "jobs" / "1.txt").read_text(encoding="utf-8")
@@ -59,10 +61,12 @@ def test_memory_index_lists_path_name_chars_and_single_line_description(tmp_path
     instructions.prepare_instruction_jobs(
         tmp_path / "jobs",
         tmp_path / "sessions",
-        memory_dir,
+        tmp_path / "staged-memory",
         tmp_path / "skill",
         tmp_path / "resource-log",
         1,
+        read_memory_dir=memory_dir,
+        read_skill_dir=tmp_path / "mirror-skill",
     )
     job_text = (tmp_path / "jobs" / "1.txt").read_text(encoding="utf-8")
     assert f"- `proj-api-auth.md` | name: `proj-api-auth` | {len(body)} chars | description: Auth notes" in job_text
@@ -84,10 +88,12 @@ def test_memory_index_degrades_gracefully_on_unparsed_frontmatter(tmp_path: Path
     instructions.prepare_instruction_jobs(
         tmp_path / "jobs",
         tmp_path / "sessions",
-        memory_dir,
+        tmp_path / "staged-memory",
         tmp_path / "skill",
         tmp_path / "resource-log",
         1,
+        read_memory_dir=memory_dir,
+        read_skill_dir=tmp_path / "mirror-skill",
     )
     job_text = (tmp_path / "jobs" / "1.txt").read_text(encoding="utf-8")
     assert (
@@ -109,10 +115,12 @@ def test_memory_index_caps_overflow_entries(tmp_path: Path, monkeypatch: pytest.
     instructions.prepare_instruction_jobs(
         tmp_path / "jobs",
         tmp_path / "sessions",
-        memory_dir,
+        tmp_path / "staged-memory",
         tmp_path / "skill",
         tmp_path / "resource-log",
         1,
+        read_memory_dir=memory_dir,
+        read_skill_dir=tmp_path / "mirror-skill",
     )
     job_text = (tmp_path / "jobs" / "1.txt").read_text(encoding="utf-8")
     assert "item-00.md" in job_text

@@ -48,8 +48,8 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from memu import trust
+from memu.app.memorize.workspace import BASE_DIR
 from memu.env import env_declared
-from memu.hosts.bridging.layout import BASE_DIR
 
 DEFAULT_BASE_URL = "https://memu.pro/sdk/instructions"
 """Where the server keeps the current templates. Override with

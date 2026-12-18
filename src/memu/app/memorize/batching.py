@@ -9,8 +9,6 @@ committed immediately afterward.
 from __future__ import annotations
 
 import json
-import math
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,8 +16,6 @@ from typing import Any
 WORKER_BATCH_MAX_BYTES = 50 * 1024
 ISOLATED_OUTPUT_THRESHOLD_BYTES = 24 * 1024
 WORKER_BATCH_MAX_OUTPUTS = 4
-DEFAULT_BATCH_WALL_BUDGET_SECONDS = 20 * 60
-BATCH_BUDGET_ENV = "MEMU_MEMORIZE_BATCH_BUDGET_SECONDS"
 
 
 @dataclass(frozen=True)
@@ -32,19 +28,9 @@ class WorkerBatch:
     is_isolated: bool
     segments: tuple[dict[str, Any], ...]
 
-
-def batch_wall_budget_seconds() -> float:
-    """Resolve the soft multi-batch wall-clock cap from the environment."""
-    raw = os.environ.get(BATCH_BUDGET_ENV, "").strip()
-    if not raw:
-        return float(DEFAULT_BATCH_WALL_BUDGET_SECONDS)
-    try:
-        parsed = float(raw)
-    except ValueError:
-        return float(DEFAULT_BATCH_WALL_BUDGET_SECONDS)
-    if not math.isfinite(parsed) or parsed <= 0:
-        return float(DEFAULT_BATCH_WALL_BUDGET_SECONDS)
-    return parsed
+    def track_job_files(self, num_outputs: int) -> tuple[str, ...]:
+        """The jobs unique to this batch (the Resource job is shared)."""
+        return tuple(f"{idx + offset}.txt" for offset in (0, num_outputs) for idx in self.output_indices)
 
 
 def _load_windows_metadata(sessions_dir: Path) -> dict[int, list[dict[str, Any]]]:

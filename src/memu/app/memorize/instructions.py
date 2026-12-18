@@ -12,7 +12,7 @@ import json
 from collections.abc import Iterable
 from pathlib import Path
 
-from memu.hosts.bridging.recall_files import read_recall_file_metadata
+from memu.app.memorize.recall_files import read_recall_file_metadata
 
 _MEMORY_SOFT_MAX_CHARS = 1200
 _MAX_INDEX_ENTRIES = 200
@@ -58,8 +58,8 @@ Files created or patched earlier in this run are written under:
     {track_dir}
 
 Review the **Existing memory index** appended below (`path | name | chars | description`
-plus `updated_at` when present; read mirrored bodies from `{read_dir}`, and run
-`ls {track_dir}` to check any files written by earlier jobs in this batch). Treat
+plus `updated_at` when present. Check `{track_dir}` first for the latest staged
+version of a file; only fall back to `{read_dir}` when it has not been staged. Treat
 `{read_dir}` as read-only — never modify or delete files under `{read_dir}`.
 
 `description` and filename are **routing cues, not proof of coverage**. Never mark
@@ -85,8 +85,8 @@ For the session as a whole, pick ONE of:
 
   b. **Patch existing memory file(s).** The session refines, extends, or
      explicitly corrects something an existing focused file already covers. Read
-     the existing file from `{read_dir}` (or from `{track_dir}` if an earlier job in
-     this batch already created or patched it), then write the full updated file under
+     the staged file from `{track_dir}` if it exists; otherwise read `{read_dir}`.
+     Write the full updated file under
      `{track_dir}` keeping its exact `name` and filename. Prefer patching only when
      the merged file stays cohesive on one topic and under `~1500` chars.
 
@@ -174,8 +174,8 @@ Files created or patched earlier in this run live under:
 
     {track_dir}
 
-Read the **file names first** from `{read_dir}` (and `ls {track_dir}` for skills
-written earlier in this batch). Treat `{read_dir}` as read-only. Only read a
+Read the **file names first** in `{track_dir}` and `{read_dir}`. For an existing
+skill, prefer the staged version in `{track_dir}`. Treat `{read_dir}` as read-only. Only read a
 skill's full body if its name looks related to what the session covers — skip the rest.
 
 ## Step 2 — decide what (if anything) to do
@@ -189,8 +189,8 @@ For the session as a whole, pick ONE of:
 
   b. **Patch existing skill(s).** The session introduces a new
      solution/branch/edge-case within a task type an existing skill already
-     covers. Read the existing file from `{read_dir}` (or `{track_dir}` if created
-     earlier in this run) and write the updated skill file under `{track_dir}`,
+     covers. Read the staged file from `{track_dir}` if it exists; otherwise read
+     `{read_dir}`. Write the full updated skill file under `{track_dir}`,
      preserving unaffected sections (e.g. add a "case X, do ..." branch). A
      skill is an organic collection for related tasks, not one rigid workflow —
      branching it is preferred over spawning near-duplicate skills.
@@ -312,9 +312,9 @@ def _render_memory_index_section(resolved_read_memory: Path, memory_dir: Path, m
     return (
         f"{_MEMORY_INDEX_HEADER}"
         "Inspect this lightweight index (`path | name | chars | [updated_at |] description`) first instead of "
-        f"reading every file under `{resolved_read_memory}`. Also run `ls {memory_dir}` if earlier jobs in this "
-        "batch may have created or updated files. Because descriptions are only routing cues, never guess "
-        f"that an existing file already covers a session without reading its full body from `{resolved_read_memory}`; "
+        f"reading every file under `{resolved_read_memory}`. Check `{memory_dir}` first for the latest staged "
+        "version, including files not listed below. Descriptions are only routing cues. Before deciding a "
+        f"session is already covered, read the full staged body if present, otherwise read `{resolved_read_memory}`; "
         f"if a related file is already `>= {_MEMORY_SOFT_MAX_CHARS}` chars, prefer creating a focused sibling file "
         "rather than bloating it.\n\n"
         f"{memory_index}\n"
@@ -351,8 +351,8 @@ def prepare_instruction_jobs(
     resource_log: Path,
     num_sessions: int,
     *,
-    read_memory_dir: Path | None = None,
-    read_skill_dir: Path | None = None,
+    read_memory_dir: Path,
+    read_skill_dir: Path,
     memory_template: str = MEMORY_JOB_TEMPLATE,
     skill_template: str = SKILL_JOB_TEMPLATE,
 ) -> None:
@@ -364,28 +364,24 @@ def prepare_instruction_jobs(
     jobs after them (N+1..2N) — ordering is load-bearing, since the skill jobs
     are what populate ``resource_log`` for the resource job that comes last.
 
-    ``read_memory_dir`` / ``read_skill_dir`` point at the shared read-only mirror
-    (defaulting to ``memory_dir`` / ``skill_dir`` for single-directory callers),
+    ``read_memory_dir`` / ``read_skill_dir`` point at the read-only mirror,
     while ``memory_dir`` / ``skill_dir`` receive the run's created or patched files.
 
     ``memory_template``/``skill_template`` default to the embedded constants and
     are overridden by :func:`~memu.hosts.bridging.pipeline.prepare` with the
     server's current copy when it is reachable (:mod:`memu.hosts.templates`).
     """
-    resolved_read_memory = memory_dir if read_memory_dir is None else read_memory_dir
-    resolved_read_skill = skill_dir if read_skill_dir is None else read_skill_dir
-
     job_dir.mkdir(parents=True, exist_ok=True)
     for stale in job_dir.glob("*.txt"):
         stale.unlink()
 
-    memory_index = _format_memory_index(resolved_read_memory)
+    memory_index = _format_memory_index(read_memory_dir)
     prior_contexts = _load_prior_contexts(session_dir)
 
     for idx in range(1, num_sessions + 1):
         instruction = memory_template.format(
             input_path=session_dir / f"{idx}.jsonl",
-            read_dir=resolved_read_memory,
+            read_dir=read_memory_dir,
             track_dir=memory_dir,
             write_dir=memory_dir,
         )
@@ -397,7 +393,7 @@ def prepare_instruction_jobs(
                 f"```jsonl\n{prior}\n```\n"
             )
         instruction += (
-            _render_memory_index_section(resolved_read_memory, memory_dir, memory_index) + f"{_EMPTY_MEMORY_HEADER}"
+            _render_memory_index_section(read_memory_dir, memory_dir, memory_index) + f"{_EMPTY_MEMORY_HEADER}"
             "To intentionally clear a memory, keep its name/description frontmatter, add exactly one "
             "`empty: true` field there, and leave the body blank. Blank memory bodies without this "
             "acknowledgement are rejected. Missing files do not clear the backend. "
@@ -409,11 +405,16 @@ def prepare_instruction_jobs(
     for idx in range(1, num_sessions + 1):
         instruction = skill_template.format(
             input_path=session_dir / f"{idx}_full.jsonl",
-            read_dir=resolved_read_skill,
+            read_dir=read_skill_dir,
             track_dir=skill_dir,
             write_dir=skill_dir,
             resource_log=resource_log,
         )
+        if skill_template != SKILL_JOB_TEMPLATE:
+            instruction += (
+                f"\n\nUse the latest staged file in `{skill_dir}` if present; otherwise read from `{read_skill_dir}`. "
+                f"Write only under `{skill_dir}`. Never modify `{read_skill_dir}`.\n"
+            )
         if prior := prior_contexts.get(idx):
             instruction += (
                 "\n## Read-only prior context (grounding only — do NOT mine)\n\n"

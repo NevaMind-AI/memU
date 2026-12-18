@@ -229,8 +229,10 @@ def test_prepare_commit_uses_the_prepared_database(
     assert cli.main(["memorize", "prepare", "-", "--db", target, *(["--json"] if as_json else [])]) == 0
     output = capsys.readouterr().out
     command = json.loads(output)["next_command"] if as_json else output.splitlines()[-1]
-    note = next((tmp_path / "developer" / "runs").glob("*/memory/note.md"))
-    assert "original" in note.read_text(encoding="utf-8")
+    mirror = next((tmp_path / "developer" / "runs").glob("*/mirror/memory/note.md"))
+    assert "original" in mirror.read_text(encoding="utf-8")
+    note = mirror.parents[2] / "memory" / "note.md"
+    assert not note.exists()
     note.write_text("---\nname: note\n---\nedited", encoding="utf-8")
 
     monkeypatch.chdir(tmp_path / "developer")

@@ -14,9 +14,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from memu.app.memorize.recall_files import _atomic_write_text
 from memu.hosts import installation as lifecycle
 from memu.hosts import instruction
-from memu.hosts.bridging.recall_files import _atomic_write_text
 from memu.hosts.hermes.prompt_hook import prefetch_cmd, prompt_hook, recall_settings
 from memu.hosts.hermes.sessions import hermes_home
 from memu.hosts.hooks.admission import workspace_lock

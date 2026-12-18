@@ -11,8 +11,8 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from memu.app.memorize.recall_files import _atomic_write_text
 from memu.hosts.bridging import Layout
-from memu.hosts.bridging.recall_files import _atomic_write_text
 
 
 @contextlib.contextmanager

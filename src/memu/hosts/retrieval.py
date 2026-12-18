@@ -25,9 +25,10 @@ from pathlib import Path
 from typing import Any
 
 from memu import events
+from memu.app.memorize.recall_files import write_recall_file
 from memu.env import LONG_QUERY_CHARS, QueryKind, build_agentic_memory_backend_from_env, retrieval_min_score
 from memu.hosts.bridging.layout import BASE_DIR, MIRROR_DIR_ENV, TRACK_DIRS
-from memu.hosts.bridging.recall_files import write_recall_file
+from memu.hosts.bridging.mirror import mirror_scope, use_shared_mirror
 
 CONTEXT_PREFIX = (
     "memU retrieval completed successfully. Score filtering is not a semantic relevance judgment; "
@@ -70,7 +71,8 @@ async def retrieve(
         result["segments"] = [s for s in result.get("segments", []) if s["score"] >= min_score]
         file_ids = {s["recall_file_id"] for s in result["segments"]}
         result["files"] = [f for f in result.get("files", []) if f["id"] in file_ids]
-    shaped = _shape_for_agent(result)
+    shared = not where and use_shared_mirror(_mirror_base(), mirror_scope(backend))
+    shaped = _shape_for_agent(result, mirror=shared)
     shaped["retrieval_status"] = {
         "status": "succeeded",
         "query_kind": kind,
@@ -89,7 +91,7 @@ def _mirror_base() -> Path:
     return Path(os.path.expanduser(BASE_DIR))
 
 
-def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
+def _shape_for_agent(result: dict[str, Any], *, mirror: bool = True) -> dict[str, Any]:
     """Join matched text with source details so each hit is self-contained.
 
     Scores describe the matched segment; timestamps describe its source file.
@@ -104,7 +106,12 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     for file in files:
         source = {key: file[key] for key in ("description", "track", "created_at", "updated_at") if key in file}
         subdir = TRACK_DIRS.get(file.get("track") or "")
-        if subdir is not None and file.get("name") and (path := write_recall_file(base, subdir, file)) is not None:
+        if (
+            mirror
+            and subdir is not None
+            and file.get("name")
+            and (path := write_recall_file(base, subdir, file)) is not None
+        ):
             source["path"] = str(path)
         elif "content" in file:
             source["content"] = file["content"]

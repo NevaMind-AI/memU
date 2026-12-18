@@ -21,9 +21,36 @@ from enum import Enum
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from memu.hosts.bridging.dehydrate import extract_record_cwd, is_user_message_record
+from memu.app.memorize.dehydrate import _load_dict
 
 TranscriptTrack = Literal["memory", "skill"]
+
+
+def is_user_message_record(record: str) -> bool:
+    """Return True if a JSON record carries ``role == 'user'`` at known nesting positions."""
+    entry = _load_dict(record)
+    if entry is None:
+        return False
+    if entry.get("role") == "user":
+        return True
+    for nested_key in ("message", "payload"):
+        nested = entry.get(nested_key)
+        if isinstance(nested, dict) and nested.get("role") == "user":
+            return True
+    return False
+
+
+def extract_record_cwd(record: str) -> str | None:
+    """Extract workspace ``cwd`` metadata from a raw or projected record when present."""
+    entry = _load_dict(record)
+    if entry is None:
+        return None
+    for candidate in (entry, entry.get("payload"), entry.get("message")):
+        if isinstance(candidate, dict):
+            cwd = candidate.get("cwd")
+            if isinstance(cwd, str) and cwd.strip():
+                return cwd.strip()
+    return None
 
 
 class RecordKind(Enum):
