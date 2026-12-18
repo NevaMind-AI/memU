@@ -26,6 +26,8 @@ The job path printed by `prepare` includes the run ID. For example, `runs/run-ab
 
 A **cursor** records how far memU has committed each conversation. `prepare` stages progress in its own workspace. A successful commit updates the host's cursor.
 
+**When to retry.** The 30-minute cooldown starts when the automatic run begins and stays in effect even if the run fails. Retrying `hook-run` immediately may return `status=cooldown`. To process the remaining turns right away, start a fresh manual run with `prepare`.
+
 Suppose an automatic run splits six turns into two batches of three. Whether the worker fails or the backend rejects a commit, the last successful batch determines where processing resumes.
 
 | What happened? | Confirmed turns | Next run |
