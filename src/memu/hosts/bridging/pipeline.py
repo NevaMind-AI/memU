@@ -24,7 +24,7 @@ from memu.hosts import templates
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging.batching import WorkerBatch
 from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
-from memu.hosts.bridging.layout import TRACK_DIRS, Layout, RunWorkspace, _atomic_write_json
+from memu.hosts.bridging.layout import TRACK_DIRS, Layout, RunWorkspace
 from memu.hosts.bridging.manifest import diff_tracked, hash_file, load_manifest, save_manifest, snapshot_tracked
 from memu.hosts.bridging.recall_files import (
     finalize_recall_file,
@@ -33,7 +33,7 @@ from memu.hosts.bridging.recall_files import (
     write_recall_file,
 )
 from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
-from memu.hosts.bridging.transcripts import prepare_transcripts
+from memu.hosts.bridging.transcripts import prepare_transcripts, promote_session_changes
 
 # Caps prepared `<idx>.jsonl` / `<idx>_full.jsonl` output groups per run (at most
 # `2 * MAX_JOBS + 1` instruction `.txt` files), NOT raw source session count:
@@ -106,16 +106,19 @@ async def prepare_run(
     Returns ``(num_sessions, run_id)``.
     """
     workspace, created = _ensure_run_workspace(layout, run_id)
+    pending = layout.with_run(workspace.run_id).session_manifest_pending
+    preparing = pending.with_suffix(".preparing")
     try:
         num_sessions = prepare_transcripts(
             source,
             out_dir=workspace.sessions,
             manifest_path=layout.session_manifest,
             max_jobs=max_jobs,
-            pending_path=layout.session_manifest_pending,
+            pending_path=preparing,
             skip_sessions=skip_sessions,
             coalesce_small_sessions=True,
             include_prior_context=True,
+            stage_changes_only=True,
         )
 
         # Refresh only the shared read-only mirror (never the run's write dirs)
@@ -156,6 +159,8 @@ async def prepare_run(
                 job_index=2 * num_sessions + 1,
                 template=templates.resolve(templates.RESOURCE_JOB, RESOURCE_JOB_TEMPLATE),
             )
+        # A failed prepare must never leave a cursor eligible for promotion.
+        preparing.replace(pending)
     except Exception:
         if created:
             shutil.rmtree(workspace.base, ignore_errors=True)
@@ -285,7 +290,8 @@ async def _commit_target(
     track_dirs: list[str],
     mirror_base: Path,
     backend: Any,
-    cleanup_dir: bool,
+    run_layout: Layout | None = None,
+    segments: Collection[dict[str, Any]] | None = None,
     cleanup_job_files: Collection[str] | None = None,
     cleanup_session_indices: Collection[int] | None = None,
 ) -> tuple[dict[str, Any], bool]:
@@ -302,6 +308,9 @@ async def _commit_target(
         _update_mirror_after_commit(mirror_base, recall_files, result)
     _finalize_and_update_manifest(base_dir, track_dirs, manifest_path, changed, recall_files, submitted_hashes)
 
+    if run_layout is not None:
+        promote_session_changes(run_layout.session_manifest, run_layout.session_manifest_pending, segments=segments)
+
     _cleanup_working_files(
         jobs_dir=jobs_dir,
         sessions_dir=sessions_dir,
@@ -313,14 +322,14 @@ async def _commit_target(
     )
 
     still_dirty = bool(diff_tracked(base_dir, track_dirs, manifest_path)) or resources_path.is_file()
-    cleaned = False
-    if cleanup_dir and not still_dirty:
-        shutil.rmtree(base_dir, ignore_errors=True)
-        cleaned = True
-    return result, cleaned
+    return result, not still_dirty
 
 
 async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backend: Any) -> dict[str, Any]:
+    targets = [ws for ws in targets if not ws.streaming_marker.exists()]
+    if not targets:
+        msg = "Streaming runs cannot be committed manually. Run prepare again to retry remaining turns."
+        raise ValueError(msg)
     committed_recall_files: list[dict[str, Any]] = []
     committed_resources: list[dict[str, Any]] = []
     dirty_targets = [
@@ -330,7 +339,7 @@ async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backen
     clean_only = [ws for ws in targets if ws not in commit_list]
 
     for ws in commit_list:
-        result, cleaned = await _commit_target(
+        result, clean = await _commit_target(
             base_dir=ws.base,
             jobs_dir=ws.jobs,
             sessions_dir=ws.sessions,
@@ -340,11 +349,12 @@ async def _commit_workspaces(layout: Layout, targets: list[RunWorkspace], backen
             track_dirs=ws.track_dirs,
             mirror_base=layout.resolved_mirror_base,
             backend=backend,
-            cleanup_dir=True,
+            run_layout=layout.with_run(ws.run_id),
         )
         committed_recall_files.extend(result.get("recall_files", []))
         committed_resources.extend(result.get("resources", []))
-        if cleaned:
+        if clean:
+            shutil.rmtree(ws.base, ignore_errors=True)
             layout.clear_active_run(ws.run_id)
 
     for ws in clean_only:
@@ -387,49 +397,15 @@ async def commit(layout: Layout, *, run_id: str | None = None) -> dict[str, Any]
                 track_dirs=legacy.track_dirs,
                 mirror_base=layout.resolved_mirror_base,
                 backend=backend,
-                cleanup_dir=False,
             )
+            # Only a legacy flat workspace can own the old host-wide pending file.
+            pending_cursor = legacy.base / (layout.session_manifest.name + ".pending")
+            if pending_cursor.exists():
+                os.replace(pending_cursor, layout.session_manifest)
         else:
             result = await backend.commit_results(recall_files=[], resource=[])
 
-    pending_cursor = layout.session_manifest_pending
-    if pending_cursor.exists():
-        os.replace(pending_cursor, layout.session_manifest)
     return result
-
-
-def _promote_batch_cursors(layout: Layout, segments: Collection[dict[str, Any]]) -> None:
-    if not segments:
-        return
-    try:
-        import json
-
-        manifest: dict[str, Any] = (
-            json.loads(layout.session_manifest.read_text(encoding="utf-8")) if layout.session_manifest.exists() else {}
-        )
-    except (OSError, ValueError):
-        manifest = {}
-    if not isinstance(manifest, dict):
-        manifest = {}
-
-    changed = False
-    for seg in segments:
-        key = seg.get("key")
-        cursor = seg.get("cursor")
-        if not isinstance(key, str) or not isinstance(cursor, dict):
-            continue
-        prev = manifest.get(key)
-        same_gen = not (isinstance(prev, dict) and prev.get("generation") != cursor.get("generation"))
-        if isinstance(prev, dict) and same_gen:
-            prev_lines = prev.get("lines")
-            next_lines = cursor.get("lines")
-            if isinstance(prev_lines, int) and isinstance(next_lines, int) and next_lines < prev_lines:
-                continue
-        manifest[key] = cursor
-        changed = True
-
-    if changed:
-        _atomic_write_json(layout.session_manifest, manifest)
 
 
 async def commit_batch(
@@ -460,7 +436,8 @@ async def commit_batch(
     )
     cleanup_session_indices = None if clean_all else batch.output_indices
 
-    result, cleaned = await _commit_target(
+    run_layout = layout.with_run(resolved_run_id) if resolved_run_id else None
+    result, clean = await _commit_target(
         base_dir=run_ws.base,
         jobs_dir=run_ws.jobs,
         sessions_dir=run_ws.sessions,
@@ -470,19 +447,15 @@ async def commit_batch(
         track_dirs=run_ws.track_dirs,
         mirror_base=layout.resolved_mirror_base,
         backend=backend,
-        cleanup_dir=clean_all and resolved_run_id is not None,
+        run_layout=run_layout,
+        segments=None if is_final_batch else batch.segments,
         cleanup_job_files=cleanup_job_files,
         cleanup_session_indices=cleanup_session_indices,
     )
-    _promote_batch_cursors(layout, batch.segments)
-
-    if is_final_batch:
-        pending_cursor = layout.session_manifest_pending
-        if pending_cursor.exists():
-            os.replace(pending_cursor, layout.session_manifest)
-    elif finalize_incomplete_run:
-        layout.session_manifest_pending.unlink(missing_ok=True)
-
-    if cleaned:
-        layout.clear_active_run(run_ws.run_id)
+    if run_layout is not None and clean_all:
+        if not is_final_batch:
+            run_layout.session_manifest_pending.unlink(missing_ok=True)
+        if clean:
+            shutil.rmtree(run_ws.base, ignore_errors=True)
+            layout.clear_active_run(run_ws.run_id)
     return result

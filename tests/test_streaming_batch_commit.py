@@ -90,14 +90,22 @@ def test_batch_wall_budget_seconds_parses_and_rejects_invalid(monkeypatch: pytes
     assert batch_wall_budget_seconds() == 42.5
 
 
+@pytest.mark.parametrize("failure", ["worker", "commit"])
+@pytest.mark.parametrize(
+    ("turns", "failed_batch", "explicit_first"), [(3, 1, False), (3, 1, True), (6, 1, False), (6, 2, False)]
+)
 def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    turns: int,
+    failed_batch: int,
+    explicit_first: bool,
 ) -> None:
     sessions = tmp_path / "source"
     sessions.mkdir()
     session_file = sessions / "2026_long.jsonl"
-    # Create an 8-record session > 45 KB when padded so PR 2 splits it into >= 2 isolated windows!
-    lines = [_pi_user(f"turn-{idx} durable preference {idx}: " + ("X" * 9000)) for idx in range(6)]
+    lines = [_pi_user(f"turn-{idx} durable preference {idx}: " + ("X" * 9000)) for idx in range(turns)]
     session_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     base = tmp_path / "base"
@@ -111,14 +119,19 @@ def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
 
     store: list[dict[str, Any]] = []
 
+    submitted: list[dict[str, Any]] = []
+    retry = False
+
     class Backend:
         async def list_all_recall_files(self, **_k: Any) -> dict[str, Any]:
             return {"recall_files": list(store), "next_cursor": None}
 
         async def commit_results(self, **kwargs: Any) -> dict[str, Any]:
-            for rf in kwargs.get("recall_files", []):
-                store.append(dict(rf))
-            return {"recall_files": kwargs.get("recall_files", []), "resources": kwargs.get("resource", [])}
+            submitted.append(kwargs)
+            if not retry and failure == "commit" and len(submitted) == failed_batch:
+                raise RuntimeError("backend failed")  # noqa: TRY003
+            store.extend(kwargs["recall_files"])
+            return {"recall_files": kwargs["recall_files"], "resources": kwargs["resource"]}
 
     monkeypatch.setattr(pipeline, "build_agentic_memory_backend_from_env", Backend)
     monkeypatch.setattr(pipeline.templates, "resolve", lambda _k, fallback: fallback)
@@ -129,57 +142,92 @@ def test_streaming_micro_commit_persists_before_crash_and_refreshes_next_index(
     monkeypatch.setattr(admission.time, "time", lambda: adm_clock[0])
 
     calls: list[dict[str, Any]] = []
-    fail_second_batch = [True]
 
     def fake_run_agent(
         _agent: Any, run_layout: Any, *, executable: str = "", stream_output: Any = None, prompt: str | None = None
     ) -> None:
         del executable, stream_output
-        step = len(calls) + 1
-        if step <= 2:
-            assert prompt is not None
+        step = len(store) + 1
+        if not retry:
+            assert (prompt is None) == (turns == 3)
+        if retry and len(calls) == failed_batch:
+            first = (run_layout.sessions / "1.jsonl").read_text(encoding="utf-8")
+            assert f"turn-{3 * (failed_batch - 1)} " in first
+            assert ("turn-0 " in first) == (failed_batch == 1)
         job1_text = (
             (run_layout.jobs / "2.txt").read_text(encoding="utf-8") if (run_layout.jobs / "2.txt").is_file() else ""
         )
         calls.append({"step": step, "prompt": prompt or "", "committed_so_far": len(store), "job2": job1_text})
-        if step == 1:
-            (run_layout.memory / "pref-batch1.md").write_text(
-                "---\nname: pref-batch1\ndescription: first batch pref\n---\nUser likes batch 1.\n",
-                encoding="utf-8",
-            )
-            return
-        if step == 2 and fail_second_batch[0]:
-            raise RuntimeError("boom on batch 2")  # noqa: TRY003
-        (run_layout.memory / "pref-batch2.md").write_text(
-            "---\nname: pref-batch2\ndescription: second batch pref\n---\nUser likes batch 2.\n",
-            encoding="utf-8",
+        name = f"pref-batch{step}"
+        (run_layout.memory / f"{name}.md").write_text(
+            f"---\nname: {name}\ndescription: batch pref\n---\nUser likes batch {step}.\n", encoding="utf-8"
         )
+        run_layout.resources.write_text(f"---\npath: /batch{step}\ndescription: Notes\n---\n", encoding="utf-8")
+        if not retry and step == failed_batch and failure == "worker":
+            raise RuntimeError("worker failed")  # noqa: TRY003
 
     monkeypatch.setattr(host_cli.hooks, "run_agent", fake_run_agent)
     args = ["hook-run", "--base-dir", str(base), "--session-dir", str(sessions), "--agent", "pi"]
 
-    # First run: Batch 1 commits durably, then Batch 2 raises RuntimeError -> non-zero exit
     assert pi_cli.main(args) == 1
-    assert len(calls) == 2
-    # Batch 2 MUST have seen Batch 1's committed memory in BOTH store, mirror, and 2.txt index!
-    assert calls[1]["committed_so_far"] == 1
-    assert "pref-batch1" in calls[1]["job2"]
-    assert (layout.mirror_memory / "pref-batch1.md").is_file()
-    # Session cursor advanced partway with partial=True instead of staying at 0,
-    # and stale full-run pending cursor was removed so manual `commit` cannot skip Batch 2.
-    promoted_after_crash = json.loads(layout.session_manifest.read_text(encoding="utf-8"))
+    assert len(calls) == failed_batch
+    run_id = layout.active_run_id()
+    assert run_id is not None
+    assert (layout.memory / f"pref-batch{failed_batch}.md").is_file()
+    assert layout.resources.is_file()
     key = "2026_long.jsonl"
-    assert 0 < promoted_after_crash[key]["lines"] < 6
-    assert promoted_after_crash[key]["partial"] is True
-    assert not layout.session_manifest_pending.exists()
+    if failed_batch == 2:
+        assert calls[1]["committed_so_far"] == 1
+        assert "pref-batch1" in calls[1]["job2"]
+        assert (layout.mirror_memory / "pref-batch1.md").is_file()
+        cursor = json.loads(layout.session_manifest.read_text(encoding="utf-8"))[key]
+        assert cursor["lines"] == 3
+        assert cursor["partial"] is True
+    else:
+        assert not layout.session_manifest.exists()
 
-    # Second run (next admitted cycle after cooldown): Batch 2 succeeds from saved partial cursor -> finishes everything!
+    before = layout.session_manifest.read_bytes() if layout.session_manifest.exists() else None
+    attempts = len(submitted)
+    retry = True
+    explicit = ["--run-id", run_id]
+    for flags in (explicit, []) if explicit_first else ([], explicit):
+        rc = pi_cli.main(["commit", "--base-dir", str(base), *flags])
+        assert len(submitted) == attempts
+        assert rc != 0
+        assert (layout.session_manifest.read_bytes() if layout.session_manifest.exists() else None) == before
+
+    assert not layout.session_manifest_pending.exists()
+    assert layout.run_workspace(run_id).streaming_marker.is_file()
+    # A fresh manual run can commit alongside the failed workspace without consuming it.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "manual.jsonl").write_text(_pi_user("manual") + "\n", encoding="utf-8")
+    assert pi_cli.main(["prepare", "--base-dir", str(base), "--session-dir", str(other)]) == 0
+    manual_id = layout.active_run_id()
+    assert manual_id and manual_id != run_id
+    pending = layout.session_manifest_pending
+    snapshot = pending.read_bytes()
+    assert pi_cli.main(["commit", "--base-dir", str(base), "--run-id", run_id]) != 0
+    assert pending.read_bytes() == snapshot
+    layout.resources.write_text("---\npath: /manual\ndescription: Manual\n---\n", encoding="utf-8")
+    flags = ["--run-id", manual_id] if failure == "worker" else []
+    assert pi_cli.main(["commit", "--base-dir", str(base), *flags]) == 0
+    assert len(submitted) == attempts + 1
+    assert submitted[-1]["recall_files"] == []
+    assert [r["path"] for r in submitted[-1]["resource"]] == ["/manual"]
+    assert layout.run_workspace(run_id).resources.is_file()
+    manual_manifest = json.loads(layout.session_manifest.read_text(encoding="utf-8"))
+    assert manual_manifest.pop("manual.jsonl")["lines"] == 1
+    assert manual_manifest == (json.loads(before) if before else {})
+
     adm_clock[0] += 1800.0
-    fail_second_batch[0] = False
+    before_retry = len(submitted)
     assert pi_cli.main(args) == 0
-    assert [f["name"] for f in store] == ["pref-batch1", "pref-batch2"]
+    assert len(submitted) - before_retry == turns // 3 - (failed_batch - 1)
+    assert [f["name"] for f in store] == ["pref-batch1", "pref-batch2"][: turns // 3]
     final_manifest = json.loads(layout.session_manifest.read_text(encoding="utf-8"))
-    assert final_manifest[key]["lines"] == 6
+    assert final_manifest["manual.jsonl"]["lines"] == 1
+    assert final_manifest[key]["lines"] == turns
     assert "partial" not in final_manifest[key]
     assert not layout.session_manifest_pending.exists()
 
