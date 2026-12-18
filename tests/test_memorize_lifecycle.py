@@ -106,11 +106,24 @@ async def test_prepare_mirrors_all_pages_and_returns_ordered_jobs(tmp_path: Path
     assert [path.name for path in prepared.jobs] == ["1.txt", "2.txt", "3.txt"]
     assert (workspace.memory / "profile.md").exists()
     assert (workspace.skill / "deploy.md").exists()
+    for job, target, filename in [
+        (prepared.jobs[0], workspace.memory, "profile.md"),
+        (prepared.jobs[1], workspace.skill, "deploy.md"),
+    ]:
+        mirror = workspace.mirror / target.name
+        instructions = job.read_text(encoding="utf-8")
+        assert f"Never modify `{target}`" not in instructions
+        assert f"Never modify `{mirror}`" in instructions
+        assert f"under `{target}`" in instructions
+        assert (mirror / filename).read_bytes() == (target / filename).read_bytes()
     assert not (workspace.base / "other" / "ignored.md").exists()
     assert str(prepared.transcript.memory_path) in prepared.jobs[0].read_text(encoding="utf-8")
     assert str(prepared.transcript.skill_path) in prepared.jobs[1].read_text(encoding="utf-8")
     assert "memu verify" in prepared.jobs[-1].read_text(encoding="utf-8")
     assert workspace.active_run.read_text(encoding="utf-8") == '{"schema_version":"1.0"}\n'
+
+    await commit_memorize(workspace, backend)
+    assert backend.commits[0]["recall_files"] == []
 
 
 def test_prepared_run_accepts_single_transcript_constructor(tmp_path: Path) -> None:
@@ -144,6 +157,12 @@ async def test_prepare_batch_materializes_sessions_and_orders_jobs(tmp_path: Pat
     assert str(workspace.input / "1_full.jsonl") in prepared.jobs[2].read_text(encoding="utf-8")
     assert str(workspace.input / "2_full.jsonl") in prepared.jobs[3].read_text(encoding="utf-8")
     assert "memu verify" in prepared.jobs[4].read_text(encoding="utf-8")
+    for job, target in zip(prepared.jobs[:4], [workspace.memory] * 2 + [workspace.skill] * 2, strict=True):
+        mirror = workspace.mirror / target.name
+        assert mirror.is_dir() and target.is_dir()
+        instructions = job.read_text(encoding="utf-8")
+        assert f"Never modify `{mirror}`" in instructions
+        assert f"under `{target}`" in instructions
 
 
 async def test_commit_submits_only_changed_recall_files_and_resources(tmp_path: Path) -> None:
@@ -156,7 +175,7 @@ async def test_commit_submits_only_changed_recall_files_and_resources(tmp_path: 
         "---\nname: profile\ndescription: user profile\n---\nlikes dark roast",
         encoding="utf-8",
     )
-    workspace.skill.mkdir(parents=True, exist_ok=True)
+    assert "likes tea" in (workspace.mirror / "memory" / "profile.md").read_text(encoding="utf-8")
     (workspace.skill / "brew.md").write_text(
         "---\nname: brew\ndescription: brew coffee\n---\ngrind then pour",
         encoding="utf-8",
@@ -178,6 +197,7 @@ async def test_commit_submits_only_changed_recall_files_and_resources(tmp_path: 
     assert not workspace.active_run.exists()
     assert list(workspace.jobs.glob("*.txt")) == []
     assert list(workspace.input.glob("*.jsonl")) == []
+    assert not (workspace.mirror / "memory" / "profile.md").exists()
     assert not workspace.resources.exists()
 
 
