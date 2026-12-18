@@ -40,7 +40,7 @@ Requires Node.js 22.12+ and pnpm 11.15.1. Production build and preview commands 
 
 memU works with Codex, Claude Code, Cursor, OpenClaw, Hermes, WorkBuddy, and pi. See [Host adapters](#host-adapters-memory-for-desktop-coding-agents).
 
-**Cross-device · Free · Unlimited · [View online](https://memu.so)**
+**Cross-device · Free · Unlimited · [View online](https://memu.so/?utm_source=github&utm_medium=readme&utm_campaign=view_online)**
 
 Get your API key from [memu.so](https://memu.so), then send this message to your agent:
 
