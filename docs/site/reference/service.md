@@ -73,6 +73,8 @@ This example makes embedding requests and writes to the SQLite store. Use a test
 
 The default user model provides `user_id` and `agent_id`. Configure a custom model through `user_config` when needed. Pass the intended `user` on writes and `where` on reads. Unknown filter fields raise `ValueError`; an omitted scope does not provide tenant isolation.
 
-An embedding failure during `commit_results` occurs before writes. Storage failures may leave partial writes; the whole call is not an atomic storage transaction. Handle errors explicitly before advancing application processing state.
+An embedding failure during `commit_results` occurs before writes. If the provider returns an empty vector (`[]`), the call raises `ValueError` before saving any part of the batch. To repair stored segments with missing or empty embeddings, resubmit the affected recall files once the provider recovers. The text can stay unchanged.
+
+Storage failures may leave partial writes; the whole call is not an atomic storage transaction. Handle errors explicitly before advancing application processing state.
 
 Retrieval settings live under `progressive_retrieve_config.file` and `.resource` (enabled flags and top-k; file also supports tracks). Host adapter output is a separate, compact presentation described in [Host adapters](../hosts/index.md).
