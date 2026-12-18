@@ -179,6 +179,13 @@ def embedding_profile() -> dict[str, Any]:
     for key, var in (("embed_model", "MEMU_EMBED_MODEL"), ("base_url", "MEMU_BASE_URL"), ("api_key", "MEMU_API_KEY")):
         if value := env(var):
             profile[key] = value
+    return _with_configured_batch_size(profile)
+
+
+def _with_configured_batch_size(profile: dict[str, Any]) -> dict[str, Any]:
+    """Apply the shared request limit without changing explicit provider settings."""
+    if "embed_batch_size" in profile:
+        return profile
     if value := env("MEMU_EMBED_BATCH_SIZE"):
         try:
             batch_size = int(value)
@@ -186,7 +193,7 @@ def embedding_profile() -> dict[str, Any]:
             raise ConfigError("MEMU_EMBED_BATCH_SIZE", "must be a positive integer") from exc
         if batch_size < 1:
             raise ConfigError("MEMU_EMBED_BATCH_SIZE", "must be a positive integer")
-        profile["embed_batch_size"] = batch_size
+        return {**profile, "embed_batch_size": batch_size}
     return profile
 
 
@@ -266,7 +273,11 @@ def build_agentic_memory_backend_from_env(
     from memu.app import MemoryService
 
     resolved_database = database_config(local_database if local_database is not None else require("MEMU_DB"))
-    resolved_embedding = local_embedding_profile if local_embedding_profile is not None else embedding_profile()
+    resolved_embedding = (
+        _with_configured_batch_size(local_embedding_profile)
+        if local_embedding_profile is not None
+        else embedding_profile()
+    )
     return MemoryService(
         embedding_profiles={"default": resolved_embedding},
         database_config=resolved_database,
