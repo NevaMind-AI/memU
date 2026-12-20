@@ -42,7 +42,10 @@ boundary markers (every line remains valid JSONL):
   pronouns, or topic scope; never extract memories from this prologue.
 - `{{"memu_boundary": "session_start", ...}}`: separates short sessions coalesced
   into one file. Evaluate each segment independently under the strict no-op gate
-  and keep each session's stances/workspaces distinct.
+  and keep each session's stances/workspaces distinct. A repeated segment
+  resumes the same session. When sessions interleave, follow the order of
+  user turns for corrections within the same scope. Segment numbers identify
+  sessions and do not indicate recency.
 - `{{"memu_boundary": "window_start", ...}}`: identifies one bounded window
   (`part: "k/N"`) of a longer session. Mine durable signals in this slice rather
   than over-compressing or skipping content.
