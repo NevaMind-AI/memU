@@ -16,6 +16,8 @@ An empty result still returns completion metadata. A failed retrieval logs the e
 
 The second submit hook starts detached background memorization, subject to admission checks, a workspace lock and cooldown. It processes conversation history independently of retrieval; the prompt being answered is not guaranteed to be saved or searchable immediately. User-managed legacy schedules should be checked to avoid duplicate processing.
 
+When Codex records a working directory (`cwd`), memU includes it in the memory and skill transcripts even for a single short session. This lets the worker interpret requests such as “Use pnpm only for this project.” If the working directory changes, memU starts a separate window for the new directory.
+
 ## Activate and verify {#verify}
 
 ```sh
