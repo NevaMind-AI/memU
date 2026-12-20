@@ -133,6 +133,93 @@ def test_pi_prepare_separates_memory_from_skill_and_strips_images_and_thinking(t
     assert bash_out.startswith("HEAD-") and bash_out.endswith("-TAIL")
 
 
+def _claude_question(tool_id: str = "ask1") -> dict[str, Any]:
+    questions = [{"question": "周报语言?"}, {"question": "Which days?"}]
+    call = {"type": "tool_use", "name": "AskUserQuestion", "id": tool_id, "input": {"questions": questions}}
+    return {"type": "assistant", "message": {"role": "assistant", "content": [call]}}
+
+
+def _claude_answer(tool_id: str = "ask1") -> dict[str, Any]:
+    result = {"type": "tool_result", "tool_use_id": tool_id, "content": "Tool output for skills only"}
+    return {
+        "type": "user",
+        "message": {"role": "user", "content": [result]},
+        "toolUseResult": {
+            "questions": _claude_question()["message"]["content"][0]["input"]["questions"],
+            "answers": {"Which days?": "Mon, Fri", "周报语言?": "英语", "Unasked": "ignore me"},
+        },
+    }
+
+
+def test_claude_question_answers_survive_a_cursor_between_question_and_result(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    session = root / "chat.jsonl"
+    source = ClaudeDesktopTranscriptSource(root, cowork_roots=[])
+    out, manifest, pending = tmp_path / "out", tmp_path / "manifest", tmp_path / "pending"
+    session.write_text(_line(_claude_question()) + "\n", encoding="utf-8")
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 1
+    pending.replace(manifest)
+
+    result = _claude_answer()
+    with session.open("a", encoding="utf-8") as stream:
+        stream.write(_line(result) + "\n")
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 1
+    memory = json.loads((out / "1.jsonl").read_text(encoding="utf-8"))
+    assert memory["message"] == {
+        "role": "user",
+        "content": [
+            {
+                "type": "text",
+                "text": "Question: 周报语言?\nUser answer: 英语\nQuestion: Which days?\nUser answer: Mon, Fri",
+            }
+        ],
+    }
+    assert "toolUseResult" not in memory
+    assert json.loads((out / "1_full.jsonl").read_text(encoding="utf-8")) == {
+        "type": "user",
+        "message": result["message"],
+    }
+    assert json.loads(pending.read_text(encoding="utf-8"))["chat.jsonl"]["lines"] == 2
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 0
+
+
+def test_claude_only_accepts_matching_successful_answers_and_keeps_typed_text(tmp_path: pathlib.Path) -> None:
+    other = _claude_question("other")
+    other["message"]["content"][0]["name"] = "OtherTool"
+    error = _claude_answer("error")
+    error["message"]["content"][0]["is_error"] = True
+    invalid = _claude_answer("invalid")
+    invalid["toolUseResult"]["answers"] = {"周报语言?": "  ", "Which days?": ["Mon"]}
+    mixed = _claude_answer()
+    mixed["message"]["content"].append({"type": "text", "text": "Only for this project."})
+    records = [
+        other,
+        _claude_answer("other"),
+        _claude_question("error"),
+        error,
+        _claude_question("summary"),
+        {**_claude_answer("summary"), "isCompactSummary": True},
+        _claude_question("meta"),
+        {**_claude_answer("meta"), "isMeta": True},
+        _claude_question("invalid"),
+        invalid,
+        _claude_question(),
+        _claude_answer("unrelated"),
+        mixed,
+        _claude_answer(),
+    ]
+    (tmp_path / "chat.jsonl").write_text("".join(_line(row) + "\n" for row in records), encoding="utf-8")
+    out = tmp_path / "out"
+    assert prepare_transcripts(ClaudeCodeTranscriptSource(tmp_path), out, tmp_path / "m", 10, tmp_path / "p") == 1
+    blocks = json.loads((out / "1.jsonl").read_text(encoding="utf-8"))["message"]["content"]
+    assert [block["text"] for block in blocks] == [
+        "Question: 周报语言?\nUser answer: 英语\nQuestion: Which days?\nUser answer: Mon, Fri",
+        "Only for this project.",
+    ]
+
+
 def test_claude_code_prepare_dehydrates_mixed_blocks_and_transport_wrappers(tmp_path: pathlib.Path) -> None:
     session = tmp_path / "sess.jsonl"
     huge_b64 = "B" * 20_000
