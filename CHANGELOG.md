@@ -1,5 +1,39 @@
 # Changelog
 
+## [3.1.0-beta.0](https://github.com/NevaMind-AI/memU/compare/v3.0.0-beta.0...v3.1.0-beta.0) (2026-12-21)
+
+
+### Features
+
+* **cursor:** migrate Cursor adapter to lifecycle hooks ([#876](https://github.com/NevaMind-AI/memU/issues/876)) ([0f135e0](https://github.com/NevaMind-AI/memU/commit/0f135e0bce986c2b7e3a5a96cf21504863a44538))
+* **hosts:** add budgeted transcript windowing and coalesced session boundaries ([#887](https://github.com/NevaMind-AI/memU/issues/887)) ([27fd32d](https://github.com/NevaMind-AI/memU/commit/27fd32d7bf23231a0773d479f4ccf0ea514bb90f))
+* **hosts:** add dynamic batching and streaming micro-commit ([#888](https://github.com/NevaMind-AI/memU/issues/888)) ([d35dddf](https://github.com/NevaMind-AI/memU/commit/d35dddf9f51ea7b6ff027f70975abf3f7d08aaa1))
+* **hosts:** add lightweight memory index and structured extraction rules ([#862](https://github.com/NevaMind-AI/memU/issues/862)) ([4cef07c](https://github.com/NevaMind-AI/memU/commit/4cef07cb8fa26884fb4e759b180816438a615c6c))
+* **hosts:** add track-aware transcript dehydration for memory and skill tracks ([#886](https://github.com/NevaMind-AI/memU/issues/886)) ([d8a1e11](https://github.com/NevaMind-AI/memU/commit/d8a1e115a665efba6b78e54aa2ccce666f6526a7))
+* **hosts:** separate shared read mirror from per-run staging workspaces ([#881](https://github.com/NevaMind-AI/memU/issues/881)) ([bd7ed45](https://github.com/NevaMind-AI/memU/commit/bd7ed451756c14cb07da6defd947fd84a8a9d25a))
+* **hosts:** use pre_llm_call hook retrieval for hermes and clean legacy pi instructions ([#885](https://github.com/NevaMind-AI/memU/issues/885)) ([a9ef6b8](https://github.com/NevaMind-AI/memU/commit/a9ef6b88f17de03b44c337ae525ebd4280ea6455))
+* **openclaw:** migrate OpenClaw adapter to plugin hooks ([#877](https://github.com/NevaMind-AI/memU/issues/877)) ([9ae655e](https://github.com/NevaMind-AI/memU/commit/9ae655e7a657e581ed3efbd0ca81aa605e6778ca))
+* **workbuddy:** migrate WorkBuddy adapter to lifecycle hooks ([#880](https://github.com/NevaMind-AI/memU/issues/880)) ([e89d74f](https://github.com/NevaMind-AI/memU/commit/e89d74fe123c752200dd3039364a4fdf80b7b00b))
+
+
+### Bug Fixes
+
+* **agentic:** index memory lines starting with issue numbers or hashtags ([#889](https://github.com/NevaMind-AI/memU/issues/889)) ([d4a4f2f](https://github.com/NevaMind-AI/memU/commit/d4a4f2fb833be0b29deb2d02718d006f05d3a120))
+* **agentic:** match recall files by exact name on commit ([#973](https://github.com/NevaMind-AI/memU/issues/973)) ([797d4c4](https://github.com/NevaMind-AI/memU/commit/797d4c4f23a1823151fd41fdc90aabae442aa516))
+* **bridging:** prevent stale resource submissions ([#867](https://github.com/NevaMind-AI/memU/issues/867)) ([3f8a1ab](https://github.com/NevaMind-AI/memU/commit/3f8a1abdda9bcb63653a8b2dd8411553538b30ef))
+* **claude-code:** skip compaction summaries during memorization ([#879](https://github.com/NevaMind-AI/memU/issues/879)) ([ca805ea](https://github.com/NevaMind-AI/memU/commit/ca805eab1ab4c93bc6a0ab689b0edc4e222647f0))
+* **cli:** reuse the database selected by memorize prepare ([#906](https://github.com/NevaMind-AI/memU/issues/906)) ([cfad6af](https://github.com/NevaMind-AI/memU/commit/cfad6affcf2185f0cb386caf2866ddcda3f68fe6))
+* **embedding:** honor response indices in batched embeddings ([#871](https://github.com/NevaMind-AI/memU/issues/871)) ([a2a264b](https://github.com/NevaMind-AI/memU/commit/a2a264b3291392fc33456b4815a099a97057beef))
+* **embedding:** resolve API key environment variable names ([#874](https://github.com/NevaMind-AI/memU/issues/874)) ([62b8d2a](https://github.com/NevaMind-AI/memU/commit/62b8d2aa2f5cc113d883ce9c10268a8cbeecf173))
+* **hosts:** isolate session cursors per run and block manual commits of hook outputs ([#939](https://github.com/NevaMind-AI/memU/issues/939)) ([6ff8f75](https://github.com/NevaMind-AI/memU/commit/6ff8f75701ec7346941fab5d6dc5e1ac5d1c51c3))
+* include embedding alias in default EmbeddingProfilesConfig ([#870](https://github.com/NevaMind-AI/memU/issues/870)) ([7c1bd5a](https://github.com/NevaMind-AI/memU/commit/7c1bd5a59f23f523849a84371b6dcd77afd65dfd))
+* **sqlite:** reject question marks in plain database paths ([#908](https://github.com/NevaMind-AI/memU/issues/908)) ([1d2ef6a](https://github.com/NevaMind-AI/memU/commit/1d2ef6aae00ea30db39071bfd62b11960e78619e))
+
+
+### Documentation
+
+* **hosts:** clarify memorization, manual commits and batch recovery ([#940](https://github.com/NevaMind-AI/memU/issues/940)) ([a3848bb](https://github.com/NevaMind-AI/memU/commit/a3848bb1aa2cefc9ba16ff672428c2893c3e847f))
+
 ## [3.0.0-beta.0](https://github.com/NevaMind-AI/memU/compare/v2.0.0-beta.0...v3.0.0-beta.0) (2026-12-09)
 
 
