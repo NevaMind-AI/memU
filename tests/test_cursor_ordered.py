@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from memu.hosts.bridging.transcripts import prepare_transcripts, promote_session_changes
+from memu.hosts.cursor import submissions
 from memu.hosts.cursor.sessions import CursorTranscriptSource
 from memu.hosts.cursor.submissions import completed_receipt, finish_prompt, record_response, wait_for_transcript
 from memu.hosts.cursor.turns import prompt_digest
@@ -57,7 +59,7 @@ class NativeSession:
 
     def write(
         self,
-        turns: list[tuple[str, int | None, str, str | list[dict[str, object]] | None]],
+        turns: Sequence[tuple[str, int | None, str, str | list[dict[str, object]] | None]],
         *,
         compacted_rows: int = 0,
     ) -> None:
@@ -378,6 +380,407 @@ def _export(*turns: tuple[str, str]) -> str:
         for prompt, reply in turns
         for role, text in (("user", prompt), ("assistant", reply))
     )
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_cursor_native_with_hookless_successful_export(tmp_path: Path, legacy: bool) -> None:
+    session = NativeSession(tmp_path)
+    initial = ("old", 1796981239000, "Past.", "OK.")
+    if legacy:
+        key = session.export.relative_to(tmp_path / "logs").as_posix()
+        session.manifest.write_text(json.dumps({key: {"lines": 3}}))
+    session.write([initial, ("a", 1796981240000, "Monday.", "OK."), ("b", 1796981240001, "Wednesday.", "Done.")])
+    end = '{"type":"turn_ended","status":"success"}\n'
+    prefix = _export(("Past.", "OK.")) + end if legacy else ""
+    session.export.write_text(prefix + _export(("Monday.", "OK.")) + end)
+    session.complete("b")
+    assert session.prepare() == ["Monday.", "Wednesday."]
+    session.commit()
+    session.complete("a")
+    assert session.prepare() == []
+
+
+@pytest.mark.parametrize("case", ["aborted", "error", "mismatch", "pending", "duplicate", "ambiguous", "cancelled"])
+def test_cursor_native_cannot_borrow_an_export_completion(tmp_path: Path, case: str) -> None:
+    session = NativeSession(tmp_path)
+    pair = ("Monday.", "OK.")
+    turns = [("a", 1796981240000, *pair)]
+    if case == "ambiguous":
+        turns.append(("b", 1796981240001, *pair))
+    session.write(turns)
+    status = case if case in {"aborted", "error"} else "success"
+    end = json.dumps({"type": "turn_ended", "status": status}) + "\n"
+    text = _export(("Monday.", "OK. Done.") if case == "mismatch" else pair)
+    if case != "pending":
+        text += end
+    if case == "cancelled":
+        finish_prompt(tmp_path, {"conversation_id": "chat", "generation_id": "a", "status": "aborted"})
+    session.export.write_text(text * (2 if case == "duplicate" else 1))
+    assert session.prepare() == []
+    assert not (session.out / "1_full.jsonl").exists()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("shortened", [True, False])
+def test_cursor_edit_before_first_native_read(tmp_path: Path, legacy: bool, shortened: bool) -> None:
+    session = NativeSession(tmp_path)
+    original = [("Release on Monday.", "Monday.")]
+    if shortened:
+        original.append(("Check the calendar.", "OK."))
+    end = json.dumps({"type": "turn_ended", "status": "success"}) + "\n"
+    session.export.write_text("".join(_export(turn) + end for turn in original))
+    if legacy:
+        key = session.export.relative_to(tmp_path / "logs").as_posix()
+        session.manifest.write_text(json.dumps({key: {"lines": 3 * len(original)}}))
+    else:
+        native = session.source
+        session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+        assert session.prepare() == [prompt for prompt, _ in original]
+        session.commit()
+        session.source = native
+
+    event = {"conversation_id": "chat", "generation_id": "edit", "transcript_path": str(session.export)}
+    edit = ("edit", 1796981240000, "Release on Tuesday.", "Tuesday.")
+    submissions.record_prompt(tmp_path, event, edit[2])
+    session.export.write_text(_export((edit[2], edit[3])) + end)
+    session.write([edit])
+    session.complete("edit", edit[3])
+    assert session.prepare(0) == []
+    session.commit()
+    for _ in range(2):
+        assert session.prepare() == ["Release on Tuesday."]
+        assert "Tuesday." in (session.out / "1.jsonl").read_text()
+    session.commit()
+    assert session.prepare() == []
+    session.write([edit, ("next", edit[1] + 1, "Check the release.", "Checked.")])
+    session.complete("next")
+    assert session.prepare() == ["Check the release."]
+
+
+@pytest.mark.parametrize("append", [True, False])
+def test_cursor_markerless_stop_waits_for_matching_reply(tmp_path: Path, append: bool) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    original = _export(("Use npm.", "Noted."))
+    session.export.write_text(original)
+    assert session.prepare() == ["Use npm."]
+    session.commit()
+    prefix = original if append else ""
+    event = {"conversation_id": "chat", "generation_id": "new", "transcript_path": str(session.export)}
+    prompt = "Which tool should we use?"
+    submissions.record_prompt(tmp_path, event, prompt)
+    session.export.write_text(prefix + _export((prompt, "Checking…")))
+    session.complete("new")
+    assert session.prepare() == []
+    session.commit()
+    record_response(tmp_path, {**event, "text": "Use Bun."})
+    assert session.prepare() == []
+    session.commit()
+    session.export.write_text(prefix + _export((prompt, "Use Bun.")))
+    assert session.prepare() == [prompt]
+    assert "Use Bun." in (session.out / "1.jsonl").read_text()
+    session.commit()
+    assert session.prepare() == []
+
+
+def test_cursor_native_migration_while_export_still_shows_old_branch(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    native = session.source
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    session.export.write_text(_export(("Release on Monday.", "Monday.")))
+    assert session.prepare() == ["Release on Monday."]
+    session.commit()
+    session.source = native
+    session.write([("edit", 1796981240000, "Release on Tuesday.", "Tuesday.")])
+    session.complete("edit", "Tuesday.")
+    assert session.prepare() == ["Release on Tuesday."]
+    session.commit()
+    assert session.prepare() == []
+
+
+def test_cursor_first_upgrade_scan_before_edit_hooks_cannot_acknowledge_the_edit(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    key = session.export.relative_to(tmp_path / "logs").as_posix()
+    session.manifest.write_text(json.dumps({key: {"lines": 2}}))
+    session.export.write_text(_export(("Release on Tuesday.", "Tuesday.")))
+    session.write([("edit", 1796981240000, "Release on Tuesday.", "Tuesday.")])
+    assert session.prepare() == []
+    session.commit()
+    session.complete("edit", "Tuesday.")
+    assert session.prepare() == ["Release on Tuesday."]
+    session.commit()
+    assert session.prepare() == []
+
+
+@pytest.mark.parametrize(("marked", "hooked"), [(False, True), (True, True), (True, False)])
+def test_cursor_pending_append_does_not_block_an_earlier_confirmed_reply(
+    tmp_path: Path, marked: bool, hooked: bool
+) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    first = {"conversation_id": "chat", "generation_id": "first", "transcript_path": str(session.export)}
+    next_event = {**first, "generation_id": "next"}
+    end = json.dumps({"type": "turn_ended", "status": "success"}) + "\n" if marked else ""
+    if hooked:
+        submissions.record_prompt(tmp_path, first, "Use Bun.")
+    history = _export(("Use Bun.", "Keep bun.lock.")) + end
+    session.export.write_text(history)
+    if hooked:
+        session.complete("first", "Keep bun.lock.")
+    submissions.record_prompt(tmp_path, next_event, "Release on Tuesday.")
+    session.export.write_text(history + _export(("Release on Tuesday.", "Checking…")))
+    session.complete("next")
+    assert session.prepare() == ["Use Bun."]
+    assert "Checking" not in (session.out / "1.jsonl").read_text()
+    session.commit()
+    assert session.prepare() == []
+    session.commit()
+    session.export.write_text(history + _export(("Release on Tuesday.", "Tuesday.")) + end)
+    record_response(tmp_path, {**next_event, "text": "Tuesday."})
+    assert session.prepare() == ["Release on Tuesday."]
+    session.commit()
+    assert session.prepare() == []
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_cursor_late_reply_after_streaming_correction_preserves_correction(tmp_path: Path, marked: bool) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    old = {"conversation_id": "chat", "generation_id": "old", "transcript_path": str(session.export)}
+    new = {**old, "generation_id": "new"}
+    end = json.dumps({"type": "turn_ended", "status": "success"}) + "\n" if marked else ""
+    submissions.record_prompt(tmp_path, old, "Use npm.")
+    submissions.record_prompt(tmp_path, new, "Use Bun.")
+    late = _export(("Use npm.", "Keep package-lock.json.")) + end
+    session.export.write_text(_export(("Use Bun.", "Checking…")) + late)
+    session.complete("new")
+    session.complete("old", "Keep package-lock.json.")
+    assert session.prepare() == ["Use npm."]
+    assert "Checking" not in (session.out / "1.jsonl").read_text()
+    session.commit()
+    assert session.prepare() == []
+    session.commit()
+    session.export.write_text(_export(("Use Bun.", "Keep bun.lock.")) + end + late)
+    record_response(tmp_path, {**new, "text": "Keep bun.lock."})
+    assert session.prepare() == ["Use Bun."]
+    assert "package-lock" not in (session.out / "1.jsonl").read_text()
+    session.commit()
+    assert session.prepare() == []
+    session.commit()
+
+    session.export.write_text(session.export.read_text() + late)
+    assert session.prepare() == []
+    session.commit()
+    again = {**old, "generation_id": "switch-back"}
+    submissions.record_prompt(tmp_path, again, "Use npm.")
+    session.export.write_text(session.export.read_text() + late)
+    session.complete("switch-back", "Keep package-lock.json.")
+    assert session.prepare() == ["Use npm."]
+    session.commit()
+    assert session.prepare() == []
+
+
+def test_cursor_markerless_unknown_reply_does_not_block_correction(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    old = {"conversation_id": "chat", "generation_id": "old", "transcript_path": str(session.export)}
+    new = {**old, "generation_id": "new"}
+    submissions.record_prompt(tmp_path, old, "Use npm.")
+    partial = _export(("Use npm.", "Checking…"))
+    session.export.write_text(partial)
+    session.complete("old")
+    assert session.prepare() == []
+    session.commit()
+    submissions.record_prompt(tmp_path, new, "Use Bun.")
+    correction = _export(("Use Bun.", "Use bun.lock."))
+    session.export.write_text(partial + correction)
+    session.complete("new", "Use bun.lock.")
+    assert session.prepare() == ["Use Bun."]
+    session.commit()
+    session.export.write_text(correction + _export(("Use npm.", "Keep npm.")))
+    record_response(tmp_path, {**old, "text": "Keep npm."})
+    assert session.prepare() == []
+
+
+@pytest.mark.parametrize("status", ["aborted", "error"])
+def test_cursor_markerless_abort_cannot_become_a_raw_append(tmp_path: Path, status: str) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    event = {"conversation_id": "chat", "generation_id": "old", "transcript_path": str(session.export)}
+    submissions.record_prompt(tmp_path, event, "Use npm.")
+    partial = _export(("Use npm.", "I will check…"))
+    session.export.write_text(partial)
+    finish_prompt(tmp_path, {**event, "status": status})
+    assert session.prepare() == []
+    session.commit()
+    submissions.record_prompt(tmp_path, {**event, "generation_id": "next"}, "Use Bun.")
+    session.export.write_text(partial + _export(("Use Bun.", "Keep bun.lock.")))
+    session.complete("next", "Keep bun.lock.")
+    assert session.prepare() == ["Use Bun."]
+    assert "I will check" not in (session.out / "1.jsonl").read_text()
+
+
+@pytest.mark.parametrize("followup", [False, True])
+@pytest.mark.parametrize("marked", [False, True])
+def test_cursor_stop_without_prompt_cannot_commit_partial_text(tmp_path: Path, followup: bool, marked: bool) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    event = {"conversation_id": "chat", "generation_id": "old", "transcript_path": str(session.export)}
+    end = json.dumps({"type": "turn_ended", "status": "success"}) + "\n" if marked else ""
+    history = _export(("Hello", "Hi.")) + end
+    session.export.write_text(history)
+    assert session.prepare() == ["Hello"]
+    session.commit()
+    session.export.write_text(history + _export(("Which tool?", "Use Bun")))
+    session.complete("old")
+    assert session.prepare() == []
+    session.commit()
+    full = history + _export(("Which tool?", "Use Bun only in tests."))
+    if followup:
+        new = {**event, "generation_id": "new"}
+        submissions.record_prompt(tmp_path, new, "Use pnpm.")
+        session.export.write_text(full + _export(("Use pnpm.", "Keep pnpm.")) + end)
+        session.complete("new", "Keep pnpm.")
+        assert session.prepare() == ["Use pnpm."]
+        assert "Use Bun" not in (session.out / "1.jsonl").read_text()
+        session.commit()
+        record_response(tmp_path, {**event, "text": "Use Bun only in tests."})
+    else:
+        record_response(tmp_path, {**event, "text": "Use Bun only in tests."})
+        assert session.prepare() == []
+        session.commit()
+        session.export.write_text(full + end)
+        assert session.prepare() == ["Which tool?"]
+        assert "Use Bun only in tests." in (session.out / "1.jsonl").read_text()
+        session.commit()
+    assert session.prepare() == []
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("source", ["daemon", "composer"])
+def test_cursor_legacy_stop_matches_independent_saved_reply(
+    tmp_path: Path, before: bool, source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = NativeSession(tmp_path)
+    prompt = "Which tool?"
+    reply = "Use Bun only in tests."
+    exported = f"<message_address>t2u</message_address>\n<user_query>\n{prompt}\n</user_query>"
+    event = {"conversation_id": "chat", "generation_id": "g", "transcript_path": str(session.export)}
+    db = tmp_path / "state.vscdb"
+    if source == "composer":
+        monkeypatch.setenv("CURSOR_STATE_DB", str(db))
+        session.source = CursorTranscriptSource(tmp_path / "logs", composer_db=db, submissions_base=tmp_path)
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)")
+    else:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        (tmp_path / ".cursor").mkdir()
+        (tmp_path / ".cursor/agent-host-daemon").symlink_to(tmp_path / "daemon", target_is_directory=True)
+
+    def save(generation: str, text: str, *, completed: bool = True) -> None:
+        if source == "daemon":
+            session.write([(generation, None, prompt, text if completed else None)])
+            return
+        with sqlite3.connect(db) as conn:
+            for key, value in {
+                "composerData:chat": {
+                    "status": "completed" if completed else "generating",
+                    "latestChatGenerationUUID": generation,
+                },
+                "bubbleId:chat:entry": {"type": 1, "bubbleId": "entry", "requestId": generation, "text": prompt},
+                "bubbleId:chat:entry/s:0": {"type": 2, "bubbleId": "entry/s:0", "text": text},
+            }.items():
+                conn.execute("INSERT OR REPLACE INTO cursorDiskKV VALUES (?,?)", (key, json.dumps(value)))
+
+    if before:
+        submissions.record_prompt(tmp_path, event, prompt)
+    session.export.write_text(_export((exported, "Use Bun")))
+    save("different", "Use Bun")
+    receipt = finish_prompt(tmp_path, {**event, "status": "completed"})
+    assert session.prepare() == []
+    session.commit()
+    save("g", "Use Bun", completed=False)
+    assert session.prepare() == []
+    session.commit()
+    save("g", reply)
+    assert session.prepare() == []
+    session.commit()
+    session.export.write_text(_export((exported, reply)))
+    receipt = receipt or completed_receipt(tmp_path, {**event, "status": "completed"})
+    assert receipt is not None
+    assert wait_for_transcript(receipt, "chat", timeout=0)
+    projected = f"<message_address>t2u</message_address>\n\n{prompt}"
+    assert session.prepare() == [projected]
+    assert reply in (session.out / "1.jsonl").read_text()
+    assert session.prepare() == [projected]
+    session.commit()
+    assert session.prepare() == []
+
+
+def test_cursor_first_prompt_can_get_its_transcript_path_at_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = NativeSession(tmp_path)
+    db = tmp_path / "state.vscdb"
+    monkeypatch.setenv("CURSOR_STATE_DB", str(db))
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)")
+    event = {"conversation_id": "chat", "generation_id": "first"}
+    submissions.record_prompt(tmp_path, event, "Use Bun.")
+    session.export.write_text(_export(("Use Bun.", "Only in tests.")) + '{"type":"turn_ended","status":"success"}\n')
+    receipt = finish_prompt(tmp_path, {**event, "transcript_path": str(session.export), "status": "completed"})
+    assert receipt is not None
+    assert wait_for_transcript(receipt, "chat", timeout=0)
+
+
+@pytest.mark.parametrize("status", ["aborted", "error"])
+def test_cursor_unhooked_failed_export_cannot_leak_a_partial_reply(tmp_path: Path, status: str) -> None:
+    session = NativeSession(tmp_path)
+    failed = _export(("Try Monday.", "Checking…")) + json.dumps({"type": "turn_ended", "status": status}) + "\n"
+    session.export.write_text(failed)
+    assert session.prepare() == []
+    assert not (session.out / "1_full.jsonl").exists()
+    session.commit()
+    end = '{"type":"turn_ended","status":"success"}\n'
+    session.export.write_text(failed + _export(("Use Wednesday.", "Wednesday.")) + end)
+    assert session.prepare() == ["Use Wednesday."]
+    assert "Checking" not in (session.out / "1_full.jsonl").read_text()
+
+
+def test_cursor_markerless_reply_can_recover_without_stop(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    event = {"conversation_id": "chat", "generation_id": "new", "transcript_path": str(session.export)}
+    submissions.record_prompt(tmp_path, event, "Use Bun.")
+    record_response(tmp_path, {**event, "text": "Keep bun.lock."})
+    session.export.write_text(_export(("Use Bun.", "Keep bun.")))
+    assert session.prepare() == []
+    session.commit()
+    session.export.write_text(_export(("Use Bun.", "Keep bun.lock.")))
+    assert session.prepare() == ["Use Bun."]
+    session.commit()
+    session.complete("new")
+    assert session.prepare() == []
+
+
+def test_cursor_response_before_end_cannot_stage_a_partial_append(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    session.source = CursorTranscriptSource(tmp_path / "logs", submissions_base=tmp_path)
+    end = json.dumps({"type": "turn_ended", "status": "success"}) + "\n"
+    history = _export(("Use npm.", "Noted.")) + end
+    session.export.write_text(history)
+    assert session.prepare() == ["Use npm."]
+    session.commit()
+    event = {"conversation_id": "chat", "generation_id": "new", "transcript_path": str(session.export)}
+    submissions.record_prompt(tmp_path, event, "Use Bun.")
+    record_response(tmp_path, {**event, "text": "Keep bun.lock."})
+    session.export.write_text(history + _export(("Use Bun.", "Keep bun.")))
+    assert session.prepare() == []
+    session.commit()
+    session.export.write_text(history + _export(("Use Bun.", "Keep bun.lock.")) + end)
+    assert session.prepare() == ["Use Bun."]
+    session.commit()
+    assert session.prepare() == []
 
 
 @pytest.mark.parametrize("unsupported", ["missing_identity", "missing_time", "old_manifest", "no_native"])

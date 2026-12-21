@@ -22,6 +22,7 @@ import logging
 import os
 import sqlite3
 import sys
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -33,14 +34,17 @@ from memu.hosts.cursor.ordered import (
     native_reply_complete,
     read_ordered_turns,
     records_for_turn,
+    saved_replies,
     supports_native_order,
 )
 from memu.hosts.cursor.submissions import (
     Submission,
     discard_delivered_receipts,
+    has_submission,
     native_completion,
     read_submissions,
     receipt_sessions,
+    unmatched_stops,
 )
 from memu.hosts.cursor.turns import (
     NS_PER_MINUTE,
@@ -218,18 +222,69 @@ def _delivered_turn(
 @dataclass(frozen=True)
 class _WaitingTurn:
     turn: Turn
-    receipt: str
-    completed: bool
-    requires_end: bool
+    receipt: str | None
+    needs_reply: bool
+    submitted_ns: int
 
 
 @dataclass
 class _SubmissionRead:
     edits: dict[Turn, int] = field(default_factory=dict)
+    resubmitted: set[str] = field(default_factory=set)
     visible_before: set[str] = field(default_factory=set)
     waiting: list[_WaitingTurn] = field(default_factory=list)
     receipts: set[str] = field(default_factory=set)
     retired: set[str] = field(default_factory=set)
+
+    def confirm(self, turn: Turn, submission: Submission, checkpoint: dict[str, object]) -> None:
+        ident = submission.path.stem
+        if submission.submitted_ns >= self.edits.get(turn, 0):
+            # A late reply can change the visible tail without changing
+            # the last delivered prompt. Match the pre-submit snapshot
+            # against the visible tail, but never replay a delayed stop.
+            last_user = checkpoint.get("last_delivered_user")
+            visible = checkpoint.get("plain_tail", last_user)
+            if (
+                submission.submitted_ns > 0
+                and isinstance(visible, str)
+                and last_user != turn.user_key
+                and visible in (submission.observed_users or ())
+            ):
+                self.resubmitted.add(turn.key)
+            self.edits[turn] = submission.submitted_ns
+        self.visible_before.update(submission.observed_users or ())
+        self.receipts.add(ident)
+
+    def match_untracked_replies(
+        self, turns: list[Turn], stops: dict[str, tuple[str | None, str | None]], handled: set[str]
+    ) -> None:
+        """A stop without a prompt cannot certify the last text in a streaming export."""
+        if not stops:
+            return
+        requires_end = uses_end_markers(turns)
+        tracked = set(self.edits) | {item.turn for item in self.waiting}
+        candidates = [
+            turn
+            for turn in turns
+            if turn not in tracked
+            and turn.key not in handled
+            and turn.identity not in self.retired
+            and turn.end_status is None
+        ]
+        for ident, (prompt, digest) in list(stops.items()):
+            if digest is None or requires_end:
+                continue
+            matches = [
+                turn for turn in candidates if turn.reply_digest == digest and (prompt is None or turn.prompt == prompt)
+            ]
+            if len(matches) == 1:
+                self.receipts.add(ident)
+                del stops[ident]
+                self.edits[matches[0]] = 0
+                candidates.remove(matches[0])
+        if stops:
+            receipt = next(iter(stops)) if len(stops) == len(candidates) == 1 else None
+            self.waiting.extend(_WaitingTurn(turn, receipt, True, 0) for turn in candidates)
 
 
 def _is_older_submission(
@@ -283,6 +338,8 @@ def _unhooked_suffix(
     deferred: set[str],
     tail: _DeliveredTurn | None,
     confirmed: Turn | None,
+    *,
+    allow_plain: bool,
 ) -> list[Turn]:
     previous_number = _checkpoint_int(checkpoint, "numbered_through", -1)
     anchor = max(
@@ -290,6 +347,8 @@ def _unhooked_suffix(
         default=-1,
     )
     rewrite_minute = next((turn.prompt_minute for turn in turns if turn.key not in handled), None)
+    if allow_plain and anchor < 0 and tail is None and previous_number < 0:
+        return [t for t in _plain_replacements(turns, checkpoint, handled) if t.identity not in excluded]
     deferred_minutes = {turn.prompt_minute for turn in turns if turn.user_key in deferred}
     return [
         turn
@@ -320,6 +379,56 @@ def _unhooked_suffix(
             )
         )
     ]
+
+
+def _update_pending_plain(
+    cursor: dict[str, object],
+    checkpoint: dict[str, object],
+    turns: list[Turn],
+    ordered: list[Turn],
+    retired: set[str],
+) -> None:
+    # A rewrite may hide an incomplete prompt before its late reply arrives.
+    plain = _checkpoint_set(checkpoint, "pending_plain")
+    if ordered and plain:
+        visible = {turn.identity for turn in turns}
+        retired.update(plain - visible)
+        plain.intersection_update(visible)
+        plain.difference_update(turn.identity for turn in ordered)
+    if plain - retired:
+        cursor["pending_plain"] = sorted(plain - retired)
+
+
+def _waiting_export(
+    records: list[str], candidates: list[Turn], pending: dict[str, object], *, existing: bool
+) -> TranscriptRead:
+    plain = _checkpoint_set(pending, "pending_plain")
+    plain.update(
+        turn.identity
+        for turn in candidates
+        if turn.prompt_minute is None and not turn.numbered and turn.end_status is None
+    )
+    if plain:
+        pending["pending_plain"] = sorted(plain)
+    return TranscriptRead(records, len(records), pending, checkpoint_only=existing, retry_later=True)
+
+
+def _plain_replacements(turns: list[Turn], checkpoint: dict[str, object], handled: set[str]) -> list[Turn]:
+    """Recover an edited suffix of a plain export with a successful end marker.
+
+    Do not infer a resubmission from a changed answer or replay a previous
+    prompt. Receipts, numbered and timestamped exports have their own order.
+    """
+    seen = _checkpoint_set(checkpoint, "plain_prompts")
+    last = checkpoint.get("last_delivered_user")
+    if not seen or not last:
+        return []
+    if any(turn.numbered or turn.prompt_minute is not None or turn.user_key == last for turn in turns):
+        return []
+    boundary = max((i for i, turn in enumerate(turns, 1) if turn.key in handled), default=0)
+    # Keep incomplete candidates pending; advancing over the partial text
+    # would leave just the assistant's last line for the next scan.
+    return [turn for turn in turns[boundary:] if turn.prompt not in seen and turn.end_status in {None, "success"}]
 
 
 def _deferred_rewrite_users(
@@ -398,6 +507,7 @@ def _save_turn_order(
 ) -> None:
     numbered = _checkpoint_int(checkpoint, "numbered_through", -1)
     delivered = tail
+    plain = _checkpoint_set(checkpoint, "plain_prompts")
     positions = {turn: position for position, turn in enumerate(turns, start=1)}
     for turn in ordered:
         if not turn.is_ready(requires_end=True):
@@ -405,6 +515,8 @@ def _save_turn_order(
         position = positions[turn]
         if turn.number is not None:
             numbered = max(numbered, turn.number)
+        elif turn.prompt_minute is None:
+            plain.add(turn.prompt)
         stamp = submissions.edits.get(turn, 0)
         if turn.prompt_minute is not None and (
             tail is None
@@ -420,6 +532,9 @@ def _save_turn_order(
         cursor["unnumbered_tail"] = tail.checkpoint()
     if numbered >= 0:
         cursor["numbered_through"] = numbered
+    if plain:
+        cursor["plain_prompts"] = sorted(plain)
+        cursor["plain_tail"] = turns[-1].user_key if turns else None
     submitted = max(
         (stamp for turn, stamp in submissions.edits.items() if turn.identity not in excluded),
         default=0,
@@ -434,53 +549,71 @@ def _excluded_turns(turns: list[Turn], retired: set[str], edits: list[Turn]) -> 
         return set()
     retired_records = {identity.rsplit(":", 1)[0] for identity in retired}
     confirmed = {turn.identity for turn in edits}
-    retired_replies = {
-        turn.key.rsplit(":", 1)[0]
-        for turn in turns
-        if turn.identity in retired and turn.prompt_minute is not None and turn.is_ready(requires_end=True)
-    }
+    retired_replies = {turn.key.rsplit(":", 1)[0] for turn in turns if turn.identity in retired and turn.answered}
     # Numbered prompts identify a recorded generation. For unnumbered
-    # prompts in the same minute, only exclude exact copies of retired replies.
+    # prompts, only exclude exact copies of retired replies.
     return (retired - confirmed) | {
         turn.identity
         for turn in turns
         if turn.identity not in confirmed
-        and (
-            (turn.numbered and turn.user_key in retired_records)
-            or (turn.prompt_minute is not None and turn.key.rsplit(":", 1)[0] in retired_replies)
-        )
+        and ((turn.numbered and turn.user_key in retired_records) or turn.key.rsplit(":", 1)[0] in retired_replies)
     }
 
 
-def _retire_incomplete_turns(
+def _partition_incomplete_turns(
     turns: list[Turn],
-    edits: list[Turn],
+    submissions: _SubmissionRead,
+    recovered: list[Turn],
     waiting: list[_WaitingTurn],
     handled: set[str],
     retired: set[str],
     excluded: set[str],
     start: int,
-) -> set[str]:
-    """Only retire an incomplete reply when newer complete evidence can be delivered."""
-    confirmed = {turn.start for turn in edits}
+) -> tuple[set[str], int | None]:
+    """Retire superseded replies and leave an unfinished suffix for the next scan."""
+    confirmed = {turn.start for turn in [*submissions.edits, *recovered]}
     newest = max(
         (
             turn.start
             for turn in turns
             if turn.identity not in excluded
             and turn.key not in handled
-            and turn.is_ready(requires_end=True)
+            and (turn.is_ready(requires_end=True) or turn.start in confirmed)
             and (turn.start >= start or turn.start in confirmed)
         ),
         default=-1,
     )
-    receipts = set()
+    latest_submission = max(submissions.edits.values(), default=0)
+    # Untracked prompts do not appear in waiting. Retire earlier prompts
+    # skipped by this rewrite, but leave ordinary completed appends alone.
+    tracked = confirmed | {item.turn.start for item in waiting}
+    retired.update(
+        turn.identity
+        for turn in turns
+        if turn.start < newest
+        and turn.start not in tracked
+        and (turn.end_status is None or turn.start < start)
+        and turn.prompt_minute is None
+        and not turn.numbered
+        and turn.key not in handled
+    )
+    incomplete = set()
+    pending_start = None
     for item in waiting:
         turn = item.turn
-        if item.requires_end and turn.end_status is None and turn.start < newest:
+        if turn.end_status is not None or newest < 0:
+            continue
+        # The order of records can reflect reply arrival instead of prompt
+        # submission. Never retire a later submission on position alone.
+        if turn.start < newest and 0 < latest_submission < item.submitted_ns:
+            incomplete.add(turn.identity)
+        elif turn.start < newest or 0 < item.submitted_ns < latest_submission:
             retired.add(turn.identity)
-            receipts.add(item.receipt)
-    return receipts
+            if item.receipt is not None:
+                submissions.receipts.add(item.receipt)
+        elif turn.start > newest and (pending_start is None or turn.start < pending_start):
+            pending_start = turn.start
+    return incomplete, pending_start
 
 
 def _must_wait_for_turn(
@@ -489,7 +622,7 @@ def _must_wait_for_turn(
     return any(
         item.turn.identity not in excluded
         and (
-            (item.completed and item.requires_end)
+            item.needs_reply
             or (item.turn.start < start and item.turn.key not in handled and item.turn != continued_turn)
         )
         for item in waiting
@@ -568,10 +701,29 @@ def _export_checkpoint_end(
         (
             turn.start
             for turn in pending
-            if turn.start >= latest_selected_end and turn.end_status is None and turn.prompt_minute is not None
+            if turn.start >= latest_selected_end
+            and turn.end_status is None
+            and (turn.numbered or turn.prompt_minute is not None)
         ),
         default=num_records,
     )
+
+
+def _successful_exports(turns: list[OrderedTurn], exported: list[Turn]) -> dict[str, int]:
+    """A JSONL marker has no generation ID. Require a unique exchange on both sides."""
+    pairs = [(prompt_digest(turn.prompt), turn.saved_reply_digest) for turn in turns]
+    native_counts = Counter(pairs)
+    export_counts = Counter((row.prompt, row.reply_digest) for row in exported)
+    confirmed: dict[tuple[str, str | None], int] = {
+        (row.prompt, row.reply_digest): row.start
+        for row in exported
+        if row.end_status == "success" and row.reply_digest is not None
+    }
+    return {
+        turn.generation: confirmed[pair]
+        for turn, pair in zip(turns, pairs, strict=True)
+        if pair in confirmed and native_counts[pair] == export_counts[pair] == 1
+    }
 
 
 class CursorTranscriptSource(TranscriptSource):
@@ -803,6 +955,66 @@ class CursorTranscriptSource(TranscriptSource):
                     native[session_id] = (stamp, path)
         return native
 
+    def saved_replies(self, session_id: str) -> dict[str, tuple[str, str]]:
+        """Use a second, generation-specific record to verify markerless exports."""
+        if Path(session_id).name != session_id or session_id in {"", ".."}:
+            return {}
+        try:
+            for root in self._native_roots:
+                path = root / "sessions" / session_id / "session.sqlite"
+                if path.is_file():
+                    return saved_replies(path)
+            if self._composer_db is not None and self._composer_db.is_file():
+                return self._composer_reply(self._composer_db, session_id)
+        except (TranscriptReadError, ValueError) as exc:
+            logger.debug("Cursor reply not yet available for %s: %s", session_id, exc)
+        return {}
+
+    def _composer_reply(self, db: Path, session_id: str) -> dict[str, tuple[str, str]]:
+        # Read the status and bubbles from one SQLite snapshot. A cancelled
+        # bubble can also have text and a completedAtMs timestamp.
+        key = _COMPOSER_PREFIX + session_id
+        prefix = f"{_BUBBLE_PREFIX}{session_id}:"
+        rows = self._query(
+            db,
+            "SELECT key, value FROM cursorDiskKV WHERE key = ? OR (key >= ? AND key < ?)",
+            key,
+            prefix,
+            prefix[:-1] + ";",
+        )
+        items = {name: json.loads(raw) for name, raw in rows if isinstance(raw, str)}
+        composer = items.get(key)
+        if not isinstance(composer, dict) or composer.get("status") != "completed":
+            return {}
+        generation = composer.get("latestChatGenerationUUID")
+        if not isinstance(generation, str) or not generation:
+            return {}
+        prompts = [
+            (name, item.get("text"))
+            for name, item in items.items()
+            if name.startswith(prefix)
+            and isinstance(item, dict)
+            and item.get("type") == 1
+            and item.get("requestId") == generation
+        ]
+        if len(prompts) != 1:
+            return {}
+        user, prompt = prompts[0]
+        steps = {
+            int(index): item
+            for name, item in items.items()
+            if name.startswith(user + "/s:") and (index := name.removeprefix(user + "/s:")).isdigit()
+        }
+        if not steps or len(steps) != max(steps) + 1 or not isinstance(prompt, str):
+            return {}
+        last = steps[max(steps)]
+        if not isinstance(last, dict) or last.get("type") != 2 or last.get("toolFormerData"):
+            return {}
+        text = last.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {}
+        return {prompt_digest(generation): (prompt_digest(prompt), prompt_digest(text))}
+
     def _load_composer_bubbles(self, db: Path, composer_id: str, heads: list[Any]) -> dict[str, dict[str, Any]]:
         if not any(isinstance(h, dict) and "text" not in h and isinstance(h.get("bubbleId"), str) for h in heads):
             return {}
@@ -913,39 +1125,64 @@ class CursorTranscriptSource(TranscriptSource):
     def _content_records(self, records: list[str]) -> list[tuple[int, str]]:
         return [(index, row) for index, row in enumerate(records) if self.classify(row) is not RecordKind.OTHER]
 
-    def _native_boundary(self, path: Path, turns: list[OrderedTurn], previous: dict[str, object]) -> OrderedTurn | None:
-        """Resolve the last committed legacy turn against the active native branch."""
+    def _native_boundary(self, path: Path, turns: list[OrderedTurn], previous: dict[str, object]) -> int | None:
+        """Find the first unread native turn, even if an edit replaced the old export."""
         alias = self._native_aliases.get(path.parent.name)
         raw = super().read_records(alias) if alias is not None else self._read_composer_records(path.parent.name)
         content = self._content_records(raw)
         offset, _, verified, legacy = _resume_offset(content, len(raw), previous)
         handled = _checkpoint_set(previous, "handled_turns")
-        committed = next(
-            (
-                turn
-                for turn in reversed(transcript_turns(content, raw))
-                if turn.key in handled or ((verified or legacy) and turn.end <= offset)
-            ),
-            None,
-        )
-        if committed is None:
-            return None
-        fingerprint = _exchange_fingerprint(committed.prompt, raw[committed.start : committed.end])
-        if fingerprint is None:
-            return None
-        matches = [
-            turn
-            for turn in turns
-            if _exchange_fingerprint(prompt_digest(turn.prompt), records_for_turn(turn)) == fingerprint
+        exported = transcript_turns(content, raw)
+        native = [_exchange_fingerprint(prompt_digest(turn.prompt), records_for_turn(turn)) for turn in turns]
+        committed = [
+            _exchange_fingerprint(turn.prompt, raw[turn.start : turn.end])
+            for turn in exported
+            if turn.key in handled or (verified and turn.end <= offset)
         ]
-        return matches[0] if len(matches) == 1 else None
+        if committed and committed[-1] is not None and native.count(committed[-1]) == 1:
+            return native.index(committed[-1]) + 1
 
-    def _ready_native_reply(self, session_id: str, turn: OrderedTurn) -> tuple[list[str], bool]:
-        if self._submissions_base is None:
-            return [], False
-        status, digest = native_completion(self._submissions_base, session_id, turn.generation)
+        # A rewrite can erase the old anchor, or replace the entire prefix
+        # covered by a legacy line count. Prefer a new generation's receipt.
+        acknowledged = _checkpoint_set(previous, "acknowledged_submissions")
+        known = set(committed)
+        appended = _successful_exports(turns, exported) if legacy or verified else {}
+        for index, turn in enumerate(turns):
+            if prompt_digest(turn.generation) in acknowledged or native[index] in known:
+                continue
+            if appended.get(turn.generation, -1) >= offset:
+                return index
+            if self._submissions_base is not None and has_submission(
+                self._submissions_base, path.parent.name, turn.generation
+            ):
+                return index
+        # A scan can race both hooks. Preserve the old checkpoint until
+        # the delivered prefix or a fresh submission can be identified.
+        return None
+
+    def _native_successes(self, session_id: str, turns: list[OrderedTurn]) -> dict[str, int]:
+        alias = self._native_aliases.get(session_id)
+        if alias is None:
+            return {}
+        try:
+            raw = super().read_records(alias)
+            return _successful_exports(turns, transcript_turns(self._content_records(raw), raw))
+        except (TranscriptReadError, ValueError) as exc:
+            logger.warning("could not verify Cursor export %s: %s", alias, exc)
+            return {}
+
+    def _ready_native_reply(
+        self, session_id: str, turn: OrderedTurn, successes: dict[str, int]
+    ) -> tuple[list[str], bool]:
+        status, digest = (
+            native_completion(self._submissions_base, session_id, turn.generation)
+            if self._submissions_base is not None
+            else (None, None)
+        )
         if status in {"aborted", "error"}:
             return [], True
+        if status is None and digest is None and turn.generation in successes:
+            status = "completed"
         if native_reply_complete(turn, status, digest):
             return records_for_turn(turn), True
         return [], False
@@ -958,8 +1195,9 @@ class CursorTranscriptSource(TranscriptSource):
             default=len(turns),
         )
         batches: list[tuple[OrderedTurn, list[str]]] = []
+        successes = None
         retry_later = False
-        for index, turn in sorted(enumerate(turns), key=lambda item: item[1].submitted_ms):
+        for index, turn in enumerate(turns):
             if turn.submitted_ms < boundary:
                 seen.add(turn.generation)
             if (
@@ -968,7 +1206,9 @@ class CursorTranscriptSource(TranscriptSource):
                 or (turn.submitted_ms == boundary and index <= anchor)
             ):
                 continue
-            batch, settled = self._ready_native_reply(session_id, turn)
+            if successes is None:
+                successes = self._native_successes(session_id, turns)
+            batch, settled = self._ready_native_reply(session_id, turn, successes)
             if not settled:
                 retry_later = True
                 continue
@@ -982,7 +1222,7 @@ class CursorTranscriptSource(TranscriptSource):
         return batches, retry_later
 
     def _read_native(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
-        turns = read_ordered_turns(path)
+        turns = sorted(read_ordered_turns(path), key=lambda turn: turn.submitted_ms)
         checkpoint = previous or {}
         seen = _checkpoint_set(checkpoint, "native_seen")
         ignored = _checkpoint_set(checkpoint, "native_ignored")
@@ -994,14 +1234,11 @@ class CursorTranscriptSource(TranscriptSource):
             migration = self._native_boundary(path, turns, checkpoint)
             if migration is None:
                 return TranscriptRead([], 0, checkpoint, retry_later=True)
-            latest = migration.submitted_ms
-            export_anchor = _exchange_fingerprint(prompt_digest(migration.prompt), records_for_turn(migration))
-            migration_index = turns.index(migration)
-            seen.update(
-                turn.generation
-                for index, turn in enumerate(turns)
-                if turn.submitted_ms < latest or (turn.submitted_ms == latest and index <= migration_index)
-            )
+            if migration:
+                last_read = turns[migration - 1]
+                latest = last_read.submitted_ms
+                export_anchor = _exchange_fingerprint(prompt_digest(last_read.prompt), records_for_turn(last_read))
+                seen.update(turn.generation for turn in turns[:migration])
 
         batches, retry_later = self._native_batches(path.parent.name, turns, seen, ignored, latest)
         records = [record for _, batch in batches for record in batch]
@@ -1085,7 +1322,12 @@ class CursorTranscriptSource(TranscriptSource):
         ]
         if len(matches) != 1:
             return TranscriptRead([], 0, native, retry_later=True)
-        previous: dict[str, object] = {"lines": matches[0], "fallback_from_native": _native_checkpoint_token(native)}
+        delivered = _checkpoint_set(native, "native_seen") | _checkpoint_set(native, "native_ignored")
+        previous: dict[str, object] = {
+            "lines": matches[0],
+            "fallback_from_native": _native_checkpoint_token(native),
+            "acknowledged_submissions": sorted(prompt_digest(generation) for generation in delivered),
+        }
         read = self._read_export(path, previous, records)
         if not read.changed:
             return TranscriptRead([], 0, native, retry_later=True)
@@ -1100,6 +1342,7 @@ class CursorTranscriptSource(TranscriptSource):
         tail = _delivered_turn(checkpoint, turns, handled, start if prefix_verified else 0)
         anchor = next((turn for turn in turns if turn.identity == tail.identity), None) if tail is not None else None
         submissions = self._submission_turns(path, turns, content, checkpoint, tail)
+        handled.difference_update(submissions.resubmitted)
         edits, waiting = list(submissions.edits), submissions.waiting
         potential_edits = {turn.key for turn in edits} | {item.turn.key for item in waiting}
 
@@ -1138,15 +1381,41 @@ class CursorTranscriptSource(TranscriptSource):
         deferred = _deferred_rewrite_users(checkpoint, turns, unanchored, handled, retired, submissions, confirmed)
         deferred_cursor = {"deferred_rewrite_users": sorted(deferred)} if deferred else {}
         excluded = _excluded_export_turns(turns, retired, edits, deferred)
-        candidates = _unhooked_suffix(turns, checkpoint, start, handled, excluded, deferred, tail, confirmed)
-        has_end_markers = uses_end_markers(turns)
-        recovered = [turn for turn in candidates if turn.is_ready(has_end_markers)]
-        waiting = [item for item in waiting if item.turn not in recovered and item.turn.identity not in excluded]
-        submissions.receipts.update(
-            _retire_incomplete_turns(turns, edits + recovered, waiting, handled, retired, excluded, start)
+        candidates = _unhooked_suffix(
+            turns,
+            checkpoint,
+            start,
+            handled,
+            excluded,
+            deferred,
+            tail,
+            confirmed,
+            allow_plain=not potential_edits and not legacy_boundary and start == len(records),
         )
-        excluded = _excluded_export_turns(turns, retired, edits, deferred)
+        has_end_markers = uses_end_markers(turns)
+        awaiting_reply = {item.turn for item in waiting if item.turn.end_status is None}
+        recovered = [
+            turn
+            for turn in candidates
+            if turn not in awaiting_reply and turn.is_ready(has_end_markers or turn.prompt_minute is None)
+        ]
+        # A confirmed resubmission can reuse an earlier prompt's row in place.
+        waiting = [
+            item
+            for item in waiting
+            if item.turn not in recovered
+            and item.turn.identity not in excluded
+            and not 0 < item.submitted_ns < submissions.edits.get(item.turn, 0)
+        ]
+        incomplete, pending_start = _partition_incomplete_turns(
+            turns, submissions, recovered, waiting, handled, retired, excluded, start
+        )
+        excluded = _excluded_export_turns(turns, retired, edits, deferred) | incomplete
         waiting_for_suffix = any(turn.end_status is None for turn in candidates) and not recovered and not edits
+        # A trailing, still-streaming append must not hold back an already
+        # confirmed prefix. Leave its prompt as the next unread record.
+        if pending_start is not None:
+            waiting = [item for item in waiting if item.turn.start < pending_start]
         # A complete rewrite still waits for its stop. An incomplete reply
         # retires once a newer complete turn can be delivered, so waiting on
         # the older reply cannot block or roll back that newer evidence.
@@ -1157,12 +1426,8 @@ class CursorTranscriptSource(TranscriptSource):
             or waiting_for_suffix
             or _must_wait_for_turn(waiting, excluded, handled, continued_turn, start)
         ):
-            return TranscriptRead(
-                records=records,
-                start=len(records),
-                cursor={**checkpoint, **deferred_cursor},
-                checkpoint_only=previous is not None,
-                retry_later=bool(deferred),
+            return _waiting_export(
+                records, candidates, {**checkpoint, **deferred_cursor}, existing=previous is not None
             )
 
         selected = {
@@ -1172,6 +1437,8 @@ class CursorTranscriptSource(TranscriptSource):
         }
         handled.update(turn.key for turn in edits + recovered)
         checkpoint_end = _export_checkpoint_end(len(records), start, turns, candidates, selected, excluded)
+        if pending_start is not None:
+            checkpoint_end = min(checkpoint_end, pending_start)
         staged = [
             turn
             for turn in turns
@@ -1204,12 +1471,16 @@ class CursorTranscriptSource(TranscriptSource):
             **deferred_cursor,
             **{key: checkpoint[key] for key in ("fallback_from_native",) if key in checkpoint},
         }
+        _update_pending_plain(cursor, checkpoint, turns, ordered, retired)
         _save_turn_order(cursor, checkpoint, turns, ordered, excluded, submissions, tail)
-        # Once a reordered batch commits, a late copy of its older reply
-        # must not turn back into an append at a new physical position.
+        # An out-of-order batch may precede a still-streaming correction.
+        # A later copy of its older replies must not undo the correction.
         newest = _checkpoint_int(cursor, "submitted_through", 0)
         retired.update(
-            turn.identity for turn in ordered if ordered is not staged and 0 < submissions.edits.get(turn, 0) < newest
+            turn.identity
+            for turn in ordered
+            if submissions.edits.get(turn, 0) > 0
+            and (incomplete or (ordered is not staged and submissions.edits[turn] < newest))
         )
         if retired:
             cursor["retired_turns"] = sorted(retired)
@@ -1226,7 +1497,7 @@ class CursorTranscriptSource(TranscriptSource):
             cursor=cursor,
             checkpoint_only=start == len(records)
             and any(checkpoint.get(key) != value for key, value in cursor.items()),
-            retry_later=pending_suffix,
+            retry_later=pending_suffix or bool(incomplete),
         )
 
     def _submission_turns(
@@ -1241,10 +1512,17 @@ class CursorTranscriptSource(TranscriptSource):
         if self._submissions_base is None:
             return observed
         acknowledged = _checkpoint_set(checkpoint, "acknowledged_submissions")
+        observed.retired.update(_checkpoint_set(checkpoint, "retired_turns"))
+        observed.retired.update(turn.identity for turn in turns if turn.end_status not in {None, "success"})
         deferred = _checkpoint_set(checkpoint, "deferred_rewrite_users")
         observed.receipts.update(acknowledged)
         transcript_has_end_markers = uses_end_markers(turns)
-        for submission in read_submissions(self._submissions_base, self.session_id(path), path):
+        saved = (
+            self.saved_replies(self.session_id(path))
+            if not transcript_has_end_markers and self._needs_receipts(path)
+            else {}
+        )
+        for submission in read_submissions(self._submissions_base, self.session_id(path), path, include_failed=True):
             ident = submission.path.stem
             completed = submission.path.suffix == ".json"
             if ident in acknowledged:
@@ -1261,22 +1539,29 @@ class CursorTranscriptSource(TranscriptSource):
                 continue
             turn = candidates[0]
             requires_end = submission.requires_end or transcript_has_end_markers
-            if _is_older_submission(submission, turn, checkpoint, tail):
+            prompt, reply = saved.get(ident, (None, None))
+            response = submission.response or (reply if prompt == turn.prompt and completed else None)
+            if submission.path.suffix in {".aborted", ".error"} or _is_older_submission(
+                submission, turn, checkpoint, tail
+            ):
                 observed.retired.add(turn.identity)
                 observed.receipts.add(ident)
             elif turn.user_key in deferred and tail is not None and not _follows_delivered_turn(submission, tail):
                 # A stop confirms completion, but an ambiguous old reply also
                 # needs proof that it was submitted after the last delivered turn.
                 continue
-            elif completed and turn.is_ready(requires_end):
-                observed.edits[turn] = max(submission.submitted_ns, observed.edits.get(turn, 0))
-                observed.visible_before.update(submission.observed_users or ())
-                observed.receipts.add(ident)
+            elif (completed or response is not None) and turn.matches_completion(requires_end, response):
+                observed.confirm(turn, submission, checkpoint)
             elif completed and turn.end_status is not None:
                 # A terminal failure must not block later turns in this chat.
                 observed.receipts.add(ident)
             else:
-                observed.waiting.append(_WaitingTurn(turn, ident, completed, requires_end))
+                # A live markerless export may still be streaming after stop.
+                # Keep it out of both the edited and the raw append paths.
+                needs_reply = completed or not requires_end or (turn.answered and turn.end_status is None)
+                observed.waiting.append(_WaitingTurn(turn, ident, needs_reply, submission.submitted_ns))
+        stops = unmatched_stops(self._submissions_base, self.session_id(path), acknowledged, saved)
+        observed.match_untracked_replies(turns, stops, _checkpoint_set(checkpoint, "handled_turns"))
         return observed
 
     def _turn_candidates(self, turns: list[Turn], submission: Submission, content: list[tuple[int, str]]) -> list[Turn]:

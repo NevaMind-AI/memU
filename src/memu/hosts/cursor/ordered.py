@@ -152,12 +152,12 @@ def _turn(db: sqlite3.Connection, ref: bytes | str) -> _StoredTurn:
     # text and creation time, before any wrapped model prompt is constructed.
     fields = _fields(_one(_fields(_blob(db, ref)), 1, bytes))
     user = _fields(_blob(db, _one(fields, 1, bytes)))
-    if 3 not in fields or 25 not in user:
-        _unsupported("missing submission identity or time")
+    if 3 not in fields:
+        _unsupported("missing submission identity")
     generation = _one(fields, 3, bytes).decode()
-    submitted_ms = _one(user, 25, int)
-    if not generation or submitted_ms <= 0:
-        _unsupported("empty submission identity or time")
+    submitted_ms = _one(user, 25, int) if 25 in user else 0
+    if not generation:
+        _unsupported("empty submission identity")
     steps = tuple(ref for ref in fields.get(2, []) if isinstance(ref, bytes))
     return _StoredTurn(generation, submitted_ms, _one(user, 1, bytes).decode(), steps)
 
@@ -174,7 +174,9 @@ def _prompt_outputs(db: sqlite3.Connection, refs: list[bytes]) -> dict[str, list
     return output
 
 
-def _active_turns(db: sqlite3.Connection, session_id: str) -> tuple[list[_StoredTurn], int, range]:
+def _active_turns(
+    db: sqlite3.Connection, session_id: str, *, require_time: bool = True
+) -> tuple[list[_StoredTurn], int, range]:
     if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ItemTable'").fetchone() is None:
         _missing_manifest("missing manifest table")
     row = db.execute("SELECT value FROM ItemTable WHERE key = 'agentHost:sessionManifest'").fetchone()
@@ -198,7 +200,10 @@ def _active_turns(db: sqlite3.Connection, session_id: str) -> tuple[list[_Stored
     historical_count = len(refs)
     if root.get("lastTurn"):
         refs.append(root["lastTurn"])
-    return [_turn(db, ref) for ref in refs], historical_count, _range(root, "body")
+    turns = [_turn(db, ref) for ref in refs]
+    if require_time and any(turn.submitted_ms <= 0 for turn in turns):
+        _unsupported("missing submission time")
+    return turns, historical_count, _range(root, "body")
 
 
 def supports_native_order(path: Path) -> bool | None:
@@ -231,8 +236,8 @@ def _historical_reply(
     return ({"role": "assistant", "content": content},)
 
 
-def _read_snapshot(db: sqlite3.Connection, session_id: str) -> list[OrderedTurn]:
-    turns, historical_count, body = _active_turns(db, session_id)
+def _read_snapshot(db: sqlite3.Connection, session_id: str, *, require_time: bool = True) -> list[OrderedTurn]:
+    turns, historical_count, body = _active_turns(db, session_id, require_time=require_time)
     outputs = _prompt_outputs(db, _list_refs(db, "prompt", body))
     result = []
     for index, turn in enumerate(turns):
@@ -254,14 +259,27 @@ def _read_snapshot(db: sqlite3.Connection, session_id: str) -> list[OrderedTurn]
     return result
 
 
-def read_ordered_turns(path: Path) -> list[OrderedTurn]:
+def _read_turns(path: Path, *, require_time: bool) -> list[OrderedTurn]:
     """Read one committed root and its referenced turns in a read-only transaction."""
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             db.execute("BEGIN")
-            return _read_snapshot(db, path.parent.name)
+            return _read_snapshot(db, path.parent.name, require_time=require_time)
     except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise TranscriptReadError(path, exc) from exc
+
+
+def read_ordered_turns(path: Path) -> list[OrderedTurn]:
+    return _read_turns(path, require_time=True)
+
+
+def saved_replies(path: Path) -> dict[str, tuple[str, str]]:
+    """Verify reply text for successful stops without using an undated turn for ordering."""
+    return {
+        prompt_digest(turn.generation): (prompt_digest(turn.prompt), turn.saved_reply_digest)
+        for turn in _read_turns(path, require_time=False)
+        if turn.saved_reply_digest and native_reply_complete(turn, "completed", None)
+    }
 
 
 def _has_final_reply(output: tuple[dict[str, Any], ...]) -> bool:

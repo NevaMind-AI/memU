@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 _USER_QUERY = re.compile(
-    r"(?:<timestamp>[^\n]*</timestamp>\s*)?<user_query>\s*"
+    r"(?:<timestamp>[^\n]*</timestamp>\s*)?(?:<message_address>t[0-9]+u</message_address>\s*)?<user_query>\s*"
     r"(?:\[t[0-9]+u\][ \t]*\r?\n)?([\s\S]*?)\s*</user_query>"
 )
 _NUMBERED_QUERY = re.compile(r"<user_query>\s*\[t([0-9]{1,12})u\][ \t]*\r?\n")
@@ -54,6 +54,7 @@ class Turn:
     end_status: str | None
     number: int | None
     prompt_minute: int | None
+    reply_digest: str | None
 
     @property
     def numbered(self) -> bool:
@@ -61,6 +62,11 @@ class Turn:
 
     def is_ready(self, requires_end: bool) -> bool:
         return self.answered and (not requires_end or self.end_status == "success")
+
+    def matches_completion(self, requires_end: bool, response: str | None) -> bool:
+        if requires_end or self.end_status is not None:
+            return self.is_ready(requires_end=True)
+        return response is not None and self.reply_digest == response
 
     def extends(self, fingerprint: str, content: list[tuple[int, str]]) -> bool:
         """Recognize a receipt pinned to an earlier prefix of this reply."""
@@ -95,6 +101,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
     prompt: str | None = None
     digest = hashlib.sha256()
     answered = False
+    reply_digest = None
     user_key = ""
     number: int | None = None
     minute: int | None = None
@@ -115,6 +122,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
                 status,
                 number,
                 minute,
+                reply_digest,
             )
         )
 
@@ -124,7 +132,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
             prompt = None
         entry = json.loads(record)
         if entry["role"] == "user":
-            text = _user_text(entry["message"]["content"])
+            text = _message_text(entry["message"]["content"])
             if text:
                 if prompt is not None:
                     close(prompt, index, None)
@@ -137,8 +145,16 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
                 prompts[user_key] += 1
                 digest = hashlib.sha256()
                 answered = False
+                reply_digest = None
         else:
             answered = True
+            blocks = entry["message"]["content"]
+            reply = _message_text(blocks)
+            if isinstance(blocks, list) and any(
+                isinstance(block, dict) and block.get("type") in {"tool_use", "tool_result"} for block in blocks
+            ):
+                reply = ""
+            reply_digest = prompt_digest(reply) if reply else None
         if prompt is not None:
             digest.update(record.encode("utf-8"))
             digest.update(b"\n")
@@ -150,7 +166,7 @@ def transcript_turns(entries: list[tuple[int, str]], records: list[str]) -> list
     return turns
 
 
-def _user_text(content: str | list[object]) -> str:
+def _message_text(content: str | list[object]) -> str:
     if isinstance(content, str):
         return content.strip()
     return "\n".join(

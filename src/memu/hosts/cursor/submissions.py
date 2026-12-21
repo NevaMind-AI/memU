@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from memu.hosts.cursor.turns import NS_PER_MINUTE, match_submission_identity, prompt_digest
+from memu.hosts.cursor.turns import NS_PER_MINUTE, Turn, match_submission_identity, prompt_digest
 
 logger = logging.getLogger(__name__)
 _TRANSCRIPT_FLUSH_GRACE_SECONDS = 3.0
@@ -31,6 +31,7 @@ class Submission:
     submitted_ns: int
     observed_number: int | None
     observed_users: frozenset[str] | None
+    response: str | None
 
 
 def _session_dir(base: Path, session_id: str) -> Path:
@@ -65,6 +66,11 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
     if snapshot is None:
         return
     turns, requires_end, observed_number = snapshot
+    observed = {turn.user_key for turn in turns if turn.prompt_minute == submitted_ns // NS_PER_MINUTE}
+    # A plain export has no submission clock. Remember which prompt was
+    # visible before this generation replaced it, without storing its text.
+    if turns and turns[-1].prompt_minute is None and not turns[-1].numbered:
+        observed.add(turns[-1].user_key)
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_receipt(
         path,
@@ -74,9 +80,7 @@ def _record_prompt(base: Path, event: dict[str, Any], prompt: str) -> None:
             "requires_end": requires_end,
             "submitted_ns": submitted_ns,
             "observed_number": observed_number,
-            "observed_users": sorted({
-                turn.user_key for turn in turns if turn.prompt_minute == submitted_ns // NS_PER_MINUTE
-            }),
+            "observed_users": sorted(observed),
             "transcript_path": event.get("transcript_path"),
         },
     )
@@ -99,7 +103,21 @@ def finish_prompt(base: Path, event: dict[str, Any]) -> Path | None:
     status = event.get("status")
     if status in _TERMINAL_STATUSES:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write_receipt(path.with_suffix(f".{status}"), {"generation_id": event["generation_id"]})
+        terminal = {"generation_id": event["generation_id"]}
+        if status != "completed":
+            # Markerless exports cannot associate an aborted generation
+            # with its prompt once the pending receipt is removed.
+            with contextlib.suppress(FileNotFoundError, ValueError):
+                pending = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(pending, dict):
+                    terminal.update(pending)
+        terminal_path = path.with_suffix(f".{status}")
+        if not path.exists() and not path.with_suffix(".json").exists():
+            if terminal_path.is_file():
+                return None
+            terminal["missing_prompt"] = True
+            terminal["transcript_path"] = event.get("transcript_path")
+        _write_receipt(terminal_path, terminal)
     if status != "completed":
         path.unlink(missing_ok=True)
         return None
@@ -112,7 +130,9 @@ def finish_prompt(base: Path, event: dict[str, Any]) -> Path | None:
         if not isinstance(receipt, dict) or not isinstance(receipt.get("prompt_sha256"), str):
             logger.warning("invalid Cursor submission receipt: %s", path)
             return None
-        _bind_completed_turn(event["conversation_id"], receipt)
+        # The IDE can create the export while generating the first reply.
+        receipt["transcript_path"] = receipt.get("transcript_path") or event.get("transcript_path")
+        _bind_completed_turn(event["conversation_id"], receipt, path)
         receipt["generation_id"] = event["generation_id"]
         completed = path.with_suffix(".json")
         _write_receipt(completed, receipt)
@@ -137,14 +157,24 @@ def completed_receipt(base: Path, event: dict[str, Any]) -> Path | None:
     return path.with_suffix(".completed") if path is not None and event.get("status") == "completed" else None
 
 
+def has_submission(base: Path, session_id: str, generation: str) -> bool:
+    directory = _session_dir(base, session_id)
+    key = prompt_digest(generation)
+    return any((directory / f"{key}.{suffix}").is_file() for suffix in ("pending", "json", "completed", "response"))
+
+
+def _response_digest(path: Path) -> str | None:
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        digest = json.loads(path.with_suffix(".response").read_text(encoding="utf-8")).get("sha256")
+        if isinstance(digest, str):
+            return digest
+    return None
+
+
 def native_completion(base: Path, session_id: str, generation: str) -> tuple[str | None, str | None]:
     directory = _session_dir(base, session_id)
     key = prompt_digest(generation)
     status = next((status for status in _TERMINAL_STATUSES if (directory / f"{key}.{status}").is_file()), None)
-    digest = None
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        receipt = json.loads((directory / f"{key}.response").read_text(encoding="utf-8"))
-        digest = receipt.get("sha256")
     # Receipts created before terminal status files were introduced were
     # written only after a successful stop.
     if status is None:
@@ -152,20 +182,46 @@ def native_completion(base: Path, session_id: str, generation: str) -> tuple[str
             legacy = json.loads((directory / f"{key}.json").read_text(encoding="utf-8"))
             if isinstance(legacy.get("prompt_sha256"), str):
                 status = "completed"
-    return status, digest if isinstance(digest, str) else None
+    return status, _response_digest(directory / key)
 
 
-def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
+def _untracked_reply(turns: list[Turn], saved: tuple[str, str] | None, digest: str | None) -> Turn | None:
+    matches = [
+        turn
+        for turn in turns
+        if (saved is None or turn.prompt == saved[0])
+        and turn.matches_completion(False, digest or (saved[1] if saved else None))
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _bind_completed_turn(session_id: str, receipt: dict[str, Any], path: Path) -> None:
     from memu.hosts.cursor.sessions import CursorTranscriptSource
 
-    prior = receipt.get("prior_turns")
-    if not isinstance(prior, list):
-        return
     source = CursorTranscriptSource()
     snapshot = source.submission_snapshot(session_id, receipt.get("transcript_path"))
     if snapshot is None:
         return
     turns, has_end_markers, _ = snapshot
+    if receipt.get("missing_prompt") is True:
+        if has_end_markers:
+            matched = turns[-1] if turns[-1].is_ready(requires_end=True) else None
+        else:
+            matched = _untracked_reply(turns, source.saved_replies(session_id).get(path.stem), _response_digest(path))
+        if matched is not None:
+            receipt["turn"] = matched.key
+        return
+    _bind_tracked_turn(turns, has_end_markers, receipt, path, session_id)
+
+
+def _bind_tracked_turn(
+    turns: list[Turn], has_end_markers: bool, receipt: dict[str, Any], path: Path, session_id: str
+) -> None:
+    from memu.hosts.cursor.sessions import CursorTranscriptSource
+
+    prior = receipt.get("prior_turns")
+    if not isinstance(prior, list):
+        return
     requires_end = receipt.get("requires_end") is True or has_end_markers
     receipt["requires_end"] = requires_end
     identity = receipt.get("identity")
@@ -179,7 +235,12 @@ def _bind_completed_turn(session_id: str, receipt: dict[str, Any]) -> None:
     # occurrence it showed at stop, even if its final reply hash isn't ready.
     if turn.numbered:
         receipt["identity"] = turn.identity
-    if turn.is_ready(requires_end):
+    response = _response_digest(path)
+    if not response and not requires_end and path.with_suffix(".completed").is_file():
+        prompt, reply = CursorTranscriptSource().saved_replies(session_id).get(path.stem, (None, None))
+        if prompt == turn.prompt:
+            response = reply
+    if turn.matches_completion(requires_end, response):
         receipt["turn"] = turn.key
 
 
@@ -201,10 +262,12 @@ def wait_for_transcript(
         native = CursorTranscriptSource(session_dir).native_session_path(session_id)
         if native is not None:
             return _wait_for_native(native, path, session_id, generation, deadline)
-    if not isinstance(receipt.get("prompt_sha256"), str):
+    if not isinstance(receipt.get("prompt_sha256"), str) and not (
+        receipt.get("missing_prompt") and receipt.get("transcript_path")
+    ):
         return False
     while "turn" not in receipt and path.is_file():
-        _bind_completed_turn(session_id, receipt)
+        _bind_completed_turn(session_id, receipt, path)
         remaining = deadline - time.monotonic()
         if "turn" in receipt:
             return True
@@ -238,25 +301,55 @@ def discard_delivered_receipts(base: Path, session_id: str, delivered: set[str])
     """Remove completed receipts whose generations have a durable native cursor."""
     keys = {prompt_digest(generation) for generation in delivered}
     for path in _session_dir(base, session_id).glob("*"):
-        if path.stem in keys and path.suffix in {".json", ".response", ".completed", ".aborted", ".error"}:
+        if path.stem in keys and path.suffix in {".pending", ".json", ".response", ".completed", ".aborted", ".error"}:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
 
 
 def receipt_sessions(base: Path) -> set[str]:
-    return {path.parent.name for path in (base / ".cursor-submissions").glob("*/*.json")}
+    return {
+        path.parent.name
+        for path in (base / ".cursor-submissions").glob("*/*")
+        if path.suffix in {".json", ".pending", ".aborted", ".error", ".completed"}
+    }
 
 
-def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[Submission]:
+def unmatched_stops(
+    base: Path, session_id: str, acknowledged: set[str], saved: dict[str, tuple[str, str]]
+) -> dict[str, tuple[str | None, str | None]]:
+    """Find terminal events for which no before-submit snapshot was available."""
+    stops: dict[str, tuple[str | None, str | None]] = {}
+    for path in _session_dir(base, session_id).glob("*"):
+        if path.stem in acknowledged or path.suffix not in {".completed", ".aborted", ".error"}:
+            continue
+        try:
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            logger.warning("could not read Cursor stop receipt %s: %s", path, exc)
+            continue
+        if isinstance(receipt, dict) and receipt.get("missing_prompt") is True:
+            digest = _response_digest(path) if path.suffix == ".completed" else None
+            if path.suffix == ".completed" and not digest and path.stem in saved:
+                stops[path.stem] = saved[path.stem]
+            else:
+                stops[path.stem] = (None, digest)
+    return stops
+
+
+def read_submissions(
+    base: Path, session_id: str, transcript: Path, *, include_failed: bool = False
+) -> Iterator[Submission]:
     """Leave each receipt available until its own turn is handled."""
     for path in _session_dir(base, session_id).glob("*"):
         if path.suffix == ".pending" and path.with_suffix(".json").exists():
             continue
-        if path.suffix not in {".pending", ".json"}:
+        if path.suffix not in {".pending", ".json"} and not (include_failed and path.suffix in {".aborted", ".error"}):
             continue
         try:
             receipt = json.loads(path.read_text(encoding="utf-8"))
-            digest = receipt["prompt_sha256"]
+            digest = receipt.get("prompt_sha256") if isinstance(receipt, dict) else None
             if not isinstance(digest, str):
                 continue
             target = receipt.get("transcript_path")
@@ -281,6 +374,7 @@ def read_submissions(base: Path, session_id: str, transcript: Path) -> Iterator[
                 observed_users=frozenset(key for key in users if isinstance(key, str))
                 if isinstance(users, list)
                 else None,
+                response=_response_digest(path),
             )
         except FileNotFoundError:
             # A stop hook may move a pending receipt while this scan is running.

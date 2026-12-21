@@ -127,7 +127,20 @@ async def _cmd_memorize_hook(args: argparse.Namespace) -> int:
         base = Path(args.base_dir).expanduser()
         if event.get("hook_event_name") == "afterAgentResponse":
             receipt = submissions.record_response(base, event)
-            if receipt is None or CursorTranscriptSource(args.session_dir).native_session_path(conversation_id) is None:
+            if (
+                receipt is not None
+                and CursorTranscriptSource(args.session_dir).native_session_path(conversation_id) is None
+            ):
+                # A response may arrive on either side of the stop hook.
+                receipt = next(
+                    (
+                        path
+                        for suffix in (".json", ".pending", ".completed")
+                        if (path := receipt.with_suffix(suffix)).is_file()
+                    ),
+                    None,
+                )
+            if receipt is None or not receipt.is_file():
                 print("{}")
                 return 0
             args.completion_receipt = receipt
@@ -179,7 +192,7 @@ def main() -> int:
                 )
                 # A response can be followed by tools or by another response.
                 # Preserve the worker's cooldown for a confirmed reply.
-                if args.completion_receipt.suffix == ".response" and not ready:
+                if not ready and args.completion_receipt.suffix in {".response", ".pending", ".json"}:
                     code = 0
                     return code
             code = run(

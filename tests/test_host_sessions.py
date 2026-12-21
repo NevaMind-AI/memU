@@ -21,7 +21,7 @@ from memu.hosts.bridging.transcripts import prepare_transcripts
 from memu.hosts.claude_code.sessions import ClaudeCodeTranscriptSource
 from memu.hosts.codex.sessions import CodexTranscriptSource
 from memu.hosts.cursor.sessions import CursorTranscriptSource
-from memu.hosts.cursor.submissions import finish_prompt, record_prompt
+from memu.hosts.cursor.submissions import finish_prompt, record_prompt, record_response
 from memu.hosts.hermes.sessions import HermesTranscriptSource, state_db_path
 from memu.hosts.openclaw.sessions import OpenClawTranscriptSource
 from memu.hosts.pi.sessions import PiTranscriptSource
@@ -952,6 +952,10 @@ def test_cursor_prepare_waits_for_the_matching_stop_and_transcript(tmp_path: pat
     pending.replace(manifest)
 
     _cursor_session(tmp_path, "session", [edited, reply], 4000)
+    # Without an end marker the stop alone cannot confirm the saved text.
+    assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
+    pending.replace(manifest)
+    record_response(tmp_path, {**event, "text": "Understood."})
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
     assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(edited), _line(reply)]
     pending.replace(manifest)
@@ -964,6 +968,163 @@ def _cursor_turn(prompt: str, answer: str) -> list[dict[str, object]]:
         {"role": "assistant", "message": {"content": answer}},
         {"type": "turn_ended", "status": "success"},
     ]
+
+
+@pytest.mark.parametrize("shortened", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_cursor_confirmed_replacement_without_hooks(tmp_path: pathlib.Path, shortened: bool, streamed: bool) -> None:
+    original = _cursor_turn("Release on Monday.", "Monday.")
+    if shortened:
+        original += _cursor_turn("Check the calendar.", "OK.")
+    edited = _cursor_turn("Release on Tuesday.", "Tuesday.")
+    if streamed:
+        edited.insert(1, {"role": "assistant", "message": {"content": "Checking."}})
+    followup = _cursor_turn("Check the build.", "Passed.")
+    _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+
+    def prepare() -> int:
+        return prepare_transcripts(source, out, manifest, 1, pending)
+
+    assert prepare() == 1
+    pending.replace(manifest)
+    _cursor_session(tmp_path, "session", edited[:2], 2000)
+    assert prepare() == 0
+    pending.replace(manifest)
+    _cursor_session(tmp_path, "session", edited, 3000)
+    for _ in range(2):
+        assert prepare() == 1
+        assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in edited[:-1]]
+    pending.replace(manifest)
+    assert prepare() == 0
+    _cursor_session(tmp_path, "session", [*edited, *followup], 4000)
+    assert prepare() == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in followup[:2]]
+    pending.replace(manifest)
+    _cursor_session(tmp_path, "session", original, 5000)
+    assert prepare() == 0
+    pending.replace(manifest)
+    _cursor_session(tmp_path, "session", _cursor_turn("Release on Monday.", "Rephrased answer."), 6000)
+    assert prepare() == 0
+
+
+@pytest.mark.parametrize("markers", [True, False])
+def test_cursor_resubmission_can_restore_an_identical_exchange(tmp_path: pathlib.Path, markers: bool) -> None:
+    monday = _cursor_turn("Release on Monday.", "Monday.")
+    tuesday = _cursor_turn("Release on Tuesday.", "Tuesday.")
+    if not markers:
+        monday, tuesday = monday[:2], tuesday[:2]
+    path = _cursor_session(tmp_path, "session", monday, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+
+    for i, (day, rows) in enumerate([("Tuesday", tuesday), ("Monday", monday)], start=2):
+        event = {"conversation_id": "session", "generation_id": day, "transcript_path": str(path)}
+        record_prompt(tmp_path, event, f"Release on {day}.")
+        _cursor_session(tmp_path, "session", rows, i * 1000)
+        record_response(tmp_path, {**event, "text": f"{day}."})
+        finish_prompt(tmp_path, {**event, "status": "completed"})
+        assert prepare_transcripts(source, out, manifest, 0, pending) == 0
+        pending.replace(manifest)
+        for _ in range(2):
+            assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+            assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in rows[:2]]
+        pending.replace(manifest)
+        assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+        pending.replace(manifest)
+
+
+@pytest.mark.parametrize("hook", [False, True])
+@pytest.mark.parametrize("replay", ["alone", "after", "before_then_alone", "missing", "finished"])
+def test_cursor_plain_late_reply_cannot_replace_a_committed_correction(
+    tmp_path: pathlib.Path, hook: bool, replay: str
+) -> None:
+    original = _cursor_turn("Release on Monday.", "Monday.")
+    partial = _cursor_turn("Release on Tuesday.", "Checking.")[:2]
+    old = _cursor_turn("Release on Tuesday.", "Tuesday.")
+    correction = _cursor_turn("Release on Thursday.", "Thursday.")
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+
+    def prepare() -> int:
+        return prepare_transcripts(source, out, manifest, 1, pending)
+
+    assert prepare() == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "generation_id": "correction", "transcript_path": str(path)}
+    if replay in {"missing", "finished"}:
+        _cursor_session(tmp_path, "session", partial, 1500)
+        assert prepare() == 0
+        pending.replace(manifest)
+    if hook:
+        record_prompt(tmp_path, event, "Release on Thursday.")
+    prefix = {"missing": [], "finished": old}.get(replay, partial)
+    _cursor_session(tmp_path, "session", [*prefix, *correction], 2000)
+    if hook:
+        finish_prompt(tmp_path, {**event, "status": "completed"})
+    assert prepare() == 1
+    expected = old[:2] + correction[:2] if replay == "finished" and not hook else correction[:2]
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in expected]
+    pending.replace(manifest)
+    if replay == "before_then_alone":
+        _cursor_session(tmp_path, "session", [*old, *correction], 3000)
+        assert prepare() == 0
+        pending.replace(manifest)
+    _cursor_session(tmp_path, "session", [*correction, *old] if replay == "after" else old, 4000)
+    assert prepare() == 0
+    pending.replace(manifest)
+    if replay == "missing":
+        # The visible export now ends with a retired turn. A new submission
+        # can still intentionally restore the original, identical exchange.
+        retry = {**event, "generation_id": "restore-original"}
+        record_prompt(tmp_path, retry, "Release on Monday.")
+        _cursor_session(tmp_path, "session", original, 4500)
+        finish_prompt(tmp_path, {**retry, "status": "completed"})
+        assert prepare() == 1
+        assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in original[:2]]
+        pending.replace(manifest)
+        assert prepare() == 0
+    followup = _cursor_turn("Check the build.", "Passed.")
+    _cursor_session(tmp_path, "session", [*old, *followup], 5000)
+    assert prepare() == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in followup[:2]]
+    pending.replace(manifest)
+    assert prepare() == 0
+
+    # A real resubmission after the follow-up still wins.
+    retry = {**event, "generation_id": "switch-back"}
+    record_prompt(tmp_path, retry, "Release on Tuesday.")
+    _cursor_session(tmp_path, "session", [*old, *followup, *old], 6000)
+    finish_prompt(tmp_path, {**retry, "status": "completed"})
+    assert prepare() == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in old[:2]]
+    pending.replace(manifest)
+    assert prepare() == 0
+
+
+def test_cursor_shorter_markerless_edit_requires_saved_response(tmp_path: pathlib.Path) -> None:
+    original = _cursor_turn("Monday?", "Monday.")[:2] + _cursor_turn("Check?", "OK.")[:2]
+    edited = _cursor_turn("Tuesday?", "Tuesday.")[:2]
+    path = _cursor_session(tmp_path, "session", original, 1000)
+    source = CursorTranscriptSource(tmp_path, submissions_base=tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    pending.replace(manifest)
+    event = {"conversation_id": "session", "generation_id": "edit", "transcript_path": str(path)}
+    record_prompt(tmp_path, event, "Tuesday?")
+    _cursor_session(tmp_path, "session", edited, 2000)
+    finish_prompt(tmp_path, {**event, "status": "completed"})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+    pending.replace(manifest)
+    record_response(tmp_path, {**event, "text": "Tuesday."})
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 1
+    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in edited]
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
 
 @pytest.mark.parametrize("append", [False, True])

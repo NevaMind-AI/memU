@@ -128,6 +128,36 @@ def test_cursor_response_hook_schedules_native_processing_without_stop(
     assert json.loads(capsys.readouterr().out) == {"log_path": str(tmp_path / "worker.log")}
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_cursor_export_response_tracks_the_same_submission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    monkeypatch.delenv(self_sessions.BRIDGING_RUN_ENV, raising=False)
+    monkeypatch.setattr(CursorTranscriptSource, "native_session_path", lambda *_: None)
+    transcript = tmp_path / "chat.jsonl"
+    event = {"conversation_id": "chat", "generation_id": "edit", "transcript_path": str(transcript)}
+    submissions.record_prompt(tmp_path, event, "New date?")
+    if stopped:
+        submissions.finish_prompt(tmp_path, {**event, "status": "completed"})
+    launched = []
+
+    def launch(args: argparse.Namespace) -> Path:
+        launched.append(args.completion_receipt)
+        return tmp_path / "worker.log"
+
+    monkeypatch.setattr(memorize_hook, "launch_background", launch)
+    response = {**event, "hook_event_name": "afterAgentResponse", "text": "Tuesday."}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(response)))
+    assert cli.main(["memorize-hook", "--base-dir", str(tmp_path)]) == 0
+    [receipt] = launched
+    assert receipt.suffix == (".json" if stopped else ".pending")
+    assert not submissions.wait_for_transcript(receipt, "chat", timeout=0)
+    transcript.write_text(
+        '{"role":"user","message":{"content":"New date?"}}\n{"role":"assistant","message":{"content":"Tuesday."}}\n'
+    )
+    assert submissions.wait_for_transcript(receipt, "chat", timeout=0)
+
+
 def test_cursor_stop_worker_waits_for_the_transcript_before_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
