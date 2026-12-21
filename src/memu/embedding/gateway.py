@@ -7,6 +7,7 @@ root.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -56,4 +57,6 @@ def build_embedding_client(cfg: EmbeddingConfig) -> Any:
         available = ", ".join(sorted(EMBEDDING_CLIENT_BUILDERS))
         msg = f"Unknown embedding client_backend '{cfg.client_backend}'. Available: {available}"
         raise ValueError(msg)
+    if api_key := os.environ.get(cfg.api_key):
+        cfg = cfg.model_copy(update={"api_key": api_key})
     return builder(cfg)

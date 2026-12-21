@@ -78,7 +78,7 @@ async def test_commit_then_list_covers_both_tracks(service: MemoryService) -> No
 
     listed = await service.list_all_recall_files()
     by_track = sorted((f["track"], f["name"]) for f in listed["recall_files"])
-    assert by_track == [("memory", "profile"), ("skill", "deploy-checklist")]
+    assert by_track == [("memory", "Profile"), ("skill", "deploy-checklist")]
 
 
 async def test_list_all_recall_files_paginates_by_track_name_id(service: MemoryService) -> None:
@@ -129,7 +129,7 @@ async def test_progressive_retrieve_ranks_all_three_layers(service: MemoryServic
 
     assert next(seg["text"] for seg in result["segments"]) == "likes coffee"
     file_names = [f["name"] for f in result["files"]]
-    assert file_names[0] == "profile"
+    assert file_names[0] == "Profile"
     # Committed resources land on the workspace track and are retrievable.
     assert [r["url"] for r in result["resources"]] == ["/workspace/notes.md"]
 
@@ -158,7 +158,7 @@ async def test_recommit_updates_content_and_segments(service: MemoryService) -> 
     )
 
     listed = await service.list_all_recall_files()
-    profile = next(f for f in listed["recall_files"] if f["name"] == "profile")
+    profile = next(f for f in listed["recall_files"] if f["name"] == "Profile")
     assert profile["content"] == "# P\nlikes tea"
 
     result = await service.progressive_retrieve("tea time")
@@ -251,7 +251,7 @@ async def test_recommit_reembeds_description_only_when_changed(service: MemorySe
     assert counter.calls == 1
 
     listed = await service.list_all_recall_files()
-    profile = next(f for f in listed["recall_files"] if f["name"] == "profile")
+    profile = next(f for f in listed["recall_files"] if f["name"] == "Profile")
     assert profile["description"] == "the user profile"
 
 
@@ -445,7 +445,7 @@ async def test_where_scope_filters_and_rejects_unknown_fields(service: MemorySer
     )
 
     listed = await service.list_all_recall_files(where={"user_id": "u1"})
-    assert [f["name"] for f in listed["recall_files"]] == ["a"]
+    assert [f["name"] for f in listed["recall_files"]] == ["A"]
 
     with pytest.raises(ValueError, match="Unknown filter field"):
         await service.list_all_recall_files(where={"nope": "x"})
@@ -532,23 +532,28 @@ async def test_sqlite_resource_commit_sees_writes_from_another_instance(tmp_path
 
 
 @pytest.mark.parametrize("track", ["memory", "skill"])
-async def test_commit_normalizes_case_and_separators_before_dedup_and_lookup(
-    service: MemoryService, track: str
-) -> None:
-    result = await service.commit_results(
-        recall_files=[
-            {"name": name, "track": track, "content": name}
-            for name in ("Personal Memory", "Personal_Memory", "personal-memory")
-        ]
-    )
-    (first,) = result["recall_files"]
-    assert first["name"] == first["content"] == "personal-memory"
+async def test_commit_deduplicates_by_exact_trimmed_name(service: MemoryService, track: str) -> None:
+    names = ["My Notes", "My_Notes", "my-notes", "My-Notes"]
+    files = [{"name": name, "track": track, "content": name} for name in names]
+    files.append({"name": "\tMy_Notes ", "track": track, "content": "last"})
+    committed = (await service.commit_results(recall_files=files))["recall_files"]
+    assert len(committed) == len(names)
+    ids_by_name = {row["name"]: row["id"] for row in committed}
+    assert ids_by_name.keys() == set(names)
+    assert len(set(ids_by_name.values())) == len(names)
+
     (updated,) = (
-        await service.commit_results(recall_files=[{"name": "PERSONAL-memory", "track": track, "content": "updated"}])
+        await service.commit_results(recall_files=[{"name": "my-notes", "track": track, "content": "changed"}])
     )["recall_files"]
-    assert updated["id"] == first["id"]
-    assert updated["content"] == "updated"
-    assert len((await service.list_all_recall_files())["recall_files"]) == 1
+    assert updated["id"] == ids_by_name["my-notes"]
+    listed = (await service.list_all_recall_files())["recall_files"]
+    assert len(listed) == len(names)
+    assert {row["name"]: row["content"] for row in listed} == {
+        "My Notes": "My Notes",
+        "My_Notes": "last",
+        "my-notes": "changed",
+        "My-Notes": "My-Notes",
+    }
 
 
 @pytest.mark.parametrize("name", ["pro-alice", "personal--memory", "café-notes", "memu-pi-windows-install"])
@@ -559,29 +564,66 @@ async def test_commit_preserves_existing_name_format(service: MemoryService, nam
     assert updated["id"] == first["id"]
 
 
-async def test_unsafe_name_rejects_entire_commit(service: MemoryService) -> None:
+@pytest.mark.parametrize("name", ["../outside", r"dir\file", "a\x00b", ".", " .. "])
+async def test_unsafe_name_rejects_entire_commit(service: MemoryService, name: str) -> None:
     with pytest.raises(ValueError, match="recall-file name"):
         await service.commit_results(
-            recall_files=[{"name": "valid", "content": "notes"}, {"name": "../outside", "content": "bad"}],
+            recall_files=[{"name": "valid", "content": "notes"}, {"name": name, "content": "bad"}],
             resource=[{"path": "/notes", "description": "notes"}],
         )
     assert (await service.list_all_recall_files())["recall_files"] == []
     assert service._get_database().resource_repo.list_resources() == {}
 
 
-@pytest.mark.parametrize("legacy_name", ["personal memory", "Personal-Memory"])
-async def test_normalization_does_not_migrate_legacy_record(service: MemoryService, legacy_name: str) -> None:
-    repo = service._get_database().recall_file_repo
-    legacy = repo.get_or_create_recall_file(
-        name=legacy_name, description="legacy", embedding=[], user_data={}, track="memory"
+@pytest.mark.parametrize("track", ["memory", "skill"])
+@pytest.mark.parametrize("name", ["My_Notes", "My Notes"])
+async def test_recommit_replaces_legacy_segments(service: MemoryService, track: str, name: str) -> None:
+    # Seed the pre-upgrade name and searchable segment without using the current commit planner.
+    db = service._get_database()
+    user = {"user_id": "alice", "agent_id": "work"}
+    legacy = db.recall_file_repo.get_or_create_recall_file(
+        name=name, description="old notes", embedding=[0.0, 0.0, 1.0, 0.0], user_data=user, track=track
     )
-    (current,) = (await service.commit_results(recall_files=[{"name": legacy_name, "content": "new"}]))["recall_files"]
-    assert current["name"] == "personal-memory"
-    assert current["id"] != legacy.id
-    assert {f["name"] for f in (await service.list_all_recall_files())["recall_files"]} == {
-        legacy_name,
-        "personal-memory",
-    }
+    old = "old coffee notes" if track == "memory" else f"name: {name}\ndescription: old notes"
+    db.recall_file_segment_repo.create_segment(
+        recall_file_id=legacy.id, track=track, text=old, embedding=[1.0, 0.0, 1.0, 0.0], user_data=user
+    )
+    before = await service.progressive_retrieve("coffee notes", where=user)
+    assert [seg["text"] for seg in before["segments"]] == [old]
+
+    file = {"name": name, "track": track, "description": "new notes", "content": "new coffee notes"}
+    expected = file["content"] if track == "memory" else f"name: {name}\ndescription: new notes"
+    counter = CountingEmbeddingClient()
+    service._embedding_pool._cache["embedding"] = counter
+    for calls in (1, 0):  # Update, then retry the same payload.
+        counter.calls = 0
+        (saved,) = (await service.commit_results(recall_files=[file], user=user))["recall_files"]
+        assert counter.calls == calls
+        assert saved["id"] == legacy.id
+        assert {key: saved[key] for key in file} == file
+        assert (await service.list_all_recall_files())["recall_files"] == [saved]
+        hits = await service.progressive_retrieve("coffee notes", where=user)
+        assert [seg["text"] for seg in hits["segments"]] == [expected]
+
+
+async def test_original_name_does_not_match_another_scope_or_track(service: MemoryService) -> None:
+    scope = {"user_id": "alice", "agent_id": "work"}
+    repo = service._get_database().recall_file_repo
+    rows = [
+        repo.get_or_create_recall_file(name="My_Notes", track=track, description="old", embedding=[], user_data=user)
+        for user, track in (
+            (scope, "memory"),
+            (scope, "skill"),
+            ({**scope, "user_id": "bob"}, "memory"),
+            ({**scope, "agent_id": "home"}, "memory"),
+        )
+    ]
+    result = await service.commit_results(recall_files=[{"name": " My_Notes ", "content": "new"}], user=scope)
+    assert [file["id"] for file in result["recall_files"]] == [rows[0].id]
+    listed = (await service.list_all_recall_files())["recall_files"]
+    assert len(listed) == len(rows)
+    assert {file["id"] for file in listed if file["content"]} == {rows[0].id}
+    assert result["recall_files"][0]["content"] == "new"
 
 
 @pytest.mark.parametrize("invalid", [{}, {"name": None}, {"name": ""}, {"name": " \t\n"}])
@@ -765,11 +807,15 @@ async def test_nameless_mirror_preserves_uncommitted_state_and_can_be_retried(
 
 @pytest.mark.parametrize("track", ["memory", "skill"])
 @pytest.mark.parametrize(
-    ("name", "description"),
-    [("markdown---", "formatting rules"), ("markdown", "The thematic break marker is ---")],
+    ("name", "filename", "description"),
+    [
+        ("markdown---", "markdown---.md", "formatting rules"),
+        ("markdown", "markdown.md", "The thematic break marker is ---"),
+        ("My Notes", "My-Notes.md", "notes"),
+    ],
 )
-async def test_memorize_body_edit_preserves_metadata_ending_in_dashes(
-    service: MemoryService, tmp_path: Any, track: str, name: str, description: str
+async def test_memorize_body_edit_preserves_frontmatter_identity(
+    service: MemoryService, tmp_path: Path, track: str, name: str, filename: str, description: str
 ) -> None:
     original = {"name": name, "track": track, "description": description, "content": "Original body"}
     seeded = await service.commit_results(recall_files=[original])
@@ -778,9 +824,11 @@ async def test_memorize_body_edit_preserves_metadata_ending_in_dashes(
     session = MemorizeInput(items=[MessageInput(role="user", content="Remember Markdown formatting")])
     await lifecycle.prepare_memorize(session, workspace, service, verify_command="memu verify")
 
-    mirror = getattr(workspace, track) / f"{name}.md"
+    mirror = getattr(workspace, track) / filename
+    markdown = mirror.read_text(encoding="utf-8")
+    assert f"name: {name}\n" in markdown
     updated_body = "Updated body\n---\nAnother section"
-    mirror.write_text(mirror.read_text(encoding="utf-8").replace("Original body", updated_body), encoding="utf-8")
+    mirror.write_text(markdown.replace("Original body", updated_body), encoding="utf-8")
     await lifecycle.commit_memorize(workspace, service)
 
     stored = (await service.list_all_recall_files())["recall_files"]
