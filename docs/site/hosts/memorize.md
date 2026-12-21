@@ -66,12 +66,13 @@ Skill jobs record resource paths for verification before commit. Cloud does not 
 
 ## Where are files and progress stored? {#workspace}
 
-The default layout has two sets of `memory/` and `skill/` directories. Agents read existing files from the shared mirror and write drafts only in the current run's workspace.
+In local mode, hosts using the same database share a read-only mirror. Each database has its own directory so a lookup in another database cannot replace files a running job still needs. Agents write drafts only in the current run's workspace.
 
 ```text
 ~/.memu/
-├── memory/                     # Shared read-only mirror
-├── skill/                      # Shared read-only mirror
+├── mirrors/<store>/            # Read-only mirror for one local database
+│   ├── memory/
+│   └── skill/
 ├── runs/run-<id>/              # This run's workspace
 │   ├── sessions/               # Transcript slices
 │   ├── jobs/                   # Job instructions
@@ -82,6 +83,8 @@ The default layout has two sets of `memory/` and `skill/` directories. Agents re
 └── hosts/<host>/
     └── .session_manifest.<host>.json  # Confirmed session progress
 ```
+
+Use the paths returned by retrieval. After an upgrade, `prepare` and `retrieve` populate the new mirror on demand and leave old files in place. Cloud mode still uses `memory/` and `skill/` directly under the mirror root.
 
 Each host also keeps its own active-run pointer, worker session IDs, lock, cooldown, and logs. Use `MEMU_MIRROR_DIR` and `MEMU_RUNS_DIR` to [change the mirror and workspace locations](../reference/configuration.md#environment).
 

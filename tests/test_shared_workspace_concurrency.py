@@ -412,3 +412,113 @@ def test_cli_verify_resources_and_commit_target_explicit_run_id(
     assert [rf["name"] for rf in committed[0]["recall_files"]] == ["run-a-note"]
     assert not ws_a.base.exists()
     assert ws_b.base.is_dir()
+
+
+@pytest.mark.parametrize("override", [False, True])
+async def test_other_database_cannot_replace_or_prune_prepared_mirrors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, override: bool
+) -> None:
+    root = tmp_path / ".memu"
+    monkeypatch.setattr(retrieval, "BASE_DIR", str(root))
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    monkeypatch.delenv("MEMU_MIRROR_DIR", raising=False)
+    if override:
+        monkeypatch.setenv("MEMU_MIRROR_DIR", str(tmp_path / "shared"))
+    layout = Layout.default("codex", root)
+    files = [
+        {"id": "1", "name": "build", "track": "memory", "content": "pnpm"},
+        {"id": "2", "name": "build", "track": "skill", "content": "pnpm build"},
+    ]
+
+    class Backend:
+        async def list_all_recall_files(self, *, cursor: str | None = None) -> dict[str, Any]:
+            return {"recall_files": files, "next_cursor": None}
+
+        async def commit_results(self, recall_files: Any, resource: Any) -> dict[str, Any]:
+            return {"recall_files": recall_files, "resources": resource}
+
+    monkeypatch.setattr(pipeline, "build_agentic_memory_backend_from_env", Backend)
+    db_a = str(tmp_path / "a.db")
+    monkeypatch.setenv("MEMU_DB", db_a)
+    _, run = await prepare_run(_make_logs(tmp_path), layout, verify_command="verify")
+    workspace = layout.run_workspace(run)
+    memory = layout.mirror_memory / "build.md"
+    skill = layout.mirror_skill / "build.md"
+    assert str(memory.parent) in (workspace.jobs / "1.txt").read_text()
+    assert str(skill.parent) in (workspace.jobs / "2.txt").read_text()
+
+    monkeypatch.setenv("MEMU_DB", str(tmp_path / "b.db"))
+    other = retrieval._shape_for_agent({"files": [dict(files[0], content="yarn")]})
+    other_path = Path(other["hits"][0]["path"])
+    assert other_path == layout.mirror_memory / "build.md"
+    assert memory.read_text().endswith("pnpm")
+    files[:] = [dict(files[0], content="yarn")]
+    await prepare_run(_make_logs(tmp_path, "other"), layout, verify_command="verify")
+    assert skill.read_text().endswith("pnpm build")
+
+    monkeypatch.setenv("MEMU_DB", db_a)
+    (workspace.memory / memory.name).write_text(memory.read_text() + "\nVitest")
+    await commit(layout, run_id=run)
+    assert memory.read_text().endswith("pnpm\nVitest")
+    assert other_path.read_text().endswith("yarn")
+
+
+def test_mirror_identity_follows_sqlite_path_without_moving_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    monkeypatch.setenv("MEMU_MIRROR_DIR", str(tmp_path / "root"))
+    monkeypatch.delenv("MEMU_RUNS_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MEMU_DB", "repo.sqlite")
+    layout = Layout.default("codex", tmp_path)
+    mirror = layout.resolved_mirror_base
+    monkeypatch.setenv("MEMU_DB", f"sqlite:///{tmp_path / 'repo.sqlite'}")
+    assert Layout.default("hermes").resolved_mirror_base == mirror
+    monkeypatch.setenv("MEMU_DB", "sqlite:///repo.sqlite?timeout=10")
+    assert layout.resolved_mirror_base == mirror
+    monkeypatch.setenv("MEMU_DB", "sqlite:///file:repo.sqlite?uri=true&mode=ro")
+    assert layout.resolved_mirror_base != mirror
+    monkeypatch.setenv("MEMU_DB", "sqlite:///file:repo.sqlite")
+    literal = layout.resolved_mirror_base
+    monkeypatch.setenv("MEMU_DB", "sqlite:///file:repo.sqlite?uri=1")
+    assert layout.resolved_mirror_base != literal
+    assert layout.runs == tmp_path / "root/runs"
+    monkeypatch.setenv("MEMU_DB", "repo.sqlite")
+    (tmp_path / "other").mkdir()
+    monkeypatch.chdir(tmp_path / "other")
+    assert layout.resolved_mirror_base != mirror
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "cloud")
+    assert layout.resolved_mirror_base == tmp_path / "root"
+
+
+def test_postgres_mirror_paths_do_not_expose_dsn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    layout = Layout.default("codex", tmp_path, mirror_base=tmp_path)
+    monkeypatch.setenv("MEMU_DB", "postgresql://test:secret@example.org/private")
+    mirror = layout.resolved_mirror_base
+    assert "secret" not in str(mirror.relative_to(tmp_path))
+    monkeypatch.setenv("MEMU_DB", "postgresql://test:changed@example.org/private")
+    assert layout.resolved_mirror_base == mirror
+    monkeypatch.setenv("MEMU_DB", "postgresql://test:secret@example.org/other")
+    assert layout.resolved_mirror_base != mirror
+
+
+def test_configured_database_and_one_off_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from memu import env
+
+    config = tmp_path / "config.toml"
+    config.write_text('[local]\ndb = "work.sqlite"\n', encoding="utf-8")
+    monkeypatch.setenv("MEMU_CONFIG", str(config))
+    monkeypatch.setenv("MEMU_MIRROR_DIR", str(tmp_path))
+    monkeypatch.delenv("MEMU_DB", raising=False)
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    env.reload()
+    try:
+        configured = retrieval._mirror_base()
+        monkeypatch.setenv("MEMU_DB", "work.sqlite")
+        assert configured == Layout.default("codex").resolved_mirror_base
+        monkeypatch.setenv("MEMU_DB", "personal.sqlite")
+        assert retrieval._mirror_base() != configured
+    finally:
+        env.reload()
