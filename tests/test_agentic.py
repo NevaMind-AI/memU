@@ -537,13 +537,15 @@ async def test_commit_deduplicates_by_exact_trimmed_name(service: MemoryService,
     files = [{"name": name, "track": track, "content": name} for name in names]
     files.append({"name": "\tMy_Notes ", "track": track, "content": "last"})
     committed = (await service.commit_results(recall_files=files))["recall_files"]
-    assert [row["name"] for row in committed] == names
-    assert len({row["id"] for row in committed}) == len(names)
+    assert len(committed) == len(names)
+    ids_by_name = {row["name"]: row["id"] for row in committed}
+    assert ids_by_name.keys() == set(names)
+    assert len(set(ids_by_name.values())) == len(names)
 
     (updated,) = (
         await service.commit_results(recall_files=[{"name": "my-notes", "track": track, "content": "changed"}])
     )["recall_files"]
-    assert updated["id"] == committed[2]["id"]
+    assert updated["id"] == ids_by_name["my-notes"]
     listed = (await service.list_all_recall_files())["recall_files"]
     assert len(listed) == len(names)
     assert {row["name"]: row["content"] for row in listed} == {

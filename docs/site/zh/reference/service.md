@@ -32,11 +32,7 @@ service = MemoryService(
 
 `list_all_recall_files` 返回跨 track 的一页结果，沿 `next_cursor` 读取直到其为 `None`；`limit` 必须大于零。`progressive_retrieve` 拒绝空白查询，通过 Embedding 对文件片段和资源排序；文件列表由命中片段汇总得到。
 
-`commit_results` 接受准备好的 recall file（`name`、`track`、`description`、`content`）和资源（`path`、`description`）。注意输入关键字为单数 `resource`，输出键为复数 `resources`。
-
-在同一用户作用域和 track 内，`commit_results` 仅去除 `name` 首尾的空白，再按原名精确匹配。`My Notes`、`My_Notes` 和 `my-notes` 是三条独立记录。同一批次中，同一 track 下的同名条目以最后一项为准。提交 Markdown 时，即使镜像文件名不同，也以 frontmatter 中的 `name` 为准。
-
-**从 GitHub 发布版 `v3.0.0-beta.0` 升级：** 更新前请用 `list_all_recall_files` 确认实际存储名。如果当初提交的是 `My_Notes`，但存储名为 `my-notes`，更新时请复用 `my-notes`。
+`commit_results` 接受准备好的 recall file（`name`、`track`、`description`、`content`）和资源（`path`、`description`）。注意输入关键字为单数 `resource`，输出键为复数 `resources`。同一用户作用域和 track 内，`name` 去除首尾空白后精确匹配；同一批次中同名条目以最后一项为准。
 
 ## 提交、检索和列举
 
