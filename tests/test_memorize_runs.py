@@ -69,6 +69,36 @@ async def test_concurrent_prepares_isolate_batches_and_commit_only_their_run(rig
     backend.commit_results.assert_awaited_once()
 
 
+def test_prepare_does_not_save_connection_strings_or_fall_back_on_commit(
+    rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _root, payload, backend, output = rig
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    dsn = "postgresql://user:example@localhost/notes"
+    assert cli.main(["memorize", "prepare", str(payload), "--db", dsn, "--json"]) == 0
+    prepared = output[-1]
+    workspace = Path(prepared["workspace"])
+    assert dsn not in json.dumps(prepared)
+    assert dsn not in (workspace / ".memorize_run.json").read_text(encoding="utf-8")
+
+    command = ["memorize", "commit", prepared["run_id"]]
+    assert cli.main(command) == 1
+    assert "repeat --db" in capsys.readouterr().err
+    backend.commit_results.assert_not_awaited()
+    assert cli.main([*command, "--db", dsn]) == 0
+    backend.commit_results.assert_awaited_once()
+
+
+def test_local_run_cannot_silently_switch_to_cloud(rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    _root, payload, backend, output = rig
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    assert cli.main(["memorize", "prepare", str(payload), "--db", "notes.db", "--json"]) == 0
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "cloud")
+    assert cli.main(["memorize", "commit", output[-1]["run_id"]]) == 1
+    backend.commit_results.assert_not_awaited()
+    assert Path(output[-1]["workspace"]).is_dir()
+
+
 def test_failed_commit_preserves_every_file_and_can_retry(rig) -> None:
     _root, payload, backend, output = rig
     assert cli.main(["memorize", "prepare", str(payload), "--json"]) == 0

@@ -99,6 +99,10 @@ class RunWorkspace:
         return self.base / "resources.md"
 
     @property
+    def streaming_marker(self) -> Path:
+        return self.base / ".streaming"
+
+    @property
     def meta_file(self) -> Path:
         """Metadata tying this run workspace to its host and allocation timestamp."""
         return self.base / ".run.json"
@@ -201,12 +205,15 @@ class Layout:
             raise ValueError(msg)
         return RunWorkspace(base=candidate, run_id=run_id)
 
-    def allocate_run(self) -> RunWorkspace:
+    def allocate_run(self, *, automatic: bool = False) -> RunWorkspace:
         """Atomically allocate a new ``run-<id>`` staging workspace for this host."""
         runs_root = self.resolved_runs_base
         runs_root.mkdir(parents=True, exist_ok=True)
         run_path = Path(tempfile.mkdtemp(dir=str(runs_root), prefix="run-"))
         workspace = self.run_workspace(run_path.name)
+        # Publishing the metadata makes this workspace discoverable by manual commit.
+        if automatic:
+            workspace.streaming_marker.touch()
         _atomic_write_json(
             workspace.meta_file,
             {"run_id": workspace.run_id, "host": self.host, "created_at": time.time()},
@@ -317,7 +324,7 @@ class Layout:
         only commit knows what survived into the store. Promoting on commit is
         what makes a bare ``prepare`` harmless and a run that dies mid-pipeline
         recoverable instead of silently lossy (#518)."""
-        return self.session_manifest.with_name(self.session_manifest.name + ".pending")
+        return self._target_base() / (self.session_manifest.name + ".pending")
 
     @property
     def run_marker(self) -> Path:

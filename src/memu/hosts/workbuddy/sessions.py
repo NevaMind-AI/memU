@@ -18,12 +18,23 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_workbuddy_record
 
 SESSION_DIR = "~/.workbuddy/projects"
 
 _MESSAGE_ROLES = ("user", "assistant")
 _TOOL_TYPES = ("function_call", "function_call_result")
+_PRIVATE_FIELDS = frozenset({
+    "__codebuddyLocal",
+    "_meta",
+    "cwd",
+    "id",
+    "parentId",
+    "providerData",
+    "sessionId",
+    "timestamp",
+})
 
 
 class WorkBuddyTranscriptSource(TranscriptSource):
@@ -47,6 +58,38 @@ class WorkBuddyTranscriptSource(TranscriptSource):
 
     def root(self) -> Path:
         return self._root
+
+    def sanitize(self, path: Path, record: str) -> str:
+        """Drop WorkBuddy/CodeBuddy telemetry and duplicate raw tool payloads."""
+        del path
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return record
+        if not isinstance(entry, dict):
+            return record
+
+        changed = False
+        for field in _PRIVATE_FIELDS:
+            if field in entry:
+                del entry[field]
+                changed = True
+
+        if "message" in entry and isinstance(entry["message"], dict):
+            del entry["message"]
+            changed = True
+
+        content = entry.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and "providerData" in block:
+                    del block["providerData"]
+                    changed = True
+
+        return json.dumps(entry, ensure_ascii=False) if changed else record
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_workbuddy_record(clean, track)
 
     def classify(self, record: str) -> RecordKind:
         try:

@@ -17,7 +17,8 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_message_envelope
 from memu.hosts.claude_records import classify_claude_record
 
 SESSION_DIR = "~/.claude/projects"
@@ -50,6 +51,21 @@ _RECORD_PRIVATE_FIELDS = frozenset({
     "version",
 })
 _MESSAGE_PRIVATE_FIELDS = frozenset({"id", "model", "stop_details", "stop_reason", "usage"})
+
+
+def _extract_compact_summary(entry: dict[object, object]) -> str | None:
+    if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
+        return ""
+    if entry.get("isCompactSummary") is not True:
+        return None
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [b.get("text", "") for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)]
+        return "\n".join(t for t in texts if t)
+    return ""
 
 
 class ClaudeCodeTranscriptSource(TranscriptSource):
@@ -120,3 +136,13 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
                     changed = True
 
         return json.dumps(entry, ensure_ascii=False) if changed else record
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_message_envelope(clean, track)
+
+    def compaction_summary(self, record: str) -> str | None:
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return None
+        return _extract_compact_summary(entry) if isinstance(entry, dict) else None

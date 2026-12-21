@@ -41,7 +41,9 @@ from memu import events
 from memu.hosts import config_cmd, hooks, instruction, retrieval, templates
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging import Layout, commit, prepare, self_sessions
-from memu.hosts.bridging.pipeline import MAX_JOBS
+from memu.hosts.bridging.batching import WorkerBatch, batch_wall_budget_seconds, plan_worker_batches
+from memu.hosts.bridging.instructions import refresh_memory_job_indexes
+from memu.hosts.bridging.pipeline import MAX_JOBS, commit_batch
 from memu.hosts.bridging.resources import verify_resource_log
 
 ScheduleBackend = Literal["os", "native", "external", "hook"]
@@ -273,7 +275,7 @@ def _refresh_retrieval(spec: HostSpec) -> None:
         print(f"note: could not refresh the retrieval procedure ({exc})", file=sys.stderr)
 
 
-async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
+async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace, *, automatic: bool = False) -> int:
     source = spec.source_factory(args.session_dir)
     if not source.exists():
         print(f"error: no {spec.display} session log at {source.root()}", file=sys.stderr)
@@ -317,7 +319,7 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
     allocated_dir: Path | None = None
     run_id = getattr(args, "run_id", None)
     if run_id is None:
-        allocated = layout.allocate_run()
+        allocated = layout.allocate_run(automatic=automatic)
         run_id = allocated.run_id
         allocated_dir = allocated.base
         target_layout = layout.with_run(run_id)
@@ -340,6 +342,7 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
         if allocated_dir is not None:
             shutil.rmtree(allocated_dir, ignore_errors=True)
         raise
+    args.run_id = run_id
     num_jobs = 2 * num_sessions + 1 if num_sessions else 0
     print(f"prepared {num_sessions} session(s) -> {num_jobs} job(s) in {target_layout.jobs}")
     if num_sessions == 0:
@@ -746,24 +749,135 @@ async def _cmd_hook_run(spec: HostSpec, args: argparse.Namespace) -> int:
     return await _run_hook_pipeline(spec, args)
 
 
+def _prepared_output_count(run_layout: Any) -> int:
+    try:
+        return sum(1 for path in run_layout.sessions.glob("*.jsonl") if path.stem.isdigit())
+    except OSError:
+        return 0
+
+
+async def _run_streaming_batches(
+    spec: HostSpec,
+    layout: Layout,
+    run_layout: Any,
+    batches: list[WorkerBatch],
+    num_outputs: int,
+    *,
+    executable: str,
+    console: bool,
+) -> int:
+    hook = spec.hook
+    if batches and console and hook.stream_output is None:
+        raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
+
+    started = time.monotonic()
+    wall_budget = batch_wall_budget_seconds()
+    all_recall_files: list[dict[str, Any]] = []
+    all_resources: list[dict[str, Any]] = []
+    committed_outputs = 0
+
+    # Even a quiet run must acknowledge observed sessions and clean its own workspace.
+    if not batches:
+        batches = [WorkerBatch(output_indices=(), job_files=(), total_bytes=0, is_isolated=False, segments=())]
+    for batch_idx, batch in enumerate(batches):
+        if batch.job_files:
+            prompt = hooks.batch_jobs_prompt(run_layout, batch.job_files) if len(batches) > 1 else None
+            hooks.run_agent(
+                hook.agent,
+                run_layout,
+                executable=executable,
+                stream_output=hook.stream_output,
+                prompt=prompt,
+            )
+        is_last = batch_idx == len(batches) - 1
+        budget_hit = not is_last and (time.monotonic() - started) >= wall_budget
+        commit_started = time.monotonic()
+        try:
+            result = await commit_batch(
+                layout,
+                run_id=run_layout.run_id,
+                batch=batch,
+                num_outputs=num_outputs,
+                is_final_batch=is_last,
+                finalize_incomplete_run=budget_hit,
+            )
+        except Exception:
+            _record_commit(
+                spec,
+                layout,
+                success=False,
+                recall_files=len(all_recall_files),
+                resources=len(all_resources),
+                sessions=committed_outputs,
+                latency_ms=_elapsed_ms(commit_started),
+            )
+            raise
+
+        all_recall_files.extend(result.get("recall_files", []))
+        all_resources.extend(result.get("resources", []))
+        committed_outputs += len(batch.output_indices)
+
+        if not is_last and not budget_hit:
+            remaining_indices = tuple(i for rem in batches[batch_idx + 1 :] for i in rem.output_indices)
+            refresh_memory_job_indexes(
+                run_layout.jobs,
+                layout.mirror_memory,
+                run_layout.memory,
+                indices=remaining_indices,
+            )
+        if budget_hit:
+            print(
+                f"note: batch wall budget reached after {batch_idx + 1}/{len(batches)} batch(es); "
+                "remaining windows stay staged for next run"
+            )
+            break
+
+    _record_commit(
+        spec,
+        layout,
+        success=True,
+        recall_files=len(all_recall_files),
+        resources=len(all_resources),
+        sessions=committed_outputs,
+        latency_ms=_elapsed_ms(started),
+    )
+    with contextlib.suppress(OSError):
+        layout.run_marker.unlink(missing_ok=True)
+    events.flush()
+    if not all_recall_files and not all_resources:
+        print("nothing to commit")
+        return 0
+    print(f"committed {len(all_recall_files)} recall file(s) and {len(all_resources)} resource(s)")
+    for recall_file in all_recall_files:
+        print(f"  - {recall_file.get('track')}/{recall_file.get('name')}")
+    return 0
+
+
 async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     hook = spec.hook
     if hook is None:
         raise RuntimeError(f"{spec.display} has no notify hook")  # noqa: TRY003
     layout = _layout(spec, args)
-    code = await _cmd_prepare(spec, args)
+    code = await _cmd_prepare(spec, args, automatic=True)
     if code:
         return code
-    run_id = getattr(args, "run_id", None) or layout.active_run_id()
-    run_layout = layout.with_run(run_id) if run_id else layout
-    commit_args = args
-    if run_id and not getattr(args, "run_id", None):
-        commit_args = argparse.Namespace(**vars(args), run_id=run_id)
-    if hooks.pending_jobs(run_layout):
-        if args.console and hook.stream_output is None:
-            raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
-        hooks.run_agent(hook.agent, run_layout, executable=args.agent, stream_output=hook.stream_output)
-    return await _cmd_commit(spec, commit_args)
+    run_layout = layout.with_run(args.run_id)
+
+    try:
+        num_outputs = _prepared_output_count(run_layout)
+        batches = plan_worker_batches(run_layout.sessions, run_layout.jobs, num_outputs)
+        return await _run_streaming_batches(
+            spec,
+            layout,
+            run_layout,
+            batches,
+            num_outputs,
+            executable=args.agent,
+            console=bool(args.console),
+        )
+    except Exception:
+        run_layout.session_manifest_pending.unlink(missing_ok=True)
+        raise
 
 
 async def _cmd_report(spec: HostSpec, args: argparse.Namespace) -> int:
@@ -920,7 +1034,12 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
         required=not spec.session_dir,
         help=f"{spec.session_help}" + (f" (default: {spec.session_dir})" if spec.session_dir else ""),
     )
-    p.add_argument("--max-jobs", type=int, default=MAX_JOBS, help=f"Sessions per run (default: {MAX_JOBS})")
+    p.add_argument(
+        "--max-jobs",
+        type=int,
+        default=MAX_JOBS,
+        help=f"Prepared output groups (windows or coalesced batches) per run, emitting up to 2*N+1 job files (default: {MAX_JOBS})",
+    )
     p.set_defaults(handler=bind(_cmd_prepare))
 
     p = with_base(sub.add_parser("commit", help="Submit what the self-evolve jobs produced back into memU"))
@@ -962,7 +1081,12 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
         hook = spec.hook
         p = with_base(sub.add_parser("hook-run", help="Run one background memorization pass"))
         p.add_argument("--session-dir", default=spec.session_dir, help=spec.session_help)
-        p.add_argument("--max-jobs", type=int, default=MAX_JOBS)
+        p.add_argument(
+            "--max-jobs",
+            type=int,
+            default=MAX_JOBS,
+            help=f"Prepared output groups (windows or coalesced batches) per run, emitting up to 2*N+1 job files (default: {MAX_JOBS})",
+        )
         p.add_argument("--agent", default="", help=f"Path to {hook.agent.argv[0]}")
         p.add_argument(
             "--console", action="store_true", help="Tee agent output to the run log and the foreground terminal"

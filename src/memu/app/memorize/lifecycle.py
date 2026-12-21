@@ -101,12 +101,27 @@ async def _mirror_recall_files(backend: AgenticMemoryBackend, workspace: Memoriz
             return
 
 
+def _run_database(db: str) -> str | None:
+    """Anchor SQLite paths at prepare time. Never copy connection credentials into a run."""
+    if db in {":memory:", "inmemory", "sqlite://", "sqlite:///:memory:"}:
+        return db
+    if db.startswith("sqlite:///"):
+        path = db.removeprefix("sqlite:///")
+        if path.startswith("file:") or "?" in path:
+            return None
+        return f"sqlite:///{Path(path).absolute()}"
+    if "://" in db:
+        return None
+    return str(Path(db).expanduser().absolute())
+
+
 async def prepare_memorize(
     memorize_input: list[MemorizeInput] | MemorizeInput,
     workspace: MemorizeWorkspace,
     backend: AgenticMemoryBackend,
     *,
     verify_command: str,
+    local_database: str | None = None,
 ) -> PreparedMemorizeRun:
     """Prepare one batch of developer sessions for external self-evolve work."""
 
@@ -144,10 +159,11 @@ async def prepare_memorize(
         template=templates.resolve(templates.RESOURCE_JOB, RESOURCE_JOB_TEMPLATE),
     )
 
-    _atomic_write_text(
-        workspace.active_run,
-        json.dumps({"schema_version": memorize_inputs[0].schema_version}, separators=(",", ":")) + "\n",
-    )
+    marker: dict[str, str | None] = {"schema_version": memorize_inputs[0].schema_version}
+    if local_database is not None:
+        # A null value requires --db again. An absent key keeps the usual CLI defaults.
+        marker["local_database"] = _run_database(local_database)
+    _atomic_write_text(workspace.active_run, json.dumps(marker, separators=(",", ":")) + "\n")
     jobs = sorted(workspace.jobs.glob("*.txt"), key=_numeric_path_key)
     return PreparedMemorizeRun(transcript=transcripts, jobs=jobs)
 

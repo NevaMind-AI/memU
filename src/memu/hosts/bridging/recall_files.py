@@ -59,9 +59,7 @@ def recall_file_path(base_dir: Path, subdir: str, name: str) -> Path:
     that needs to *locate* a mirrored file by name (e.g. retrieval, surfacing a
     file's path to the agent) agree by construction rather than by comment.
     """
-    # Keep legacy spaced names at their existing mirror paths; frontmatter retains
-    # the stored name. Names normalized by commit contain no spaces, so this is a
-    # no-op for them. Existing legacy collisions require separate reconciliation.
+    # Only the mirror path substitutes hyphens for spaces. Commits use the name in frontmatter.
     filename = f"{name.replace(' ', '-')}.md"
     # Budget for the extension as well as multibyte names. Reserve the digest
     # format so even a literal legacy name cannot shadow a shortened mirror.
