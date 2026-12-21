@@ -183,28 +183,35 @@ class TranscriptSource(ABC):
 
     def _read_incremental_stream(self, path: Path, start: int) -> TranscriptRead:
         """Skip already-committed lines without holding huge history in memory."""
+        return self._read_incremental_records(path, start, self._iter_jsonl_records(path))
+
+    def _read_incremental_records(
+        self, path: Path, start: int, records: Iterator[str], *, prior_indices: list[int] | None = None
+    ) -> TranscriptRead:
         tail: list[str] = []
-        prior_ring: deque[str] = deque(maxlen=16)
+        prior_ring: deque[tuple[int, str]] = deque(maxlen=16)
         last_compaction: str | None = None
         total = 0
-        for record in self._iter_jsonl_records(path):
+        for record in records:
             if total < start:
                 if (summary := self.compaction_summary(record)) is not None:
                     last_compaction = summary
                 elif self.classify(record) is RecordKind.MESSAGE:
                     if len(record) <= 65_536:
-                        prior_ring.append(record)
+                        prior_ring.append((total, record))
                     elif projected := self.project_track(self.sanitize(path, record), "memory"):
-                        prior_ring.append(projected)
+                        prior_ring.append((total, projected))
             else:
                 tail.append(record)
             total += 1
+        if prior_indices is not None:
+            prior_indices.extend(index for index, _ in prior_ring)
         return TranscriptRead(
             records=tail,
             start=start,
             cursor={"lines": total},
             offset=start,
-            prior_records=tuple(prior_ring),
+            prior_records=tuple(row for _, row in prior_ring),
             prior_compaction_summary=last_compaction,
         )
 

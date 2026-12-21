@@ -52,6 +52,7 @@ Skill jobs record resource paths for verification before commit. Cloud does not 
 
 - **No reusable information.** Asking “How do I install dependencies with pnpm?” alone expresses no preference or project constraint. Brief factual questions, plot summaries, and routine tasks can also be skipped even when they mention a familiar project or work.
 - **Generated summaries.** `prepare` skips Claude Code compaction summaries. New messages after the summary remain eligible.
+- **Claude Code rewinds.** When a new user turn points back to an earlier assistant reply, `prepare` skips the intervening abandoned turns. This does not undo memory already committed.
 - **Worker sessions.** Background workers record their own session IDs so future scans can exclude their conversations.
 
 ## How are memory files organized? {#organization}
