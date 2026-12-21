@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from memu.app import MemoryService
+from memu.app import InvalidRecallFileNameError, InvalidRecallQueryError, MemoryService
 from memu.app.memorize import lifecycle
 from memu.app.memorize.input import MemorizeInput, MessageInput
 from memu.hosts.base import RecordKind, TranscriptSource
@@ -451,9 +452,20 @@ async def test_where_scope_filters_and_rejects_unknown_fields(service: MemorySer
         await service.list_all_recall_files(where={"nope": "x"})
 
 
-async def test_progressive_retrieve_rejects_empty_query(service: MemoryService) -> None:
-    with pytest.raises(ValueError, match="empty_query"):
-        await service.progressive_retrieve("   ")
+@pytest.mark.parametrize("query", ["", "   "])
+async def test_progressive_retrieve_rejects_empty_query(service: MemoryService, query: str) -> None:
+    with pytest.raises(InvalidRecallQueryError, match=r"^empty_query$") as exc:
+        await service.progressive_retrieve(query)
+    assert isinstance(exc.value, ValueError)
+
+
+async def test_vector_count_mismatch_is_not_an_input_error(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FakeEmbeddingClient, "embed", AsyncMock(return_value=([], None)))
+    with pytest.raises(ValueError, match="wrong number of vectors") as exc:
+        await _seed(service)
+    assert exc.type is ValueError
 
 
 async def test_retrieve_rollup_fetches_only_hit_files(service: MemoryService) -> None:
@@ -566,7 +578,9 @@ async def test_commit_preserves_existing_name_format(service: MemoryService, nam
 
 @pytest.mark.parametrize("name", ["../outside", r"dir\file", "a\x00b", ".", " .. "])
 async def test_unsafe_name_rejects_entire_commit(service: MemoryService, name: str) -> None:
-    with pytest.raises(ValueError, match="recall-file name"):
+    with pytest.raises(
+        InvalidRecallFileNameError, match="recall-file name must not contain path separators or null bytes"
+    ):
         await service.commit_results(
             recall_files=[{"name": "valid", "content": "notes"}, {"name": name, "content": "bad"}],
             resource=[{"path": "/notes", "description": "notes"}],
@@ -632,11 +646,12 @@ async def test_empty_name_rejects_entire_commit_before_embedding_or_writes(
 ) -> None:
     counter = CountingEmbeddingClient()
     service._embedding_pool._cache["embedding"] = counter
-    with pytest.raises(ValueError, match=r"recall-file name.*empty"):
+    with pytest.raises(ValueError, match="recall-file name must not be empty") as exc:
         await service.commit_results(
             recall_files=[{"name": "valid", "content": "notes"}, {**invalid, "content": "must not disappear"}],
             resource=[{"path": "/notes", "description": "notes"}],
         )
+    assert isinstance(exc.value, InvalidRecallFileNameError)
     assert counter.calls == 0
     assert (await service.list_all_recall_files())["recall_files"] == []
     assert service._get_database().resource_repo.list_resources() == {}

@@ -1,3 +1,4 @@
+from memu.app.agentic import InvalidRecallFileNameError, InvalidRecallQueryError
 from memu.app.memorize import (
     ConversationItem,
     MaterializedConversation,
@@ -29,6 +30,8 @@ __all__ = [
     "DefaultUserModel",
     "EmbeddingConfig",
     "EmbeddingProfilesConfig",
+    "InvalidRecallFileNameError",
+    "InvalidRecallQueryError",
     "MaterializedConversation",
     "MemorizeInput",
     "MemorizeWorkspace",

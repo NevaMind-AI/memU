@@ -24,6 +24,14 @@ if TYPE_CHECKING:
 DEFAULT_PAGE_LIMIT = 50
 
 
+class InvalidRecallFileNameError(ValueError):
+    """A recall-file name is missing, blank, or unsafe."""
+
+
+class InvalidRecallQueryError(ValueError):
+    """A retrieval query is empty or contains only whitespace."""
+
+
 def _encode_cursor(after: tuple[str, str, str] | None) -> str | None:
     """Opaque token for a ``(track, name, id)`` keyset position (``None`` = end)."""
     if after is None:
@@ -216,7 +224,7 @@ class AgenticMixin:
         Returns ``segments``, ``files``, and ``resources``.
         """
         if not query or not query.strip():
-            raise ValueError("empty_query")
+            raise InvalidRecallQueryError("empty_query")
         store = self._get_database()
         where_filters = self._normalize_where(where)
         config = self.progressive_retrieve_config
@@ -371,7 +379,7 @@ class AgenticMixin:
           is a :class:`RecallFile` keyed by ``name`` within its ``track`` (``memory``/``skill``),
           with the same track-specific segment (re)generation as the workspace path.
 
-        Missing or blank recall-file names raise ``ValueError`` during planning,
+        Missing, blank, or unsafe recall-file names raise ``InvalidRecallFileNameError`` during planning,
         before embedding or storage writes; correct the input before retrying.
 
         A commit that cannot reach the embedding provider writes nothing at all, so
@@ -541,10 +549,10 @@ class AgenticMixin:
             name = (item.get("name") or "").strip()
             if not name:
                 msg = "recall-file name must not be empty"
-                raise ValueError(msg)
+                raise InvalidRecallFileNameError(msg)
             if any(char in name for char in "/\\\x00") or name in {".", ".."}:
                 msg = "recall-file name must not contain path separators or null bytes"
-                raise ValueError(msg)
+                raise InvalidRecallFileNameError(msg)
             deduped[(item.get("track") or "memory", name)] = item
 
         # One listing per distinct track; this used to be re-read per file.

@@ -71,6 +71,12 @@ async def example():
 
 ## Scope 与失败处理
 
+如果 recall file 名称缺失、为空白或不安全，`commit_results` 会在写入整批数据之前抛出 `InvalidRecallFileNameError`。查询为空或仅含空白字符时，`progressive_retrieve` 会抛出 `InvalidRecallQueryError`。两者都直接继承 `ValueError`。分别捕获这两类异常，可以将输入错误与向量数量不匹配等内部错误区分开。
+
+```python
+from memu.app import InvalidRecallFileNameError, InvalidRecallQueryError
+```
+
 默认用户模型包含 `user_id` 和 `agent_id`，需要时通过 `user_config` 配置自定义模型。写入传入对应 `user`，读取传入 `where`。未知过滤字段会抛出 `ValueError`；省略 scope 不会提供租户隔离。
 
 `commit_results` 中的 Embedding 失败发生在写入之前。存储失败则可能留下部分写入，整个调用不构成原子的存储事务。应用推进处理状态前应明确处理错误。

@@ -73,6 +73,12 @@ This example makes embedding requests and writes to the SQLite store. Use a test
 
 The default user model provides `user_id` and `agent_id`. Configure a custom model through `user_config` when needed. Pass the intended `user` on writes and `where` on reads. Unknown filter fields raise `ValueError`; an omitted scope does not provide tenant isolation.
 
+`commit_results` raises `InvalidRecallFileNameError` before writing any part of the batch if a recall-file name is missing, blank, or unsafe. `progressive_retrieve` raises `InvalidRecallQueryError` for an empty or whitespace-only query. Both inherit directly from `ValueError`. Catch them separately to distinguish input errors from internal errors such as a vector count mismatch.
+
+```python
+from memu.app import InvalidRecallFileNameError, InvalidRecallQueryError
+```
+
 An embedding failure during `commit_results` occurs before writes. Storage failures may leave partial writes; the whole call is not an atomic storage transaction. Handle errors explicitly before advancing application processing state.
 
 Retrieval settings live under `progressive_retrieve_config.file` and `.resource` (enabled flags and top-k; file also supports tracks). Host adapter output is a separate, compact presentation described in [Host adapters](../hosts/index.md).
