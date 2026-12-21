@@ -21,6 +21,8 @@ In both modes, Hermes injects hook output only into the outgoing API payload cop
 
 The `on_session_end` shell hook starts a detached memory worker after a completed, non-failed, non-interrupted turn. A shared workspace lock and 30-minute cooldown gate processing. Worker session IDs are excluded from later callbacks and scans; background processing depends on working headless Hermes model access. This hook records memory rather than injecting retrieval context.
 
+When Hermes compacts a long conversation in place, memU keeps the original turns available for extraction and skips verified copies and the generated handoff. A preference repeated in a later message still counts as new input. This does not change memories already saved.
+
 ## Activate and verify {#verify}
 
 ```sh
