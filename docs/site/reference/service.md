@@ -32,7 +32,11 @@ For explicit credentials use `api_key` inside an embedding profile; use `embed_m
 
 `list_all_recall_files` returns one page across tracks. Follow `next_cursor` until it is `None`; `limit` must be positive. `progressive_retrieve` rejects blank queries and ranks file segments and resources using embeddings. Its file list rolls up the matched segments.
 
-`commit_results` accepts prepared recall files (`name`, `track`, `description`, `content`) and resources (`path`, `description`). Notice the singular input keyword `resource`, and plural output key `resources`. Recall-file identity is the name within its track and user scope.
+`commit_results` accepts prepared recall files (`name`, `track`, `description`, `content`) and resources (`path`, `description`). Notice the singular input keyword `resource`, and plural output key `resources`.
+
+Within a user scope and track, `commit_results` trims surrounding whitespace and matches `name` exactly. `My Notes`, `My_Notes`, and `my-notes` are separate records. For repeated names in the same track and batch, the last entry wins. Markdown submissions use `name` from frontmatter, even when the mirror filename differs.
+
+**Upgrading from GitHub release `v3.0.0-beta.0`:** Use `list_all_recall_files` to check the stored name before updating a record. If you submitted `My_Notes` but the stored name is `my-notes`, use `my-notes` for updates.
 
 ## Commit, retrieve, and list
 
