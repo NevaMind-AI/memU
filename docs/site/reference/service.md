@@ -32,7 +32,7 @@ For explicit credentials use `api_key` inside an embedding profile; use `embed_m
 
 `list_all_recall_files` returns one page across tracks. Follow `next_cursor` until it is `None`; `limit` must be positive. `progressive_retrieve` rejects blank queries and ranks file segments and resources using embeddings. Its file list rolls up the matched segments.
 
-`commit_results` accepts prepared recall files (`name`, `track`, `description`, `content`) and resources (`path`, `description`). Notice the singular input keyword `resource`, and plural output key `resources`. Recall-file identity is the name within its track and user scope.
+`commit_results` accepts prepared recall files (`name`, `track`, `description`, `content`) and resources (`path`, `description`). Notice the singular input keyword `resource`, and plural output key `resources`. Within a user scope and track, `name` matches exactly after trimming surrounding whitespace. For duplicate names in a batch, the last entry wins.
 
 ## Commit, retrieve, and list
 
