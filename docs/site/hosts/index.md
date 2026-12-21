@@ -49,11 +49,7 @@ memu-cursor docs uninstall
 
 ## Retrieval cleanup guarantees {#retrieval-cleanup}
 
-Codex, Claude Code and pi uninstall commands remove their current hooks/extension
-and the owned retrieval instruction/skill at the host's default paths. pi checks
-both `AGENTS.md` and `AGENTS.override.md`. Use the same host home/profile as the
-installation. For custom historical paths, preview
-`remove-instruction --path <file> --skills-dir <dir> --dry-run`, then apply after review.
+Codex, Claude Code, pi, and Hermes remove their verified owned legacy retrieval instructions and skills (`skills/memu-retrieve`, plus `AGENTS.md` / `AGENTS.override.md` / `CLAUDE.md` / `SOUL.md`) during both `install` (on migration to hooks/extensions) and `uninstall`. Use the same host home/profile as the installation. For custom historical paths, preview `remove-instruction --path <file> --skills-dir <dir> --dry-run`, then apply after review.
 
 Skill installation and refresh write `.memu-owned.json` beside `SKILL.md`, recording
 the host and a fingerprint of the installed text. An unchanged recorded skill can
@@ -73,7 +69,7 @@ or `/reload` pi, to unload previously loaded instructions/extensions.
 
 See [Retrieval and injection](retrieval.md) for the trigger/delivery comparison and result format, [Memorization and extraction](memorize.md) for what background runs save or skip, and each host's page above for its exact sequence. [Configuration](../reference/configuration.md) covers shared TOML settings, query extraction and score cutoffs.
 
-Codex uses an asynchronous submit hook; Claude Code uses `asyncRewake`; pi uses an input extension and steer messages. Their initial responses can begin before retrieval finishes. Query extraction defaults off. Hermes retrieves on demand, while Cursor, OpenClaw and WorkBuddy use standing instructions to ask the agent to retrieve before answering.
+Codex uses an asynchronous submit hook; Claude Code uses `asyncRewake`; pi uses an input extension and steer messages; Hermes uses a `pre_llm_call` shell hook (`recall_sync = false` async next-turn prefetch by default). None of their default flows block initial answers on retrieval. Query extraction defaults off. Cursor, OpenClaw and WorkBuddy use standing instructions to ask the agent to retrieve before answering.
 
 The host can use a model to prepare memory or optionally extract a query. `MemoryService` itself remains embedding-only. Recording and retrieval have separate lifecycles; registration does not prove memory processing or context delivery.
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from memu.embedding.base import _embeddings_in_input_order
+
 
 class EmbeddingBackend:
     """Defines how to talk to a specific embedding provider.
@@ -26,4 +28,4 @@ class EmbeddingBackend:
         raise NotImplementedError
 
     def parse_embedding_response(self, data: dict[str, Any]) -> list[list[float]]:
-        raise NotImplementedError
+        return _embeddings_in_input_order([(item.get("index"), item["embedding"]) for item in data["data"]])

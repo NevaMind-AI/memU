@@ -2,7 +2,7 @@
 
 ## Trigger and query {#trigger}
 
-`memu-pi install` installs the managed extension at `~/.pi/agent/extensions/memu-retrieval.ts`, or under `PI_CODING_AGENT_DIR` when configured. Run `/reload` or start a new session to load it.
+`memu-pi install` installs the managed extension at `~/.pi/agent/extensions/memu-retrieval.ts`, or under `PI_CODING_AGENT_DIR` when configured, and removes verified legacy retrieval instructions and skills (`AGENTS.md`, `AGENTS.override.md`, and `skills/memu-retrieve`). Run `/reload` or start a new session to load it.
 
 On `input`, the extension starts `prompt-hook` asynchronously and returns `continue`, so the main response can begin immediately. It ignores extension-origin input, empty text and bridging runs. Query selection uses the shared [query policy](retrieval.md#query). Optional extraction launches an isolated pi request with the current provider/model, no tools, extensions, skills or context files, and no saved session. Extraction defaults off and has a 12-second deadline.
 

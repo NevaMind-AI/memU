@@ -15,6 +15,8 @@ def classify_claude_record(record: str) -> RecordKind:
         return RecordKind.OTHER
     if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
         return RecordKind.OTHER
+    if entry.get("isCompactSummary") is True:
+        return RecordKind.OTHER
 
     message = entry.get("message")
     if not isinstance(message, dict):

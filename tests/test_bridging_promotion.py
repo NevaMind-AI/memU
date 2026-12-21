@@ -113,8 +113,8 @@ async def test_prepare_removes_empty_memory_mirror(rig, monkeypatch, content) ->
     import memu.hosts.bridging.pipeline as pipeline
 
     source, layout, service = rig
-    layout.memory.mkdir(parents=True)
-    old = layout.memory / "empty.md"
+    layout.mirror_memory.mkdir(parents=True)
+    old = layout.mirror_memory / "empty.md"
     old.write_text("old local content", encoding="utf-8")
     monkeypatch.setattr(pipeline.templates, "resolve", lambda _key, fallback: fallback)
     monkeypatch.setattr(
@@ -133,8 +133,10 @@ async def test_prepare_removes_empty_memory_mirror(rig, monkeypatch, content) ->
     )
     await prepare(source, layout, verify_command="x verify-resources")
     assert not old.exists()
-    assert not (layout.memory / "new-empty.md").exists()
-    assert (layout.skill / "empty.md").exists()
+    assert not (layout.mirror_memory / "new-empty.md").exists()
+    assert (layout.mirror_skill / "empty.md").exists()
+    assert list(layout.memory.iterdir()) == []
+    assert list(layout.skill.iterdir()) == []
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -146,6 +148,9 @@ async def test_commit_removes_submitted_empty_memory_only_after_success(rig, mon
     source, layout, service = rig
     monkeypatch.setattr(pipeline.templates, "resolve", lambda _key, fallback: fallback)
     await prepare(source, layout, verify_command="x verify-resources")
+    run_id = layout.active_run_id()
+    assert run_id is not None
+    run_dir = layout.run_workspace(run_id).base
     memory = layout.memory / "different-filename.md"
     memory.write_text("---\nname: empty\ndescription: keep\nempty: true\n---\n \t\n", encoding="utf-8")
     skill = layout.skill / "empty.md"
@@ -156,16 +161,18 @@ async def test_commit_removes_submitted_empty_memory_only_after_success(rig, mon
         with pytest.raises(RuntimeError, match="backend failed"):
             await commit(layout)
         assert memory.exists()
+        assert skill.exists()
         assert layout.memory_manifest.read_bytes() == before
         assert layout.session_manifest_pending.exists()
     else:
         await commit(layout)
         assert not memory.exists()
-        assert "memory/different-filename.md" not in json.loads(layout.memory_manifest.read_text())
+        assert not run_dir.exists()
+        assert not (layout.mirror_memory / "empty.md").exists()
+        assert (layout.mirror_skill / "empty.md").exists()
         assert service.committed[0]["recall_files"][0]["name"] == "empty"
         await commit(layout)
         assert service.committed[1]["recall_files"] == []
-    assert skill.exists()
 
 
 async def test_missing_local_memory_does_not_submit_a_clear(rig, monkeypatch) -> None:
@@ -177,7 +184,7 @@ async def test_missing_local_memory_does_not_submit_a_clear(rig, monkeypatch) ->
     path = layout.memory / "note.md"
     path.write_text("---\nname: note\n---\nremember this", encoding="utf-8")
     await commit(layout)
-    path.unlink()
+    (layout.mirror_memory / "note.md").unlink()
     await commit(layout)
     assert service.committed[1]["recall_files"] == []
 
@@ -199,6 +206,143 @@ async def test_repeated_prepare_reoffers_the_same_sessions(rig) -> None:
     second = await prepare(source, layout, verify_command="x verify-resources")
 
     assert (first, second) == (1, 1), "an uncommitted batch must stay selectable"
+
+
+@pytest.mark.parametrize("second", ["prepared", "failed"])
+async def test_commit_only_promotes_its_own_session_cursor(rig, monkeypatch, second) -> None:
+    from unittest.mock import AsyncMock
+
+    source, layout, service = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    assert first is not None
+    with (source.root() / "s1.jsonl").open("a") as log:
+        log.write('{"role":"user","content":"later"}\n')
+
+    if second == "failed":
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "list_all_recall_files", AsyncMock(side_effect=RuntimeError("offline")))
+            with pytest.raises(RuntimeError, match="offline"):
+                await prepare(source, layout, verify_command="verify")
+    else:
+        await prepare(source, layout, verify_command="verify")
+
+    await commit(layout, run_id=first)
+    assert json.loads(layout.session_manifest.read_text())["s1.jsonl"]["lines"] == 2
+    assert await prepare(source, layout, verify_command="verify") == 1
+    assert (layout.sessions / "1.jsonl").read_text().splitlines() == ['{"role":"user","content":"later"}']
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+async def test_overlapping_commits_keep_the_furthest_committed_cursor(rig, newest_first) -> None:
+    source, layout, _ = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    with (source.root() / "s1.jsonl").open("a") as log:
+        log.write('{"role":"user","content":"later"}\n')
+    await prepare(source, layout, verify_command="verify")
+    second = layout.active_run_id()
+    assert first and second and first != second
+
+    earlier, later = (second, first) if newest_first else (first, second)
+    await commit(layout, run_id=earlier)
+    assert layout.with_run(later).session_manifest_pending.exists()
+    await commit(layout, run_id=later)
+    assert json.loads(layout.session_manifest.read_text())["s1.jsonl"]["lines"] == 3
+    assert await prepare(source, layout, verify_command="verify") == 0
+
+
+async def test_committing_disjoint_runs_preserves_both_sessions(rig) -> None:
+    source, layout, _ = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    assert first is not None
+    (source.root() / "s2.jsonl").write_text('{"role":"user","content":"new session"}\n')
+    await prepare(source, layout, verify_command="verify", skip_sessions={"s1"})
+    second = layout.active_run_id()
+    assert second is not None
+
+    await commit(layout, run_id=second)
+    assert set(json.loads(layout.session_manifest.read_text())) == {"s2.jsonl"}
+    await commit(layout, run_id=first)
+    assert set(json.loads(layout.session_manifest.read_text())) == {"s1.jsonl", "s2.jsonl"}
+
+
+async def test_older_commit_cannot_replace_a_shorter_rewritten_transcript(rig, monkeypatch) -> None:
+    from memu.hosts.base import TranscriptRead
+
+    source, layout, _ = rig
+    await prepare(source, layout, verify_command="verify")
+    first = layout.active_run_id()
+    assert first is not None
+    cursor = {"container": "sqlite", "generation": "rewritten", "lines": 1}
+    monkeypatch.setattr(source, "read_incremental", lambda *_: TranscriptRead(["new"], 0, cursor))
+    await prepare(source, layout, verify_command="verify")
+    second = layout.active_run_id()
+    assert second is not None
+    await commit(layout, run_id=second)
+    await commit(layout, run_id=first)
+    assert json.loads(layout.session_manifest.read_text())["s1.jsonl"] == {**cursor, "last_timestamp": None}
+
+
+@pytest.mark.parametrize("stop", ["budget", "complete", "rewrite"])
+async def test_streaming_progress_interleaved_with_manual_prepare(rig, monkeypatch, stop) -> None:
+    from memu.hosts.base import TranscriptRead
+    from memu.hosts.bridging.batching import plan_worker_batches
+    from memu.hosts.bridging.pipeline import commit_batch, prepare_run
+
+    source, layout, _ = rig
+    messages = [json.dumps({"role": "user", "content": str(i) + "x" * 9000}) for i in range(6)]
+    cursor = {"container": "sqlite", "generation": "1", "lines": 6}
+    monkeypatch.setattr(source, "read_incremental", lambda *_: TranscriptRead(messages, 0, cursor))
+    count, auto = await prepare_run(source, layout, verify_command="verify")
+    ws = layout.run_workspace(auto)
+    first, last = plan_worker_batches(ws.sessions, ws.jobs, count)
+    cursor = {"container": "sqlite", "generation": "2", "lines": 3}
+    messages = messages[:3]
+    _, manual = await prepare_run(source, layout, verify_command="verify")
+    pending = layout.with_run(manual).session_manifest_pending
+    snapshot = pending.read_bytes()
+    await commit_batch(
+        layout,
+        run_id=auto,
+        batch=first,
+        num_outputs=count,
+        is_final_batch=False,
+        finalize_incomplete_run=stop == "budget",
+    )
+    assert pending.read_bytes() == snapshot
+    assert layout.active_run_id() == manual
+    current = json.loads(layout.session_manifest.read_text())["s1.jsonl"]
+    assert (current["generation"], current["lines"]) == ("1", 3)
+    if stop == "rewrite":
+        # Prepare after batch one so the rewrite has a matching baseline.
+        _, newer = await prepare_run(source, layout, verify_command="verify")
+        await commit(layout, run_id=newer)
+    if stop != "budget":
+        await commit_batch(layout, run_id=auto, batch=last, num_outputs=count, is_final_batch=True)
+    assert not ws.base.exists()
+    assert pending.read_bytes() == snapshot
+    current = json.loads(layout.session_manifest.read_text())["s1.jsonl"]
+    expected = {"rewrite": ("2", 3), "complete": ("1", 6), "budget": ("1", 3)}
+    assert (current["generation"], current["lines"]) == expected[stop]
+
+
+async def test_promotion_failure_preserves_working_files(rig, monkeypatch) -> None:
+    from memu.hosts.bridging import transcripts
+
+    source, layout, _ = rig
+    await prepare(source, layout, verify_command="verify")
+
+    def fail_save(*_args):
+        raise OSError("save failed")  # noqa: TRY003
+
+    monkeypatch.setattr(transcripts, "_atomic_write_json", fail_save)
+    with pytest.raises(OSError, match="save failed"):
+        await commit(layout)
+    assert layout.session_manifest_pending.is_file()
+    assert (layout.sessions / "1.jsonl").is_file()
+    assert (layout.jobs / "1.txt").is_file()
 
 
 async def test_commit_promotes_the_cursor_exactly_once(rig) -> None:

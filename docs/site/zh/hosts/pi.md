@@ -2,7 +2,7 @@
 
 ## 触发与查询 {#trigger}
 
-`memu-pi install` 将托管扩展安装到 `~/.pi/agent/extensions/memu-retrieval.ts`；设置 `PI_CODING_AGENT_DIR` 时安装到对应目录。执行 `/reload` 或开启新会话加载。
+`memu-pi install` 将托管扩展安装到 `~/.pi/agent/extensions/memu-retrieval.ts`（设置 `PI_CODING_AGENT_DIR` 时安装到对应目录），并自动清理已校验归属的旧检索指令与技能（`AGENTS.md`、`AGENTS.override.md` 与 `skills/memu-retrieve`）。执行 `/reload` 或开启新会话加载。
 
 扩展在 `input` 时异步启动 `prompt-hook`，并返回 `continue`，主响应可立即开始。它忽略扩展来源输入、空文本和 bridging 运行。查询使用[共享策略](retrieval.md#query)。可选提取通过隔离的 pi 请求执行，使用当前 provider/model，禁用工具、扩展、skills 和上下文文件，不保存会话。提取默认关闭，限时 12 秒。
 

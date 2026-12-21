@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from memu.hosts.bridging.transcripts import prepare_transcripts
+from memu.hosts.bridging.transcripts import prepare_transcripts, promote_session_changes
 from memu.hosts.cursor.sessions import CursorTranscriptSource
 from memu.hosts.cursor.submissions import completed_receipt, finish_prompt, record_response, wait_for_transcript
 from memu.hosts.cursor.turns import prompt_digest
@@ -116,6 +116,30 @@ class NativeSession:
 
     def commit(self) -> None:
         self.pending.replace(self.manifest)
+
+
+def test_native_cursor_resumes_after_only_the_first_batch_commits(tmp_path: Path) -> None:
+    session = NativeSession(tmp_path)
+    session.write([("one", 1796981240000, "First", "OK"), ("two", 1796981240001, "Second", "OK")])
+    session.complete("one")
+    session.complete("two")
+    assert (
+        prepare_transcripts(
+            session.source,
+            session.out,
+            session.manifest,
+            2,
+            session.pending,
+            memory_budget_bytes=200,
+            stage_changes_only=True,
+        )
+        == 2
+    )
+    windows = json.loads((session.out / ".windows.json").read_text())
+    promote_session_changes(session.manifest, session.pending, segments=windows["1"])
+    assert session.prepare() == ["Second"]
+    session.commit()
+    assert session.prepare() == []
 
 
 @pytest.mark.parametrize("late_at_end", [False, True])

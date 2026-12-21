@@ -1,4 +1,4 @@
-"""Hermes installation patches SOUL.md and uses only CLI-based legacy cleanup."""
+"""Hermes installation registers pre_llm_call + on_session_end hooks and cleans legacy artifacts."""
 
 from __future__ import annotations
 
@@ -54,14 +54,18 @@ def machine(tmp_path, monkeypatch):
     def hermes_command(*argv):
         if argv == ("config", "get", "hooks", "--json"):
             return json.dumps(hook_config)
-        if argv[:3] == ("config", "set", "hooks.on_session_end"):
-            hook_config["on_session_end"] = json.loads(argv[3])
+        if len(argv) >= 4 and argv[:2] == ("config", "set") and argv[2].startswith("hooks."):
+            event = argv[2].removeprefix("hooks.")
+            hook_config[event] = json.loads(argv[3])
             return ""
-        if argv == ("config", "unset", "hooks.on_session_end"):
-            hook_config.pop("on_session_end", None)
+        if len(argv) >= 3 and argv[:2] == ("config", "unset") and argv[2].startswith("hooks."):
+            event = argv[2].removeprefix("hooks.")
+            hook_config.pop(event, None)
             return ""
         if argv == ("hooks", "list"):
-            return "\n".join(entry["command"] for entry in hook_config.get("on_session_end", []))
+            return "\n".join(
+                entry["command"] for entries in hook_config.values() if isinstance(entries, list) for entry in entries
+            )
         calls.append(list(argv))
         assert argv == ("plugins", "remove", hook_install.NAME)
         shutil.rmtree(hook_install.target())
@@ -69,7 +73,7 @@ def machine(tmp_path, monkeypatch):
 
     monkeypatch.setattr(install, "_command", command)
     monkeypatch.setattr(hook_install, "command", hermes_command)
-    return home, base, calls
+    return home, base, calls, hook_config
 
 
 def legacy_plugin(home):
@@ -81,23 +85,26 @@ def legacy_plugin(home):
 
 
 def test_install_and_uninstall_patch_only_owned_content(machine, capsys):
-    home, base, calls = machine
+    home, base, calls, hook_config = machine
     home.mkdir()
     soul = home / "SOUL.md"
-    soul.write_text("User identity\n", encoding="utf-8")
+    soul.write_text(instruction.patch("User identity\n", "memu-hermes"), encoding="utf-8")
     settings = home / "config.yaml"
     settings.write_text("model: user-model\n", encoding="utf-8")
     for _ in range(2):
         assert main(["install", "--non-interactive", "--json", "--base-dir", str(base)]) == 0
         result = json.loads(capsys.readouterr().out.splitlines()[-1])
         assert result["complete"] is True
-        assert result["instruction_verification"] == "soul_managed_block_readback"
-        assert result["instruction_path"] == str(soul)
+        assert result["hook_verification"] == "hermes_shell_hooks_readback"
+        assert result["hooks"] == ["pre_llm_call", "on_session_end"]
+        assert result["recall_sync_default"] is False
         assert result["restart_required"] is True
         assert "gateway_reload" not in result
-        text = soul.read_text(encoding="utf-8")
-        assert text.count(instruction.begin("memu-hermes")) == 1
-        assert "retrieve relevant memory on demand" in text
+        assert len(hook_config.get("pre_llm_call", [])) == 1
+        assert len(hook_config.get("on_session_end", [])) == 1
+        assert "prompt-hook" in hook_config["pre_llm_call"][0]["command"]
+        assert "memorize-hook" in hook_config["on_session_end"][0]["command"]
+        assert soul.read_text(encoding="utf-8") == "User identity\n"
         assert not (home / "skills" / "memu-retrieve").exists()
         assert not (home / "plugins").exists()
     assert (
@@ -105,13 +112,13 @@ def test_install_and_uninstall_patch_only_owned_content(machine, capsys):
         == [
             ["doctor", "--backend-only"],
             ["schedule", "uninstall", "--base-dir", str(base)],
-            ["install-instruction"],
         ]
         * 2
     )
     for _ in range(2):
         assert main(["uninstall", "--json", "--base-dir", str(base)]) == 0
         assert json.loads(capsys.readouterr().out)["status"] == "passed"
+    assert hook_config == {}
     assert soul.read_text(encoding="utf-8") == "User identity\n"
     assert settings.read_text(encoding="utf-8") == "model: user-model\n"
     assert base.exists()
@@ -119,11 +126,13 @@ def test_install_and_uninstall_patch_only_owned_content(machine, capsys):
 
 @pytest.mark.parametrize("operation", ["install", "uninstall"])
 def test_migrate_legacy_plugin_and_skill(machine, capsys, operation):
-    home, base, calls = machine
+    home, base, calls, hook_config = machine
     path = legacy_plugin(home)
     skill = instruction.skill_path(home / "skills")
     skill.parent.mkdir(parents=True)
     skill.write_text(instruction.skill_document("memu-hermes"), encoding="utf-8")
+    soul = home / "SOUL.md"
+    soul.write_text(instruction.patch("Custom user line\n", "memu-hermes"), encoding="utf-8")
     argv = [operation, "--json", "--base-dir", str(base)]
     if operation == "install":
         argv += ["--non-interactive"]
@@ -132,12 +141,28 @@ def test_migrate_legacy_plugin_and_skill(machine, capsys, operation):
     assert ["plugins", "remove", hook_install.NAME] in calls
     assert not path.exists()
     assert not skill.exists()
-    assert (home / "SOUL.md").exists() is (operation == "install")
+    assert soul.read_text(encoding="utf-8") == "Custom user line\n"
+    assert ("pre_llm_call" in hook_config) is (operation == "install")
+
+
+def test_edited_soul_block_blocks_install_without_mutation(machine, capsys):
+    home, base, calls, hook_config = machine
+    home.mkdir()
+    soul = home / "SOUL.md"
+    edited = instruction.patch("User identity\n", "memu-hermes").replace("on demand", "edited by user")
+    soul.write_text(edited, encoding="utf-8")
+    assert main(["install", "--non-interactive", "--json", "--base-dir", str(base)]) == 2
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert rows[-1]["status"] == "blocked"
+    assert rows[-1]["complete"] is False
+    assert soul.read_text(encoding="utf-8") == edited
+    assert hook_config == {}
+    assert calls == []
 
 
 @pytest.mark.parametrize("failure", ["foreign", "extra", "removal", "readback"])
 def test_legacy_cleanup_failure_preserves_instructions(machine, monkeypatch, failure):
-    home, base, _ = machine
+    home, base, _, _ = machine
     path = legacy_plugin(home)
     soul = home / "SOUL.md"
     soul.write_text("User identity\n", encoding="utf-8")
@@ -172,7 +197,7 @@ async def test_backend_dispatch(monkeypatch, status):
 
 
 def test_missing_hermes_stops_install(machine, monkeypatch, capsys):
-    home, base, _ = machine
+    home, base, _, _ = machine
     monkeypatch.setattr(install.shutil, "which", lambda _: None)
     assert main(["install", "--non-interactive", "--json", "--base-dir", str(base)]) == 2
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["complete"] is False
@@ -180,8 +205,10 @@ def test_missing_hermes_stops_install(machine, monkeypatch, capsys):
 
 
 def test_unrecognized_shell_hook_stops_legacy_migration(machine, monkeypatch, capsys):
-    home, base, calls = machine
+    home, base, calls, _ = machine
     path = legacy_plugin(home)
+    soul = home / "SOUL.md"
+    soul.write_text(instruction.patch("User identity\n", "memu-hermes"), encoding="utf-8")
     original = hook_install.command
 
     def command(*argv):
@@ -190,30 +217,33 @@ def test_unrecognized_shell_hook_stops_legacy_migration(machine, monkeypatch, ca
     monkeypatch.setattr(hook_install, "command", command)
     assert main(["install", "--non-interactive", "--json", "--base-dir", str(base)]) == 1
     assert path.exists()
-    assert not (home / "SOUL.md").exists()
+    assert instruction.begin("memu-hermes") in soul.read_text(encoding="utf-8")
     assert ["plugins", "remove", hook_install.NAME] not in calls
     assert not any(call[0] == "schedule" for call in calls)
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["complete"] is False
 
 
-def test_readback_must_match(machine, monkeypatch):
-    home, base, _ = machine
+def test_hook_readback_mismatch_fails_install(machine, monkeypatch):
+    home, base, _, _ = machine
     home.mkdir()
-    (home / "SOUL.md").write_text("Unchanged", encoding="utf-8")
 
-    async def command(argv):
-        return 0
+    def mismatch(*argv):
+        if argv == ("config", "get", "hooks", "--json"):
+            return json.dumps({})
+        return ""
 
-    monkeypatch.setattr(install, "_command", command)
-    with pytest.raises(installation.Failed, match="readback"):
+    monkeypatch.setattr(hook_install, "command", mismatch)
+    with pytest.raises(RuntimeError, match="readback failed"):
         asyncio.run(install._stage(3, argparse.Namespace(base_dir=base)))
 
 
 @pytest.mark.parametrize("doc", ["INSTALL.md", "UNINSTALL.md"])
-@pytest.mark.parametrize("marker", ["", "<!-- memu-hermes-install: plugin-v2 -->"])
+@pytest.mark.parametrize(
+    "marker", ["", "<!-- memu-hermes-install: plugin-v2 -->", "<!-- memu-hermes-install: soul-v1 -->"]
+)
 def test_guides_reject_older_install_docs(marker, doc):
     tokens = (
         "<!-- {{task_name}} | {{former_task_names}} | {{all_task_names}} -->\n<!-- memu-cleanup: owned-artifacts -->"
     )
     assert not templates._valid_host_doc("hermes", doc, marker + "\n" + tokens)
-    assert templates._valid_host_doc("hermes", doc, "<!-- memu-hermes-install: soul-v1 -->\n" + tokens)
+    assert templates._valid_host_doc("hermes", doc, "<!-- memu-hermes-install: hook-v1 -->\n" + tokens)

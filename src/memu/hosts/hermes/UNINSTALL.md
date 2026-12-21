@@ -1,7 +1,7 @@
 # Uninstall memU for Hermes Agent
 
 <!-- memu-cleanup: owned-artifacts -->
-<!-- memu-hermes-install: soul-v1 -->
+<!-- memu-hermes-install: hook-v1 -->
 <!-- {{task_name}} | {{former_task_names}} | {{all_task_names}} -->
 
 Run once using the same `HERMES_HOME` as installation:
@@ -10,11 +10,12 @@ Run once using the same `HERMES_HOME` as installation:
 memu-hermes uninstall
 ```
 
-The CLI removes memU's managed retrieval instruction/skill, memorize shell hook
-and approval, and verified legacy plugin. On Windows it also removes recognized
-legacy Task Scheduler registrations and verifies absence. Use `--base-dir` for
-the original custom workspace. Other user content, settings, sessions, shared
-memory, working files and logs are preserved.
+The CLI removes memU's `pre_llm_call` retrieval and `on_session_end` memorize
+shell hooks and allowlist approvals, verified legacy `SOUL.md` / `skills/memu-retrieve`
+instruction artifacts, and any verified legacy plugin. On Windows it also removes
+recognized legacy Task Scheduler registrations and verifies absence. Use
+`--base-dir` for the original custom workspace. Other user content, settings,
+sessions, shared memory, working files and logs are preserved.
 
 Exit 0 completes this command's cleanup. On a nonzero exit, stop and report the
 diagnostic. File and registration checks belong to the CLI. Start a fresh session;

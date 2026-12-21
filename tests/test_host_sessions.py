@@ -625,6 +625,43 @@ def test_claude_code_prepare_sanitizes_output_without_changing_cursor(tmp_path: 
     }
 
 
+@pytest.mark.parametrize("has_followup", [False, True])
+def test_claude_code_prepare_skips_compaction_summary(tmp_path: pathlib.Path, has_followup: bool) -> None:
+    session = tmp_path / "session.jsonl"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    out_dir = tmp_path / "out"
+    followup: dict[str, object] = {
+        "type": "user",
+        "message": {"role": "user", "content": "Use PostgreSQL for Orion instead."},
+    }
+    records: list[dict[str, object]] = [
+        {"type": "user", "message": {"role": "user", "content": "Use SQLite for Orion."}},
+        {"type": "system", "subtype": "compact_boundary"},
+        {
+            "type": "user",
+            "isCompactSummary": True,
+            "isVisibleInTranscriptOnly": True,
+            "message": {"role": "user", "content": "Summary of the previous conversation."},
+        },
+    ]
+    if has_followup:
+        records.append(followup)
+    session.write_text("\n".join(_line(record) for record in records) + "\n", encoding="utf-8")
+    manifest.write_text(json.dumps({session.name: {"lines": 1}}), encoding="utf-8")
+
+    prepared = prepare_transcripts(ClaudeCodeTranscriptSource(tmp_path), out_dir, manifest, 10, pending)
+
+    assert prepared == int(has_followup)
+    assert json.loads(pending.read_text(encoding="utf-8"))[session.name]["lines"] == len(records)
+    if has_followup:
+        for name in ("1.jsonl", "1_full.jsonl"):
+            lines = (out_dir / name).read_text(encoding="utf-8").splitlines()
+            assert [json.loads(line) for line in lines] == [followup]
+    else:
+        assert not list(out_dir.glob("*.jsonl"))
+
+
 # ── Cursor ─────────────────────────────────────────────────────────────────────
 
 
@@ -851,6 +888,40 @@ def test_cursor_upgrade_keeps_unprocessed_turns_after_a_legacy_cursor(tmp_path: 
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
 
 
+def _cursor_output(row: dict) -> str:
+    """Expected transcript after stripping Cursor's prompt wrappers on both tracks."""
+    line = _line(row)
+    return line.replace(r'"<user_query>\n', '"').replace("<user_query>", "").replace(r"\n</user_query>", "")
+
+
+def test_cursor_resumes_after_a_partial_window(tmp_path: pathlib.Path) -> None:
+    turns = [_cursor_turn(f"Preference {i}", "Understood.") for i in range(3)]
+    path = _cursor_session(tmp_path, "session", [row for turn in turns for row in turn], 1000)
+    source = CursorTranscriptSource(tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    for i, turn in enumerate(turns):
+        assert prepare_transcripts(source, out, manifest, 1, pending, memory_budget_bytes=160) == 1
+        rows = [json.loads(row) for row in (out / "1.jsonl").read_text().splitlines()]
+        assert [row for row in rows if "role" in row] == turn[:2]
+        pending.replace(manifest)
+        checkpoint = json.loads(manifest.read_text())[source.key(path)]
+        assert bool(checkpoint.get("partial")) == (i < 2)
+    assert prepare_transcripts(source, out, manifest, 1, pending) == 0
+
+
+def test_cursor_partial_window_rechecks_rewritten_prefix(tmp_path: pathlib.Path) -> None:
+    tail = _cursor_turn("Second", "OK")
+    source = CursorTranscriptSource(tmp_path)
+    out, manifest, pending = (tmp_path / key for key in ("out", "manifest.json", "pending.json"))
+    for i, prompt in enumerate(("First", "Edits")):
+        turn = _cursor_turn(prompt, "OK")
+        _cursor_session(tmp_path, "session", turn + tail, 1000 + i)
+        assert prepare_transcripts(source, out, manifest, 1, pending, memory_budget_bytes=145) == 1
+        rows = [json.loads(row) for row in (out / "1.jsonl").read_text().splitlines()]
+        assert [row for row in rows if "role" in row] == turn[:2]
+        pending.replace(manifest)
+
+
 def test_cursor_prepare_waits_for_the_matching_stop_and_transcript(tmp_path: pathlib.Path) -> None:
     original = {"role": "user", "message": {"content": "Use pnpm in Cedar."}}
     text = "Switch Cedar to Bun."
@@ -882,7 +953,7 @@ def test_cursor_prepare_waits_for_the_matching_stop_and_transcript(tmp_path: pat
 
     _cursor_session(tmp_path, "session", [edited, reply], 4000)
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 1
-    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(edited), _line(reply)]
+    assert (out_dir / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(edited), _line(reply)]
     pending.replace(manifest)
     assert prepare_transcripts(source, out_dir, manifest, 1, pending) == 0
 
@@ -925,7 +996,7 @@ def test_cursor_stop_waits_for_all_reply_records(tmp_path: pathlib.Path, *, appe
     for _ in range(2):
         assert prepare_transcripts(source, out, manifest, 1, pending) == 1
         assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [
-            _line(row) for row in (revised[0], partial, revised[1])
+            _cursor_output(row) for row in (revised[0], partial, revised[1])
         ]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
@@ -962,7 +1033,7 @@ def test_cursor_complete_followup_retires_older_incomplete_reply(tmp_path: pathl
     assert json.loads(pending.read_text(encoding="utf-8")) == committed
     for _ in range(2):
         assert prepare() == 1
-        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newer[:2]]
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newer[:2]]
     pending.replace(manifest)
 
     _cursor_session(tmp_path, "session", [*prefix, *older, *newer], 4000)
@@ -985,7 +1056,7 @@ def test_cursor_complete_followup_retires_older_incomplete_reply(tmp_path: pathl
     _cursor_session(tmp_path, "session", [*current, *fresh], 6000)
     finish_prompt(tmp_path, {**repeated, "status": "completed"})
     assert prepare() == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in fresh[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in fresh[:2]]
     pending.replace(manifest)
     assert prepare() == 0
 
@@ -1021,7 +1092,7 @@ def test_cursor_filters_full_replay_of_retired_numbered_turn(tmp_path: pathlib.P
     _cursor_session(tmp_path, "session", initial, 3000)
     finish_prompt(tmp_path, {**followup, "status": "completed"})
     assert prepare() == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newer[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newer[:2]]
     pending.replace(manifest)
     assert prepare() == 0
     pending.replace(manifest)
@@ -1039,7 +1110,7 @@ def test_cursor_filters_full_replay_of_retired_numbered_turn(tmp_path: pathlib.P
     _cursor_session(tmp_path, "session", [*replayed, *older], 5000)
     finish_prompt(tmp_path, {**genuine, "status": "completed"})
     assert prepare() == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in older[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in older[:2]]
     pending.replace(manifest)
     assert prepare() == 0
 
@@ -1067,7 +1138,7 @@ def test_cursor_early_stop_still_matches_when_rewrite_removes_a_duplicate_prompt
 
     _cursor_session(tmp_path, "session", new, 3000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in new[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in new[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1096,7 +1167,7 @@ def test_cursor_recovers_unhooked_append_after_historical_rewrite(tmp_path: path
     assert prepare_transcripts(source, out, manifest, 0, pending) == 0
     for _ in range(2):
         assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newest[:2]]
         assert json.loads(manifest.read_text(encoding="utf-8")) == original
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
@@ -1127,7 +1198,7 @@ def test_cursor_drops_older_turn_first_visible_after_new_correction(
     if with_new_receipt:
         finish_prompt(tmp_path, {**later, "status": "completed"})
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newest[:2]]
     pending.replace(manifest)
 
     _cursor_session(tmp_path, "session", [*stale, *newest], 3000)
@@ -1145,7 +1216,7 @@ def test_cursor_drops_older_turn_first_visible_after_new_correction(
     _cursor_session(tmp_path, "session", [*edit, *newest], 5000)
     finish_prompt(tmp_path, {**explicit, "status": "completed"})
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in edit[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in edit[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1169,7 +1240,7 @@ def test_cursor_delayed_older_edit_does_not_reuse_a_committed_turn_number(tmp_pa
     _cursor_session(tmp_path, "session", newest, 2000)
     finish_prompt(tmp_path, {**later, "status": "completed"})
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newest[:2]]
     pending.replace(manifest)
 
     _cursor_session(tmp_path, "session", [*stale, *newest], 3000)
@@ -1191,7 +1262,7 @@ def test_cursor_recovers_unhooked_legacy_append_after_a_known_tail(tmp_path: pat
 
     _cursor_session(tmp_path, "session", [*edited, *anchor, *newest], 2000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newest[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1229,7 +1300,7 @@ def test_cursor_recovers_unnumbered_append_after_replacing_the_only_turn(
     assert json.loads(pending.read_text(encoding="utf-8")) == saved
     for _ in range(2):
         assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newest[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1247,7 +1318,7 @@ def test_cursor_recovers_unnumbered_append_after_old_branch_is_truncated(tmp_pat
 
     _cursor_session(tmp_path, "session", [*rewrite, *newest], 2000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newest[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1293,7 +1364,7 @@ def test_cursor_unanchored_rewrite_keeps_an_ambiguous_turn_pending(
     receipt.replace(target)
     _cursor_session(tmp_path, "session", [*rewrite, *unread, *followup], 4000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in unread[:2] + followup[:2]]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in unread[:2] + followup[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1354,7 +1425,7 @@ def test_cursor_ambiguous_rewrite_allows_later_turn_without_replaying_old_reply(
     assert pending.read_text() == committed
     for _ in range(2):
         assert prepare() == 1
-        assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in newer[:2]]
+        assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in newer[:2]]
     pending.replace(manifest)
 
     # Deliver the same old turn again, now at the end of the rewritten log.
@@ -1379,7 +1450,7 @@ def test_cursor_ambiguous_rewrite_allows_later_turn_without_replaying_old_reply(
     _cursor_session(tmp_path, "session", explicit, 6000)
     assert finish_prompt(tmp_path, {**later, "status": "completed"}) is not None
     assert prepare() == 1
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in explicit[:2]]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in explicit[:2]]
     pending.replace(manifest)
     assert prepare() == 0
 
@@ -1405,7 +1476,7 @@ def test_cursor_defers_an_unconfirmed_rewrite_seen_with_a_confirmed_followup(
     _cursor_session(tmp_path, "session", [*older, *newer], 2000)
     assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in newer[:2]]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in newer[:2]]
     pending.replace(manifest)
 
     _cursor_session(tmp_path, "session", [*older, *newer, *older], 3000)
@@ -1443,7 +1514,7 @@ def test_cursor_reads_same_minute_append_after_confirmed_rewrite(
     assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
     expected = correction[:2] if streaming else correction[:2] + followup[:2]
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in expected]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in expected]
     pending.replace(manifest)
 
     if streaming:
@@ -1453,7 +1524,7 @@ def test_cursor_reads_same_minute_append_after_confirmed_rewrite(
         pending.replace(manifest)
         _cursor_session(tmp_path, "session", [*rewrite, *correction, *older, *followup], 4000)
         assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-        assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in followup[:2]]
+        assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in followup[:2]]
         pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1482,7 +1553,7 @@ def test_cursor_keeps_streaming_append_pending_when_old_reply_reappears(
     _cursor_session(tmp_path, "session", [*older, *correction, *partial[:2]], 3000)
     assert finish_prompt(tmp_path, {**event, "status": "completed"}) is not None
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in correction[:2]]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in correction[:2]]
     pending.replace(manifest)
 
     # A replay at the end of the file is not the latest readable turn.
@@ -1499,7 +1570,7 @@ def test_cursor_keeps_streaming_append_pending_when_old_reply_reappears(
     assert prepare_transcripts(source, out, manifest, 0, pending) == 0
     assert pending.read_text() == manifest.read_text()
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in completed[:2]]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in completed[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1544,7 +1615,7 @@ def test_cursor_stages_reversed_replies_in_submission_order(
 
     for _ in range(2):
         assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-        expected = [_line(row) for row in older[:2] + newer[:2] + visible_followup[:2]]
+        expected = [_cursor_output(row) for row in older[:2] + newer[:2] + visible_followup[:2]]
         assert (out / "1.jsonl").read_text().splitlines() == expected
         assert (out / "1_full.jsonl").read_text().splitlines() == expected
         checkpoint = json.loads(pending.read_text())[source.key(path)]
@@ -1577,7 +1648,7 @@ def test_cursor_rejects_late_submission_when_delivered_prompt_was_removed(
     record_prompt(tmp_path, old_event, "Use pnpm.")
     _cursor_session(tmp_path, "session", [*first, *correction], 2000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in correction[:2]]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in correction[:2]]
     pending.replace(manifest)
 
     _cursor_session(tmp_path, "session", older, 3000)
@@ -1596,7 +1667,7 @@ def test_cursor_rejects_late_submission_when_delivered_prompt_was_removed(
     _cursor_session(tmp_path, "session", explicit, 5000)
     assert finish_prompt(tmp_path, {**new_event, "status": "completed"}) is not None
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text().splitlines() == [_line(row) for row in explicit[:2]]
+    assert (out / "1.jsonl").read_text().splitlines() == [_cursor_output(row) for row in explicit[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1619,12 +1690,12 @@ def test_cursor_migrates_unnumbered_checkpoint_and_recovers_two_appends(tmp_path
 
     _cursor_session(tmp_path, "session", [*rewrite, *complete, *streaming[:2]], 2000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in complete[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in complete[:2]]
     pending.replace(manifest)
 
     _cursor_session(tmp_path, "session", [*rewrite, *complete, *streaming], 3000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in streaming[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in streaming[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1655,7 +1726,7 @@ def test_cursor_drops_late_unnumbered_revision_after_unhooked_append(
 
     _cursor_session(tmp_path, "session", [*baseline, *newest], 2000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in newest[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in newest[:2]]
     pending.replace(manifest)
 
     for visible in ([*older, *newest], [*older, *newest, *older]):
@@ -1667,7 +1738,9 @@ def test_cursor_drops_late_unnumbered_revision_after_unhooked_append(
         repeated = _timestamped_cursor_turn(20, "Use pnpm.", "New reply to the repeated question.")
         _cursor_session(tmp_path, "session", [*older, *newest, *older, *repeated], 3500)
         assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in repeated[:2]]
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [
+            _cursor_output(row) for row in repeated[:2]
+        ]
         # Exercise a later edit from the Bun checkpoint as well.
 
     # A new user submission can deliberately edit the same old slot, even in
@@ -1680,7 +1753,7 @@ def test_cursor_drops_late_unnumbered_revision_after_unhooked_append(
     _cursor_session(tmp_path, "session", [*explicit, *newest], 4000)
     finish_prompt(tmp_path, {**new_event, "status": "completed"})
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in explicit[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in explicit[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1704,7 +1777,7 @@ def test_cursor_committed_later_history_does_not_retire_a_new_edit(tmp_path: pat
 
     _cursor_session(tmp_path, "session", [*edited, *later_history], 3000)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in edited[:2]]
+    assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_cursor_output(row) for row in edited[:2]]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 
@@ -1768,7 +1841,9 @@ def test_cursor_same_text_edit_delivers_only_the_changed_turn(tmp_path: pathlib.
 
     for _ in range(2):
         assert prepare_transcripts(source, out, manifest, 1, pending) == 1
-        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [_line(row) for row in amended[:2]]
+        assert (out / "1.jsonl").read_text(encoding="utf-8").splitlines() == [
+            _cursor_output(row) for row in amended[:2]
+        ]
     pending.replace(manifest)
     assert prepare_transcripts(source, out, manifest, 1, pending) == 0
 

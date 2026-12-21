@@ -1,13 +1,17 @@
 """``memu-hermes`` — the Hermes Agent host adapter's command-line surface.
 
 The shared host-adapter verbs handle retrieval and session processing. Hermes
-installs on-demand retrieval in a managed SOUL.md block.
+installs native shell hooks (`pre_llm_call` for automatic retrieval with
+``recall_sync = false`` async prefetch default, and `on_session_end` for
+detached memorization) and removes legacy ``SOUL.md`` / ``skills/memu-retrieve``
+instructions during installation.
 
 Usage:
-    memu-hermes install              # configure backend and patch SOUL.md
-    memu-hermes uninstall            # remove managed instructions and legacy plugin
+    memu-hermes install              # configure backend, install hooks, clean legacy artifacts
+    memu-hermes uninstall            # remove memU hooks, legacy instructions, and legacy plugin
+    memu-hermes recall-settings      # inspect hosts.hermes.recall_sync (default false)
     memu-hermes retrieve "<query>"    # retrieve memory manually
-    memu-hermes install-instruction   # the inject seam — write the retrieve instruction into SOUL.md
+    memu-hermes remove-instruction   # remove legacy SOUL.md / memu-retrieve artifacts
     memu-hermes prepare               # slice new sessions into job files
     memu-hermes verify-resources      # filter the touched-file log (run by a job)
     memu-hermes commit                # submit what the agent produced back to memU
@@ -18,11 +22,14 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
+import platform
 import sys
 from dataclasses import replace
 from typing import Any
 
 from memu.hosts import hooks
+from memu.hosts.bridging import Layout
 from memu.hosts.hermes import hook, hook_install, install
 from memu.hosts.hermes.sessions import HermesTranscriptSource, hermes_home, state_db_path
 from memu.hosts.host_cli import HostSpec, run
@@ -40,6 +47,19 @@ miss sessions started elsewhere.)"""
 # Hook installation manages the memu-memory plugin separately.
 
 
+async def _cmd_legacy_schedule(args: argparse.Namespace) -> int:
+    if platform.system() != "Windows":
+        print(
+            "Hermes legacy schedule inspection/removal is verified only on Windows. "
+            "No cron, launchd or Hermes native cron tasks were inspected or removed.",
+            file=sys.stderr,
+        )
+        return 1
+    from memu.hosts import scheduling
+
+    return scheduling.cleanup(SPEC, Layout.default(host=HOST, base=args.base_dir), remove=args.action == "uninstall")
+
+
 def _register_extra(sub: Any) -> None:
     # Retain the old skill location only for migration/removal. New retrieval
     # instructions live entirely in the managed SOUL.md block.
@@ -50,6 +70,10 @@ def _register_extra(sub: Any) -> None:
     memorize_hook.register(sub)
     install.register(sub)
     hook_install.register(sub)
+    p = sub.add_parser("schedule", help="Inspect/remove legacy Windows schedules (status/uninstall)")
+    p.add_argument("action", choices=("status", "uninstall"))
+    p.add_argument("--base-dir", default=SPEC.default_base_dir, help="memU working directory")
+    p.set_defaults(handler=_cmd_legacy_schedule)
 
 
 SPEC = HostSpec(
@@ -61,9 +85,7 @@ SPEC = HostSpec(
     session_dir=str(state_db_path()),
     session_help="Hermes SQLite session store (state.db under HERMES_HOME)",
     instruction_path=SOUL_MD,
-    schedule_backend="os",
-    schedule_command="hermes -z {prompt}",
-    schedule_prepare_session_dir=True,
+    schedule_backend="hook",
     session_id_env=SESSION_ID_ENV,
     hook=hooks.HookSpec(
         agent=hooks.HeadlessAgent(argv=("hermes", "chat", "--ignore-rules")),

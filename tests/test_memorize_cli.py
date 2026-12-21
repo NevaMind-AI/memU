@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 from memu import cli
 from memu.app.memorize.lifecycle import PreparedMemorizeRun
 from memu.app.memorize.materialize import MaterializedConversation
+from tests.test_agentic import FakeEmbeddingClient
 
 
 @pytest.fixture(autouse=True)
@@ -205,6 +207,38 @@ def test_prepare_next_command_targets_allocated_run(
     assert cli.main(["memorize", "prepare", "-", "--json"]) == 0
     output = json.loads(capsys.readouterr().out)
     assert output["next_command"] == f"memu memorize commit {output['run_id']}"
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_prepare_commit_uses_the_prepared_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
+    monkeypatch.setenv("MEMU_DB", str(tmp_path / "default.db"))
+    monkeypatch.setattr("memu.app.service.build_embedding_client", lambda _cfg: FakeEmbeddingClient())
+    chosen = tmp_path / "my notes.db"
+    for db, content in [(chosen, "original"), (tmp_path / "default.db", "keep")]:
+        data = {"recall_files": [{"name": "note", "content": content}]}
+        monkeypatch.setattr(cli.sys, "stdin", io.StringIO(json.dumps(data)))
+        assert cli.main(["commit", "-", "--db", str(db)]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(json.dumps(_payload())))
+    target = chosen.name if as_json else f"sqlite:///{chosen.name}"
+    assert cli.main(["memorize", "prepare", "-", "--db", target, *(["--json"] if as_json else [])]) == 0
+    output = capsys.readouterr().out
+    command = json.loads(output)["next_command"] if as_json else output.splitlines()[-1]
+    note = next((tmp_path / "developer" / "runs").glob("*/memory/note.md"))
+    assert "original" in note.read_text(encoding="utf-8")
+    note.write_text("---\nname: note\n---\nedited", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path / "developer")
+    assert cli.main(shlex.split(command)[1:]) == 0
+    capsys.readouterr()
+    for db, expected in [(chosen, "edited"), (tmp_path / "default.db", "keep")]:
+        assert cli.main(["list-files", "--db", str(db), "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["recall_files"][0]["content"] == expected
 
 
 def test_prepare_missing_file_reports_error(capsys: pytest.CaptureFixture[str]) -> None:

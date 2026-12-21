@@ -65,8 +65,8 @@ RESOURCE_JOB = "resource-job"
 RETRIEVAL_SKILL = "retrieval-skill"
 
 REQUIRED_KEYS: dict[str, frozenset[str]] = {
-    MEMORY_JOB: frozenset({"input_path", "track_dir"}),
-    SKILL_JOB: frozenset({"input_path", "track_dir", "resource_log"}),
+    MEMORY_JOB: frozenset({"input_path", "read_dir", "track_dir"}),
+    SKILL_JOB: frozenset({"input_path", "read_dir", "track_dir", "resource_log"}),
     RESOURCE_JOB: frozenset({"verify_command", "resource_file"}),
     RETRIEVAL_SKILL: frozenset({"binary"}),
 }
@@ -295,7 +295,7 @@ def _valid_host_doc(host: str, filename: str, text: str) -> bool:
     if host == "claude-code" and filename in {"INSTALL.md", "UNINSTALL.md"}:
         return "<!-- memu-claude-install: cli-v1 -->" in text
     if host == "hermes" and filename in {"INSTALL.md", "UNINSTALL.md"}:
-        return "<!-- memu-hermes-install: soul-v1 -->" in text
+        return "<!-- memu-hermes-install: hook-v1 -->" in text
     if host == "pi" and filename in {"INSTALL.md", "UNINSTALL.md"}:
         return "<!-- memu-pi-install: extension-v1 -->" in text
     return True

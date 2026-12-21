@@ -42,7 +42,7 @@ memu-cursor docs uninstall
 
 ## 检索入口清理保证 {#retrieval-cleanup}
 
-Codex、Claude Code、pi 的卸载命令会清理当前 hook/扩展，以及宿主默认位置可确认归属的检索指令和 SKILL。pi 同时检查 `AGENTS.md` 与 `AGENTS.override.md`。请使用安装时相同的宿主 home/profile。自定义历史位置可先用 `remove-instruction --path <file> --skills-dir <dir> --dry-run` 预览，核验后再实际执行。
+Codex、Claude Code、pi 和 Hermes 在 `install`（从旧指令/SKILL 迁移到 hook/扩展）与 `uninstall` 时，都会清理各自默认位置可确认归属的检索指令与 SKILL（`skills/memu-retrieve`，以及对应的 `AGENTS.md` / `AGENTS.override.md` / `CLAUDE.md` / `SOUL.md`）。请使用与安装相同的宿主 home/profile。自定义历史路径可先用 `remove-instruction --path <file> --skills-dir <dir> --dry-run` 预览，核验后再实际执行。
 
 SKILL 安装和刷新会在 `SKILL.md` 旁写入 `.memu-owned.json`，记录宿主与已安装文本的指纹。只要文件未被修改，包或服务端模板变化后仍可清理，无需逐版本迁移。用户编辑、额外文件、链接或无效归属记录会让清理停止并给出诊断。没有记录的老 SKILL 只有在匹配包内内容时才自动删除；其他历史副本需要核验归属。不要直接删除归属不明的目录来绕过检查。
 
@@ -52,7 +52,7 @@ SKILL 安装和刷新会在 `SKILL.md` 旁写入 `.memu-owned.json`，记录宿�
 
 [检索与注入](retrieval.md)对照各宿主的触发/投递方式并解释结果格式，[记忆沉淀与抽取](memorize.md)说明后台会记住或跳过哪些内容，上表各宿主链接说明具体流程。[配置](../reference/configuration.md)介绍共享 TOML、查询提取和分数阈值。
 
-Codex 使用异步 submit hook；Claude Code 使用 `asyncRewake`；pi 使用输入扩展和 steer 消息。首轮响应可以早于检索完成，查询提取默认关闭。Hermes 按需检索，Cursor、OpenClaw 和 WorkBuddy 则通过常驻指令要求 Agent 回答前检索。
+Codex 使用异步 submit hook；Claude Code 使用 `asyncRewake`；pi 使用输入扩展和 steer 消息；Hermes 使用 `pre_llm_call` shell hook（默认 `recall_sync = false` 异步下一轮预取）。这些默认链路都不在首轮回答前阻塞等待检索；查询提取默认关闭。Cursor、OpenClaw 和 WorkBuddy 则通过常驻指令要求 Agent 回答前检索。
 
 宿主可能使用模型整理记忆或按需提取查询，`MemoryService` 本身仍仅调用 Embedding。写入与检索的生命周期独立，注册成功不能证明记忆处理或上下文投递已经完成。
 

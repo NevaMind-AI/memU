@@ -22,11 +22,12 @@ import logging
 import os
 import sqlite3
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_message_envelope
 from memu.hosts.cursor.ordered import (
     OrderedTurn,
     native_reply_complete,
@@ -675,6 +676,9 @@ class CursorTranscriptSource(TranscriptSource):
 
     def previous_cursor(self, path: Path, manifest: dict[str, dict[str, object]]) -> dict[str, object] | None:
         session_id = self.session_id(path)
+        current = manifest.get(self.key(path))
+        if current is not None and "window_base" in current:
+            return current
         native = manifest.get(f"native/{session_id}")
         legacy = self._legacy_cursor(path, manifest)
         if native is None:
@@ -1020,6 +1024,47 @@ class CursorTranscriptSource(TranscriptSource):
 
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
         """Resume a verified prefix and submit identifiable edits once."""
+        # A Cursor checkpoint describes all selected edits, even if only the first
+        # window was committed. Rebuild that selection from its original baseline.
+        partial = previous if previous is not None and "window_base" in previous else None
+        baseline = partial["window_base"] if partial is not None else previous
+        if not isinstance(baseline, dict):
+            baseline = None
+        read = self._read_selection(path, baseline)
+        if not read.changed:
+            if partial is not None and read.retry_later:
+                return TranscriptRead([], 0, partial, retry_later=True)
+            return read
+
+        # Verify the prefix before skipping it. A rewrite can keep the same length.
+        digest = hashlib.sha256()
+        records, begin = read.records, read.start
+        through = begin
+
+        def prefix(end: int) -> str:
+            nonlocal digest, through
+            if end < through:
+                digest = hashlib.sha256()
+                through = begin
+            for record in records[through:end]:
+                digest.update(record.encode("utf-8"))
+                digest.update(b"\n")
+            through = end
+            return digest.hexdigest()
+
+        if partial is not None:
+            end = _checkpoint_int(partial, "lines", 0)
+            if begin < end <= len(records) and prefix(end) == partial.get("window_prefix"):
+                read = replace(read, start=end)
+
+        generation = hashlib.sha256(json.dumps(read.cursor, sort_keys=True).encode()).hexdigest()
+
+        def partial_cursor(end: int) -> dict[str, object]:
+            return {"window_base": baseline, "window_prefix": prefix(end), "generation": generation}
+
+        return replace(read, cursor={**read.cursor, "generation": generation}, partial_cursor=partial_cursor)
+
+    def _read_selection(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
         if self._is_native(path):
             return self._read_native(path, previous)
         if previous is not None and "native_through_ms" in previous:
@@ -1251,6 +1296,9 @@ class CursorTranscriptSource(TranscriptSource):
         # An older receipt can contain a partial reply's digest. Keep it scoped
         # to that exact prefix rather than matching by prompt text again.
         return exact or [turn for turn in candidates if turn.extends(bound, content)]
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_message_envelope(clean, track)
 
     def timestamp(self, record: str) -> str | None:
         try:
