@@ -210,8 +210,10 @@ def register(sub: Any) -> None:
         print("\n🧹 memU Uninstaller", flush=True)
         home = Path.home() / ".codex"
         instruction.check_skill_cleanup(home / "skills", "memu-codex")
+        instruction.check_memorize_skill_cleanup(home / "skills", "memu-codex")
         removed = uninstall(args.codex, args.cwd.expanduser().resolve())
         cleaned = instruction.cleanup([home / "AGENTS.md"], "memu-codex", skills_dir=home / "skills")
+        instruction.remove_memorize_skill(home / "skills", "memu-codex")
         print(f"✅ Removed {removed} memU hook(s)." if removed else "✅ No memU hooks to remove.")
         print(f"✅ Removed {len(cleaned)} managed retrieval artifact(s).")
         print(

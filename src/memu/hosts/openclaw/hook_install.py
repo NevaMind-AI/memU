@@ -382,12 +382,14 @@ async def _uninstall(args: argparse.Namespace) -> int:
             print("Another OpenClaw plugin update is running", file=sys.stderr)
             return 2
         instruction.check_skill_cleanup(home / "skills", "memu-openclaw")
+        instruction.check_memorize_skill_cleanup(home / "skills", "memu-openclaw")
         removed = remove_hook()
         cleaned = instruction.cleanup(
             [home / "workspace" / "AGENTS.md"],
             "memu-openclaw",
             skills_dir=home / "skills",
         )
+        instruction.remove_memorize_skill(home / "skills", "memu-openclaw")
     notice = "Restart the OpenClaw gateway (`openclaw gateway restart`) to unload the memU plugin."
     if getattr(args, "json", False):
         print(

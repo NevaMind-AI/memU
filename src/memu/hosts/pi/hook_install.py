@@ -70,6 +70,7 @@ async def _remove(args: argparse.Namespace) -> int:
         full = getattr(args, "cleanup_retrieval", False)
         if full:
             instruction.check_skill_cleanup(home / "skills", "memu-pi")
+            instruction.check_memorize_skill_cleanup(home / "skills", "memu-pi")
         removed = int(destination.exists())
         destination.unlink(missing_ok=True)
         cleaned = (
@@ -79,6 +80,8 @@ async def _remove(args: argparse.Namespace) -> int:
             if full
             else []
         )
+        if full:
+            instruction.remove_memorize_skill(home / "skills", "memu-pi")
     notice = "Run /reload or open a new pi session to unload the memU extension."
     if full:
         notice += " Inspect historical schedules with memu-pi docs uninstall."

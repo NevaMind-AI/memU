@@ -54,6 +54,29 @@ END = "<!-- memu:end -->"
 SKILL_NAME = "memu-retrieve"
 """Directory and frontmatter name of the installed skill — ``<skills>/memu-retrieve/SKILL.md``."""
 
+MEMORIZE_SKILL_NAME = "memu-memorize"
+"""The opt-in active-memorization skill — ``<skills>/memu-memorize/SKILL.md``."""
+
+MEMORIZE_SKILL = """\
+---
+name: memu-memorize
+description: Save something to memU now instead of waiting for background memorization.
+  Use when the user asks you to remember or save something for later sessions, or when
+  a completed task settles a lasting preference, decision, or reusable workflow. Do not
+  use it to recall existing memory.
+---
+
+# Save completed work to memU
+
+Run `memu memorize instructions` and follow the guide it prints. Finish the current
+exchange or task first.
+
+Respect requests not to store something. Skip transient facts. Do not use this skill
+while installing memU or while processing a memU memory, skill, or resource job.
+"""
+"""A pointer, not the procedure: the guide ships with the ``memu`` package, so an
+upgrade improves it without rewriting anything in the host's skills directory."""
+
 RETRIEVAL_BODY = """\
 Run `{binary} retrieve "<query>"` — where <query> is the user's request, reworded
 into a clearer query or focused keywords when that retrieves better (you need not
@@ -309,9 +332,9 @@ def remove(path: Path, binary: str, *, dry_run: bool = False) -> tuple[bool, str
     return _write(path, strip(current, binary), backup=True, dry_run=dry_run)
 
 
-def skill_path(skills_dir: Path) -> Path:
+def skill_path(skills_dir: Path, name: str = SKILL_NAME) -> Path:
     """Where the skill lands inside a host's ``skills/`` directory."""
-    return skills_dir.expanduser() / SKILL_NAME / "SKILL.md"
+    return skills_dir.expanduser() / name / "SKILL.md"
 
 
 def install_skill(
@@ -326,11 +349,15 @@ def install_skill(
     embedded skill with the server's current full document (for a skill host being
     refreshed from the server).
     """
-    target = skill_path(skills_dir)
+    document = skill_document(binary, skill_text=skill_text).replace("\r\n", "\n").replace("\r", "\n")
+    return _install_skill_document(skill_path(skills_dir), binary, document, dry_run=dry_run)
+
+
+def _install_skill_document(target: Path, binary: str, document: str, *, dry_run: bool) -> tuple[bool, str]:
+    """Write one skill plus the receipt that later proves memU owns it."""
     receipt = target.with_name(".memu-owned.json")
     if receipt.is_symlink() or (receipt.exists() and not receipt.is_file()):
-        raise ValueError(f"Retrieval skill ownership record is not a regular file: {receipt}")  # noqa: TRY003
-    document = skill_document(binary, skill_text=skill_text).replace("\r\n", "\n").replace("\r", "\n")
+        raise ValueError(f"memU skill ownership record is not a regular file: {receipt}")  # noqa: TRY003
     result = _write(target, document, backup=False, dry_run=dry_run)
     record = json.dumps({"binary": binary, "sha256": hashlib.sha256(document.encode("utf-8")).hexdigest()}) + "\n"
     _write(receipt, record, backup=False, dry_run=dry_run)
@@ -340,28 +367,31 @@ def install_skill(
 def _check_skill_content(target: Path, binary: str, *, recorded: bool) -> None:
     document = target.read_text(encoding="utf-8")
     if not recorded:
-        if document != skill_document(binary):
-            message = f"Unrecorded retrieval skill differs from the packaged version; preserved for ownership review: {target}"
+        packaged = MEMORIZE_SKILL if target.parent.name == MEMORIZE_SKILL_NAME else skill_document(binary)
+        if document != packaged:
+            message = (
+                f"Unrecorded memU skill differs from the packaged version; preserved for ownership review: {target}"
+            )
             raise ValueError(message)
         return
     receipt = target.with_name(".memu-owned.json")
     try:
         record = json.loads(receipt.read_text(encoding="utf-8"))
     except ValueError as exc:
-        raise ValueError(f"Invalid retrieval skill ownership record; files preserved: {receipt}") from exc  # noqa: TRY003
+        raise ValueError(f"Invalid memU skill ownership record; files preserved: {receipt}") from exc  # noqa: TRY003
     digest = hashlib.sha256(document.encode("utf-8")).hexdigest()
     if not isinstance(record, dict) or record.get("binary") != binary or record.get("sha256") != digest:
-        raise ValueError(f"Retrieval skill differs from its ownership record; files preserved: {target}")  # noqa: TRY003
+        raise ValueError(f"memU skill differs from its ownership record; files preserved: {target}")  # noqa: TRY003
 
 
-def check_skill_cleanup(skills_dir: Path, binary: str) -> bool:
+def check_skill_cleanup(skills_dir: Path, binary: str, *, name: str = SKILL_NAME) -> bool:
     """Verify a recorded installation or an unrecorded packaged skill, without links/extras.
 
     The receipt describes what was actually installed, independent of package or
     server template versions. Unknown legacy content and subsequent user edits
     require review. Rejection precedes all instruction changes.
     """
-    target = skill_path(skills_dir)
+    target = skill_path(skills_dir, name)
     directory = target.parent
     try:
         for path in (skills_dir.expanduser(), directory):
@@ -370,35 +400,63 @@ def check_skill_cleanup(skills_dir: Path, binary: str) -> bool:
             except FileNotFoundError:
                 return False
             if not stat.S_ISDIR(entry.st_mode) or getattr(entry, "st_reparse_tag", False):
-                msg = "Retrieval skill contains links or non-directory paths; preserved for ownership review."
+                msg = "memU skill contains links or non-directory paths; preserved for ownership review."
                 raise ValueError(msg)
         receipt = directory / ".memu-owned.json"
         entries = set(directory.iterdir())
         if entries not in ({target}, {target, receipt}):
-            msg = "Retrieval skill has extra or unrecognized entries; preserved for ownership review."
+            msg = "memU skill has extra or unrecognized entries; preserved for ownership review."
             raise ValueError(msg)
         for file in entries:
             entry = file.lstat()
             if not stat.S_ISREG(entry.st_mode) or getattr(entry, "st_reparse_tag", False):
-                msg = "Retrieval skill contains links or non-file entries; preserved for ownership review."
+                msg = "memU skill contains links or non-file entries; preserved for ownership review."
                 raise ValueError(msg)
         _check_skill_content(target, binary, recorded=receipt in entries)
     except (OSError, UnicodeError) as exc:
-        msg = "Cannot verify retrieval skill ownership; files preserved. Check access and file encoding."
+        msg = "Cannot verify memU skill ownership; files preserved. Check access and file encoding."
         raise ValueError(msg) from exc
     return True
 
 
-def remove_skill(skills_dir: Path, binary: str, *, dry_run: bool = False) -> tuple[bool, str]:
+def remove_skill(skills_dir: Path, binary: str, *, name: str = SKILL_NAME, dry_run: bool = False) -> tuple[bool, str]:
     """Remove a verified installation; preserve edits, extra entries and links."""
-    if not check_skill_cleanup(skills_dir, binary):
+    if not check_skill_cleanup(skills_dir, binary, name=name):
         return False, ""
-    directory = skill_path(skills_dir).parent
+    directory = skill_path(skills_dir, name).parent
     diff = f"removed {directory}/\n"
     if dry_run:
         return False, diff
     shutil.rmtree(directory)
     return True, diff
+
+
+def install_memorize_skill(skills_dir: Path, binary: str, *, dry_run: bool = False) -> tuple[bool, str]:
+    """Install or upgrade the opt-in active-memorization skill. Returns ``(changed, diff)``.
+
+    Unlike the retrieval skill, this name may already hold a skill the user wrote,
+    so anything memU did not install (or that was edited since) stops the install.
+    """
+    check_skill_cleanup(skills_dir, binary, name=MEMORIZE_SKILL_NAME)
+    return _install_skill_document(skill_path(skills_dir, MEMORIZE_SKILL_NAME), binary, MEMORIZE_SKILL, dry_run=dry_run)
+
+
+def check_memorize_skill_cleanup(skills_dir: Path, binary: str) -> bool:
+    """Whether a recorded active-memorization skill is installed and safe to remove.
+
+    Host uninstall calls this for everyone, including users who never opted in, so
+    a same-named skill without memU's receipt is simply not ours, not an error.
+    """
+    if not os.path.lexists(skill_path(skills_dir, MEMORIZE_SKILL_NAME).with_name(".memu-owned.json")):
+        return False
+    return check_skill_cleanup(skills_dir, binary, name=MEMORIZE_SKILL_NAME)
+
+
+def remove_memorize_skill(skills_dir: Path, binary: str, *, dry_run: bool = False) -> tuple[bool, str]:
+    """Remove a recorded active-memorization skill; leave anyone else's alone."""
+    if not check_memorize_skill_cleanup(skills_dir, binary):
+        return False, ""
+    return remove_skill(skills_dir, binary, name=MEMORIZE_SKILL_NAME, dry_run=dry_run)
 
 
 def refresh(path: Path, binary: str, *, skills_dir: Path | None = None) -> list[tuple[Path, bool]]:
@@ -542,6 +600,43 @@ def _cmd_remove_instruction(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _cmd_install_memorize_skill(args: argparse.Namespace) -> int:
+    if args.print_only:
+        print(MEMORIZE_SKILL, end="")
+        return 0
+    skills_dir = Path(args.skills_dir)
+    changed, diff = install_memorize_skill(skills_dir, args.binary, dry_run=args.dry_run)
+    _report(skill_path(skills_dir, MEMORIZE_SKILL_NAME), changed, diff, dry_run=args.dry_run)
+    return 0
+
+
+async def _cmd_remove_memorize_skill(args: argparse.Namespace) -> int:
+    skills_dir = Path(args.skills_dir)
+    target = skill_path(skills_dir, MEMORIZE_SKILL_NAME)
+    changed, diff = remove_memorize_skill(skills_dir, args.binary, dry_run=args.dry_run)
+    if diff:
+        _report(target, changed, diff, dry_run=args.dry_run)
+    else:
+        print(f"{target}: no managed skill to remove")
+    return 0
+
+
+def _register_memorize_skill(sub: Any, *, binary: str, skills_dir: str) -> None:
+    installer = sub.add_parser(
+        "install-memorize-skill",
+        help=f"Opt in to the {MEMORIZE_SKILL_NAME} skill, so the agent can save memory on request",
+    )
+    installer.add_argument("--print", dest="print_only", action="store_true", help="Print the skill and exit")
+    installer.set_defaults(handler=_cmd_install_memorize_skill, binary=binary)
+    remover = sub.add_parser(
+        "remove-memorize-skill", help=f"Remove the {MEMORIZE_SKILL_NAME} skill if memU installed it"
+    )
+    remover.set_defaults(handler=_cmd_remove_memorize_skill, binary=binary)
+    for parser in (installer, remover):
+        parser.add_argument("--skills-dir", default=skills_dir, help="The host's skills directory")
+        parser.add_argument("--dry-run", action="store_true", help="Show the change without writing")
+
+
 async def _cmd_install_instruction_async(args: argparse.Namespace) -> int:
     """The host CLIs dispatch coroutines; this command needs no I/O loop of its own."""
     return _cmd_install_instruction(args)
@@ -628,3 +723,6 @@ def register(
         default_instruction_path=path,
         legacy_paths=legacy_paths,
     )
+
+    if skills_dir:
+        _register_memorize_skill(sub, binary=binary, skills_dir=skills_dir)

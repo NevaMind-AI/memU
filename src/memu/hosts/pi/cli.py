@@ -18,6 +18,8 @@ SKILLS_DIR = f"{AGENT_DIR}/skills"
 def _register_extra(sub: Any) -> None:
     install.register(sub)
     hook_install.register(sub)
+    for command in ("install-memorize-skill", "remove-memorize-skill"):
+        sub.choices[command].set_defaults(skills_dir=str(hook_install.agent_dir() / "skills"))
 
 
 SPEC = HostSpec(

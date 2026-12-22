@@ -13,6 +13,7 @@ Usage:
     memu retrieve "What are this user's launch preferences?"
     memu list-files
     memu commit results.json
+    memu memorize instructions
     memu memorize prepare session.json
     memu memorize commit <run-id>
     memu memorize discard <run-id>
@@ -23,6 +24,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -30,6 +32,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Coroutine
+from importlib.resources import files
 from typing import Any
 
 from memu import events
@@ -43,9 +46,12 @@ from memu.app.memorize.lifecycle import (
 )
 from memu.env import build_agentic_memory_backend_from_env, embedding_provider, env, memory_mode
 from memu.hosts.bridging.resources import verify_resource_log
+from memu.hosts.bridging.self_sessions import BRIDGING_RUN_ENV
 
 MEMORIZE_WORKSPACE = "~/.memu/developer"
 MAX_MEMORIZE_SESSIONS = 10
+# Codex workers carry only their own marker; every other host sets BRIDGING_RUN_ENV.
+BACKGROUND_RUN_ENVS = (BRIDGING_RUN_ENV, "MEMU_CODEX_MEMORIZE")
 
 
 def _env(name: str, default: str) -> str:
@@ -325,6 +331,16 @@ async def _cmd_memorize_verify_resources(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _cmd_memorize_instructions(_args: argparse.Namespace) -> int:
+    # A background worker can see the same installed skill as the user's session.
+    # Give it nothing to follow, so memorizing never starts another memorize run.
+    if any(os.environ.get(name, "").strip() for name in BACKGROUND_RUN_ENVS):
+        print("This is a memU background run. Do not start active memorization; continue the current job.")
+        return 0
+    print(files("memu.app.memorize").joinpath("INSTRUCTIONS.md").read_text(encoding="utf-8"), end="")
+    return 0
+
+
 async def _cmd_memorize_discard(args: argparse.Namespace) -> int:
     workspace = _memorize_workspace(args.run_id)
     shutil.rmtree(workspace.base)
@@ -371,6 +387,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Turn developer-supplied conversations into external self-evolve jobs",
     )
     memorize_actions = memorize.add_subparsers(dest="memorize_action", required=True)
+
+    p = memorize_actions.add_parser("instructions", help="Print the agent guide for saving memory on request")
+    p.set_defaults(handler=_cmd_memorize_instructions)
 
     p = memorize_actions.add_parser("prepare", help="Prepare self-evolve jobs from 1-10 conversation sessions")
     p.add_argument("payloads", nargs="+", help='1-10 MemorizeInput JSON files, or "-" for stdin')

@@ -8,6 +8,20 @@ A new memory becomes available after the background task commits it. The next re
 
 Codex, Claude Code, pi, Hermes, Cursor, OpenClaw, and WorkBuddy start background tasks through hooks or plugins. Each host has its own lock and a 30-minute cooldown between starts. After the cooldown, the next eligible host event triggers a run.
 
+## How do I save something right away? {#active}
+
+Install the optional `memu-memorize` skill, then ask your agent to remember something. It processes only the relevant messages and commits them in the current session, without waiting for the background cooldown.
+
+```sh
+memu-claude-code install-memorize-skill   # or memu-codex / memu-pi / memu-openclaw
+```
+
+Open a new session afterwards. The agent may also use the skill on its own when a completed task settles a lasting preference, decision, or workflow. Whether it does depends on the host and model. Each save uses your session's model and tokens.
+
+- **Without the skill.** On any host, ask the agent to run `memu memorize instructions` and follow the guide. The command only prints the guide; it saves nothing by itself.
+- **Background memorization continues.** It may read the same conversation later. The memory index lets it update the existing file instead of adding a duplicate, but this is up to the model.
+- **To remove it,** run `memu-claude-code remove-memorize-skill`. The host's `uninstall` command also removes it. memU leaves a skill with this name alone if you wrote or edited it: installation stops, and so does uninstall if you edited memU's copy.
+
 ## Which runs can I commit manually? {#commit}
 
 **Check which command created the run.** `hook-run` always commits automatically, even when you launch it from a terminal or it produces just one batch.

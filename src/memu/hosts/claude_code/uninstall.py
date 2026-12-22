@@ -26,8 +26,10 @@ async def run(args: argparse.Namespace) -> int:
                 return 2
             home = hook_install.home()
             instruction.check_skill_cleanup(home / "skills", "memu-claude-code")
+            instruction.check_memorize_skill_cleanup(home / "skills", "memu-claude-code")
             count = hook_install.uninstall()
             cleaned = instruction.cleanup([home / "CLAUDE.md"], "memu-claude-code", skills_dir=home / "skills")
+            instruction.remove_memorize_skill(home / "skills", "memu-claude-code")
         notice = "Inspect historical schedules with memu-claude-code docs uninstall; open a fresh Claude session."
         if args.json:
             print(

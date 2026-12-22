@@ -21,6 +21,8 @@ SKILLS_DIR = "~/.openclaw/skills"
 
 def _register_extra(sub: Any) -> None:
     hook_install.register(sub)
+    for command in ("install-memorize-skill", "remove-memorize-skill"):
+        sub.choices[command].set_defaults(skills_dir=str(hook_install.openclaw_home() / "skills"))
 
 
 SPEC = HostSpec(
