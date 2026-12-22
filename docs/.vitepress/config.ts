@@ -16,6 +16,7 @@ export default defineConfig({
         nav: [
           { text: 'Guide', link: '/guide/getting-started' },
           { text: 'Config', link: '/reference/configuration' },
+          { text: 'Roadmap', link: '/roadmap' },
           { text: 'Contribute', link: '/development/documentation' },
         ],
         sidebar: [
@@ -36,6 +37,7 @@ export default defineConfig({
             { text: 'WorkBuddy', link: '/hosts/workbuddy' },
           ] },
           { text: 'Development', items: [
+            { text: 'Roadmap', link: '/roadmap' },
             { text: 'Writing documentation', link: '/development/documentation' },
             { text: 'Architecture decisions', link: `${repository}/tree/main/docs/adr` },
             { text: 'Community tasks', link: `${repository}/blob/main/docs/community/tasks.en.md` },
@@ -52,6 +54,7 @@ export default defineConfig({
         nav: [
           { text: '指南', link: '/zh/guide/getting-started' },
           { text: '配置', link: '/zh/reference/configuration' },
+          { text: '路线图', link: '/zh/roadmap' },
           { text: '参与贡献', link: '/zh/development/documentation' },
         ],
         sidebar: [
@@ -72,6 +75,7 @@ export default defineConfig({
             { text: 'WorkBuddy', link: '/zh/hosts/workbuddy' },
           ] },
           { text: '开发', items: [
+            { text: '路线图', link: '/zh/roadmap' },
             { text: '文档维护', link: '/zh/development/documentation' },
             { text: '架构决策', link: `${repository}/tree/main/docs/adr` },
             { text: '社区任务', link: `${repository}/blob/main/docs/community/tasks.md` },
