@@ -1,23 +1,22 @@
-# Publishes the engine to PyPI as `memu-cli` — the one and only distribution.
-#
-# The maintainer's workflow input overrides the source development version
-# for this build only.
-#
-# First-time setup: add a trusted publisher on PyPI for project `memu-cli`
-# (workflow: publish-memu-cli.yml, environment: pypi).
-#
-# Publishing to PyPI is a production target, so every job runs on the
-# `prod-access` runners.
-
+# Publishes one tested build to PyPI and GitHub. Configure PyPI Trusted Publishing
+# for project memu-cli, workflow publish-memu-cli.yml, environment pypi.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "memu-cli version to publish (e.g. 0.2.1)"
+        description: "Canonical memu-cli release version (e.g. 0.11.0b5 or 0.11.0)"
         required: true
         type: string
 
 name: publish-memu-cli
+
+# Serialize Latest decisions across versions, including backfills.
+concurrency: publish-memu-cli
+permissions:
+  contents: read
+env:
+  MEMU_CLI_VERSION: ${{ inputs.version }}
+  GH_REPO: ${{ github.repository }}
 
 jobs:
   build:
@@ -25,25 +24,13 @@ jobs:
     runs-on: [prod-access]
     steps:
       - uses: actions/checkout@v6
-
-      # Stamp the release version into pyproject before building; `$. < 10`
-      # scopes the match to the [project] table near the top of the file.
-      - name: Set memu-cli version
-        shell: bash
-        env:
-          MEMU_CLI_VERSION: ${{ inputs.version }}
-        run: |
-          [[ "$MEMU_CLI_VERSION" =~ ^[0-9A-Za-z.+!-]+$ ]] || { echo "::error::invalid version: $MEMU_CLI_VERSION"; exit 1; }
-          perl -pi -e 's/^version = "[^"]*"/version = "$ENV{MEMU_CLI_VERSION}"/ if $. < 10' pyproject.toml
-          grep -q '^name = "memu-cli"' pyproject.toml || { echo "::error::pyproject is not memu-cli"; exit 1; }
-          grep -E '^(name|version) = ' pyproject.toml | head -2
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.13"
 
-      # Pure-Python project: one py3-none-any wheel + sdist covers every platform.
+      - name: Validate and stamp the build version
+        run: uv run .github/scripts/release_cli.py stamp
+
       - name: Build wheel and sdist
         run: uv build --out-dir dist
 
@@ -61,20 +48,52 @@ jobs:
   publish:
     name: publish memu-cli to PyPI
     runs-on: [prod-access]
-    needs:
-      - build
+    needs: build
     environment: pypi
     permissions:
+      contents: read
       id-token: write
     steps:
-      - name: Download dist artifacts
-        uses: actions/download-artifact@v7
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v7
         with:
           name: memu-cli-dist
           path: dist
+
+      - name: Check existing files and tag before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run .github/scripts/release_cli.py check
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
           skip-existing: true
+
+  release:
+    name: release verified PyPI files on GitHub
+    runs-on: [prod-access]
+    needs: publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v7
+        with:
+          name: memu-cli-dist
+          path: dist
+      - name: Verify PyPI hashes and complete GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run .github/scripts/release_cli.py release

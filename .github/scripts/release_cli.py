@@ -1,0 +1,153 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["packaging==26.0"]
+# ///
+"""Manual memu-cli publication. Retry failed jobs to reuse the original artifact."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError
+from urllib.request import urlopen
+
+from packaging.version import InvalidVersion, Version
+
+PREFIX = "memu-cli-v"
+
+
+def validate(raw: str) -> Version:
+    try:
+        version = Version(raw)
+    except InvalidVersion:
+        sys.exit("Invalid memu-cli version")
+    if str(version) != raw or version.is_devrelease or version.local or version.epoch or len(version.release) != 3:
+        sys.exit("Expected a canonical public X.Y.Z release, e.g. 0.11.0b5 or 0.11.0")
+    return version
+
+
+def stamp(version: Version) -> None:
+    path = Path("pyproject.toml")
+    text = path.read_text(encoding="utf-8")
+    project = tomllib.loads(text)["project"]
+    text = text.replace(f'version = "{project["version"]}"', f'version = "{version}"', 1)
+    if project["name"] != "memu-cli" or tomllib.loads(text)["project"]["version"] != str(version):
+        sys.exit("Could not stamp memu-cli version")
+    path.write_text(text, encoding="utf-8")
+
+
+def distributions(version: Version) -> dict[str, str]:
+    files = {
+        p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in Path("dist").iterdir() if p.name != ".gitignore"
+    }
+    if files.keys() != {f"memu_cli-{version}-py3-none-any.whl", f"memu_cli-{version}.tar.gz"}:
+        sys.exit(f"Unexpected distributions: {list(files)}")
+    return files
+
+
+def check_pypi(version: Version, files: dict[str, str], *, complete: bool) -> None:
+    try:
+        with urlopen(f"https://pypi.org/pypi/memu-cli/{version}/json", timeout=30) as response:
+            urls = json.load(response)["urls"]
+    except HTTPError as error:
+        if error.code == 404 and not complete:
+            return
+        raise
+    published = {item["filename"]: item["digests"]["sha256"] for item in urls}
+    if not published.items() <= files.items() or (complete and published != files):
+        sys.exit("PyPI files do not match this build; retry failed jobs with the original artifact")
+
+
+def gh(*args: str) -> str:
+    return subprocess.check_output(["gh", *args], text=True)  # noqa: S603, S607
+
+
+def api(route: str) -> list[dict[str, Any]]:
+    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{{owner}}/{{repo}}/{route}"))
+    return [item for page in pages for item in page]
+
+
+def latest(version: Version, releases: list[dict[str, Any]]) -> bool:
+    if version.is_prerelease:
+        return False
+    for release in releases:
+        tag = release["tag_name"]
+        if release["draft"] or release["prerelease"] or not tag.startswith(PREFIX):
+            continue
+        try:
+            other = Version(tag.removeprefix(PREFIX))
+        except InvalidVersion:
+            continue
+        if not other.is_prerelease and other > version:
+            return False
+    return True
+
+
+def check_tag(tag: str, sha: str) -> bool:
+    refs = api(f"git/matching-refs/tags/{tag}")
+    ref = next((r for r in refs if r["ref"] == f"refs/tags/{tag}"), None)
+    if not ref:
+        return False
+    target = ref["object"]
+    while target["type"] == "tag":
+        target = json.loads(gh("api", f"repos/{{owner}}/{{repo}}/git/tags/{target['sha']}"))["object"]
+    if target["sha"] != sha:
+        sys.exit(f"{tag} does not point to {sha}")
+    return True
+
+
+def missing_assets(files: dict[str, str], assets: list[dict[str, Any]]) -> dict[str, str]:
+    missing = files.copy()
+    for asset in assets:
+        name = asset["name"]
+        if name not in missing or asset.get("digest") != f"sha256:{missing.pop(name)}":
+            sys.exit(f"Conflicting or unverifiable GitHub asset: {name}")
+    return missing
+
+
+def github(version: Version, files: dict[str, str], *, publish: bool) -> None:
+    tag = f"{PREFIX}{version}"
+    sha = os.environ["GITHUB_SHA"]
+    tagged = check_tag(tag, sha)
+
+    releases = api("releases?per_page=100")
+    release = next((r for r in releases if r["tag_name"] == tag), None)
+    if release:
+        if not tagged and (not release["draft"] or release["target_commitish"] != sha):
+            sys.exit(f"Cannot verify release target for {tag}")
+        if not release["draft"] and release["prerelease"] != version.is_prerelease:
+            sys.exit(f"Conflicting prerelease status for {tag}")
+    missing = missing_assets(files, release["assets"]) if release else files
+    if not publish:
+        return
+
+    # Create-only: a concurrent tag creation must fail, not silently change the release target.
+    if not tagged:
+        gh("api", "repos/{owner}/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
+    paths = [f"dist/{name}" for name in missing]
+    flags = [f"--prerelease={str(version.is_prerelease).lower()}", f"--latest={str(latest(version, releases)).lower()}"]
+    if not release:
+        notes = f"https://pypi.org/project/memu-cli/{version}/"
+        gh("release", "create", tag, *paths, "--verify-tag", "--title", f"memu-cli {version}", "--notes", notes, *flags)
+    else:
+        if paths:
+            gh("release", "upload", tag, *paths)
+        if release["draft"]:
+            gh("release", "edit", tag, "--draft=false", *flags)
+
+
+if __name__ == "__main__":
+    command = sys.argv[1]
+    requested = validate(os.environ["MEMU_CLI_VERSION"])
+    if command == "stamp":
+        stamp(requested)
+    elif command in {"check", "release"}:
+        artifacts = distributions(requested)
+        check_pypi(requested, artifacts, complete=command == "release")
+        github(requested, artifacts, publish=command == "release")
+    else:
+        sys.exit("Expected stamp, check or release")
