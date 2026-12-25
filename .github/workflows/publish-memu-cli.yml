@@ -1,9 +1,7 @@
 # Publishes the engine to PyPI as `memu-cli` — the one and only distribution.
 #
-# `memu-cli` versions independently of the release-please train (which still
-# cuts GitHub releases and the changelog), so the npm launcher and docs can
-# point at a stable install target; the version is set at build time from the
-# workflow input.
+# The maintainer's workflow input overrides the source development version
+# for this build only.
 #
 # First-time setup: add a trusted publisher on PyPI for project `memu-cli`
 # (workflow: publish-memu-cli.yml, environment: pypi).
