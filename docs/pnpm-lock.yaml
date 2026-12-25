@@ -11,6 +11,9 @@ importers:
 
   .:
     devDependencies:
+      '@fontsource-variable/nunito-sans':
+        specifier: 5.3.1
+        version: 5.3.1
       vitepress:
         specifier: 1.6.4
         version: 1.6.4(@algolia/client-search@5.64.0)(postcss@8.5.32)(search-insights@2.17.3)
@@ -288,6 +291,9 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@fontsource-variable/nunito-sans@5.3.1':
+    resolution: {integrity: sha512-5J/sDtwpJ9AnX70ztj6ZhzG+AI6rzjrLqBjGYp/A4qxrCbJiU93+J5I6piwvrD6q/lAc9x7aRUaLtJ4hlniDag==}
 
   '@iconify-json/simple-icons@1.2.102':
     resolution: {integrity: sha512-IwbAj1ZI6LBy+qU7sVYxB1wgbSSIDKjY9I0BnnpjfIdlqfXoYnBb80UvYA0WkodUFWfQyL4AjaKMg48fqX8sIw==}
@@ -1089,6 +1095,8 @@ snapshots:
 
   '@esbuild/win32-x64@0.25.12':
     optional: true
+
+  '@fontsource-variable/nunito-sans@5.3.1': {}
 
   '@iconify-json/simple-icons@1.2.102':
     dependencies:

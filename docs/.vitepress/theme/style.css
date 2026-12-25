@@ -1,21 +1,57 @@
+/* Match memu.pro: Nunito Sans, neutral grays, light blue accents, rounded cards. */
 :root {
-  --vp-c-brand-1: #1679aa;
-  --vp-c-brand-2: #218abb;
-  --vp-c-brand-3: #2998cc;
-  --vp-c-brand-soft: rgba(41, 152, 204, 0.14);
-  --vp-home-hero-image-background-image: radial-gradient(circle, #7fcbfa66, #2998cc22 55%, transparent 70%);
+  --vp-font-family-base: 'Nunito Sans Variable', ui-sans-serif, system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+
+  --vp-c-brand-1: #1d73a8;
+  --vp-c-brand-2: #2596d1;
+  --vp-c-brand-3: #1d73a8;
+  --vp-c-brand-soft: rgba(125, 203, 247, 0.2);
+
+  --vp-button-brand-hover-bg: #185f8b;
+  --vp-button-brand-active-bg: #185f8b;
+
+  --vp-home-hero-image-background-image: radial-gradient(circle, #7dcbf766, #2596d122 55%, transparent 70%);
   --vp-home-hero-image-filter: blur(40px);
 }
 
+:root:not(.dark) {
+  --vp-c-text-1: #171717;
+  --vp-c-text-2: #525252;
+  --vp-c-bg-alt: #fafafa;
+  --vp-c-bg-soft: #f7f8f9;
+  --vp-c-divider: #e5e5e5;
+  --vp-c-gutter: #e5e5e5;
+  --vp-code-color: #1f2933;
+  --vp-code-bg: #f1f3f5;
+}
+
 .dark {
-  --vp-c-brand-1: #7fcbfa;
+  --vp-c-brand-1: #7dcbf7;
   --vp-c-brand-2: #55b5e8;
-  --vp-c-brand-3: #1679aa;
+  --vp-c-brand-3: #1d73a8;
 }
 
 .VPNavBarTitle .logo {
   height: 32px;
   width: auto;
+}
+
+.VPHomeHero .text,
+.vp-doc h1,
+.vp-doc h2 {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.VPFeature {
+  border-color: var(--vp-c-divider);
+  border-radius: 16px;
+  background-color: var(--vp-c-bg);
+}
+
+.vp-doc div[class*='language-'],
+.vp-doc .custom-block {
+  border-radius: 12px;
 }
 
 .VPHomeHero .image-src {

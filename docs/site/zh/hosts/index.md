@@ -12,7 +12,7 @@
 | [WorkBuddy](workbuddy.md) | `memu-workbuddy` |
 | [pi](pi.md) | `memu-pi` |
 
-想让自己常用的 Coding Agent 也用上 memU？欢迎贡献新的宿主适配器，PR is welcome！开始前可以参考[贡献指南](https://github.com/XnneHangLab-Mirror/memU/blob/main/CONTRIBUTING.md)。
+想让自己常用的 Coding Agent 也用上 memU？欢迎贡献新的宿主适配器，PR is welcome！开始前可以参考[贡献指南](https://github.com/NevaMind-AI/memU/blob/main/CONTRIBUTING.md)。
 
 ## 从 Cola 或 generic 升级
 
@@ -56,7 +56,7 @@ Codex 使用异步 submit hook；Claude Code 使用 `asyncRewake`；pi 使用输
 
 宿主可能使用模型整理记忆或按需提取查询，`MemoryService` 本身仍仅调用 Embedding。写入与检索的生命周期独立，注册成功不能证明记忆处理或上下文投递已经完成。
 
-安装 pi 后执行 `/reload` 或开启新会话；安装 Claude Code hooks 或修改常驻指令后开启新会话。分别验证本地注册和宿主实际执行。能力随宿主、系统和版本变化，已记录的平台限制见[仓库支持矩阵](https://github.com/XnneHangLab-Mirror/memU/blob/main/README.md#agent-support)。
+安装 pi 后执行 `/reload` 或开启新会话；安装 Claude Code hooks 或修改常驻指令后开启新会话。分别验证本地注册和宿主实际执行。能力随宿主、系统和版本变化，已记录的平台限制见[仓库支持矩阵](https://github.com/NevaMind-AI/memU/blob/main/README.md#agent-support)。
 
 ## 手动检索
 

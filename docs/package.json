@@ -12,6 +12,7 @@
     "node": ">=22.12.0"
   },
   "devDependencies": {
+    "@fontsource-variable/nunito-sans": "5.3.1",
     "vitepress": "1.6.4"
   }
 }

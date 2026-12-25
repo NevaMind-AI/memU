@@ -1,12 +1,16 @@
 import { defineConfig } from 'vitepress'
 
-const repository = 'https://github.com/XnneHangLab-Mirror/memU'
+const repository = 'https://github.com/NevaMind-AI/memU'
 
 export default defineConfig({
   title: 'memU',
   description: 'Memory across sessions and agents',
   srcDir: 'site',
-  head: [['link', { rel: 'icon', type: 'image/png', href: '/memu-icon.png' }]],
+  head: [
+    ['link', { rel: 'icon', type: 'image/png', href: '/memu-icon.png' }],
+    ['meta', { name: 'theme-color', content: '#7DCBF7' }],
+  ],
+  sitemap: { hostname: 'https://docs.memu.pro' },
   lastUpdated: true,
   locales: {
     root: {
@@ -17,6 +21,7 @@ export default defineConfig({
           { text: 'Guide', link: '/guide/getting-started' },
           { text: 'Config', link: '/reference/configuration' },
           { text: 'Contribute', link: '/development/documentation' },
+          { text: 'memu.pro', link: 'https://memu.pro' },
         ],
         sidebar: [
           { text: 'Start here', items: [
@@ -53,6 +58,7 @@ export default defineConfig({
           { text: '指南', link: '/zh/guide/getting-started' },
           { text: '配置', link: '/zh/reference/configuration' },
           { text: '参与贡献', link: '/zh/development/documentation' },
+          { text: '官网', link: 'https://memu.pro' },
         ],
         sidebar: [
           { text: '开始使用', items: [
