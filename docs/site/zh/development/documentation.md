@@ -42,7 +42,7 @@ uv run python -m pytest tests/test_agentic.py
 | 诊断和可复用修复方法 | `docs/site/troubleshooting/` |
 | 开发流程和当前架构 | `docs/site/development/` |
 | 架构决策及其背景 | 现有 `docs/adr/` |
-| `memu-cli` 稳定版摘要 | [更新日志](../guide/changelog.md)（根目录 `CHANGELOG.md` 仅保留历史档案和入口） |
+| `memu-cli` 稳定版摘要 | [更新日志](../guide/changelog.md) · [历史档案](https://github.com/NevaMind-AI/memU/blob/e6147149f484e48cc65dab7aa0a5ac81452c6ec5/CHANGELOG.md) |
 | 社区任务范围和验收条件 | 现有 `docs/community/` |
 
 例如，新增环境变量应更新配置参考；修改 pi 检索应更新宿主指南；做出架构决策应新增 ADR，并更新当前行为说明。

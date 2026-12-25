@@ -42,7 +42,7 @@ uv run python -m pytest tests/test_agentic.py
 | Diagnosis and reusable fixes | `docs/site/troubleshooting/` |
 | Development workflow and current architecture | `docs/site/development/` |
 | Architectural decisions and their context | Existing `docs/adr/` |
-| Stable `memu-cli` release summaries | [Changelog](../guide/changelog.md) (the root `CHANGELOG.md` is a frozen archive) |
+| Stable `memu-cli` release summaries | [Changelog](../guide/changelog.md) · [Historical archive](https://github.com/NevaMind-AI/memU/blob/e6147149f484e48cc65dab7aa0a5ac81452c6ec5/CHANGELOG.md) |
 | Community task scope and acceptance | Existing `docs/community/` |
 
 For example, a new environment variable belongs in the configuration reference; a pi retrieval change belongs in the host guide; an architectural decision needs an ADR and an updated description of current behavior.
