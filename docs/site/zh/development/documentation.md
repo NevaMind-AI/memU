@@ -42,7 +42,7 @@ uv run python -m pytest tests/test_agentic.py
 | 诊断和可复用修复方法 | `docs/site/troubleshooting/` |
 | 开发流程和当前架构 | `docs/site/development/` |
 | 架构决策及其背景 | 现有 `docs/adr/` |
-| 按版本汇总的变化 | [更新日志](../guide/changelog.md) |
+| `memu-cli` 稳定版摘要 | [更新日志](../guide/changelog.md)（根目录 `CHANGELOG.md` 仅保留历史档案和入口） |
 | 社区任务范围和验收条件 | 现有 `docs/community/` |
 
 例如，新增环境变量应更新配置参考；修改 pi 检索应更新宿主指南；做出架构决策应新增 ADR，并更新当前行为说明。
@@ -66,4 +66,4 @@ uv run python -m pytest tests/test_agentic.py
 1. 更新行为所属页面及其翻译。
 2. 运行 `pnpm --dir docs build`，通过 preview 检查改动页面。
 3. 对照已安装 CLI 验证命令，对照实现检查代码示例。站点构建成功并不代表示例已经执行。
-4. 在 PR 中列出文档更新，或说明文档不受影响的原因。更新日志中的稳定版日期以 PyPI 首次发布时间（UTC）为准。
+4. 在 PR 中列出文档更新，或说明文档不受影响的原因。版本摘要沿用现有发布流程。稳定版日期以 PyPI 首次上传时间（UTC）为准。
