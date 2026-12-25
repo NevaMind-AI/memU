@@ -105,7 +105,9 @@ def release_notes(version: Version, releases: list[dict[str, Any]]) -> list[str]
         (
             other
             for other, release in published_versions(releases)
-            if other < version and valid_release(release["tag_name"].removeprefix(PREFIX), other)
+            if other < version
+            and valid_release(release["tag_name"].removeprefix(PREFIX), other)
+            and (version.is_prerelease or not (other.is_prerelease or release["prerelease"]))
         ),
         default=None,
     )

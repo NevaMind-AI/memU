@@ -32,15 +32,18 @@ class ReleaseTest(unittest.TestCase):
         ]
         version = cli.validate("0.11.0")
         link = ["--notes", "https://pypi.org/project/memu-cli/0.11.0/"]
+        releases.append({"tag_name": "memu-cli-v0.11.0b7", "draft": False, "prerelease": True})
         self.assertEqual(cli.release_notes(version, releases), link)
         releases.extend([
-            {"tag_name": "memu-cli-v0.10.0", "draft": False},
-            {"tag_name": "memu-cli-v0.11.0b7", "draft": False, "prerelease": True},
-            {"tag_name": "memu-cli-v0.9.0", "draft": False},
+            {"tag_name": "memu-cli-v0.10.0", "draft": False, "prerelease": False},
+            {"tag_name": "memu-cli-v0.10.1", "draft": False, "prerelease": True},
+            {"tag_name": "memu-cli-v0.9.0", "draft": False, "prerelease": False},
         ])
         self.assertEqual(
-            cli.release_notes(version, releases), [*link, "--generate-notes", "--notes-start-tag", "memu-cli-v0.11.0b7"]
+            cli.release_notes(version, releases), [*link, "--generate-notes", "--notes-start-tag", "memu-cli-v0.10.0"]
         )
+        self.assertEqual(cli.release_notes(cli.validate("0.11.0b9"), releases)[-1], "memu-cli-v0.11.0b7")
+        self.assertEqual(cli.release_notes(cli.validate("0.12.0a1"), releases)[-1], "memu-cli-v0.11.0")
 
     def test_partial_pypi(self) -> None:
         version = cli.validate("0.11.0")
