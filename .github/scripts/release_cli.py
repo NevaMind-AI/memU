@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
@@ -20,12 +21,20 @@ from packaging.version import InvalidVersion, Version
 PREFIX = "memu-cli-v"
 
 
+def valid_release(raw: str, version: Version) -> bool:
+    return (
+        str(version) == raw
+        and not (version.is_devrelease or version.local or version.epoch)
+        and len(version.release) == 3
+    )
+
+
 def validate(raw: str) -> Version:
     try:
         version = Version(raw)
     except InvalidVersion:
         sys.exit("Invalid memu-cli version")
-    if str(version) != raw or version.is_devrelease or version.local or version.epoch or len(version.release) != 3:
+    if not valid_release(raw, version):
         sys.exit("Expected a canonical public X.Y.Z release, e.g. 0.11.0b5 or 0.11.0")
     return version
 
@@ -71,20 +80,38 @@ def api(route: str) -> list[dict[str, Any]]:
     return [item for page in pages for item in page]
 
 
-def latest(version: Version, releases: list[dict[str, Any]]) -> bool:
-    if version.is_prerelease:
-        return False
+def published_versions(releases: list[dict[str, Any]]) -> Iterator[tuple[Version, dict[str, Any]]]:
     for release in releases:
         tag = release["tag_name"]
-        if release["draft"] or release["prerelease"] or not tag.startswith(PREFIX):
+        if release["draft"] or not tag.startswith(PREFIX):
             continue
         try:
-            other = Version(tag.removeprefix(PREFIX))
+            yield Version(tag.removeprefix(PREFIX)), release
         except InvalidVersion:
             continue
-        if not other.is_prerelease and other > version:
-            return False
-    return True
+
+
+def latest(version: Version, releases: list[dict[str, Any]]) -> bool:
+    return not version.is_prerelease and not any(
+        other > version and not other.is_prerelease and not release["prerelease"]
+        for other, release in published_versions(releases)
+    )
+
+
+def release_notes(version: Version, releases: list[dict[str, Any]]) -> list[str]:
+    notes = ["--notes", f"https://pypi.org/project/memu-cli/{version}/"]
+    # Backfills can arrive out of order. Never let GitHub infer a baseline from another release line.
+    previous = max(
+        (
+            other
+            for other, release in published_versions(releases)
+            if other < version and valid_release(release["tag_name"].removeprefix(PREFIX), other)
+        ),
+        default=None,
+    )
+    if previous is not None:
+        notes.extend(["--generate-notes", "--notes-start-tag", f"{PREFIX}{previous}"])
+    return notes
 
 
 def check_tag(tag: str, sha: str) -> bool:
@@ -131,8 +158,8 @@ def github(version: Version, files: dict[str, str], *, publish: bool) -> None:
     paths = [f"dist/{name}" for name in missing]
     flags = [f"--prerelease={str(version.is_prerelease).lower()}", f"--latest={str(latest(version, releases)).lower()}"]
     if not release:
-        notes = f"https://pypi.org/project/memu-cli/{version}/"
-        gh("release", "create", tag, *paths, "--verify-tag", "--title", f"memu-cli {version}", "--notes", notes, *flags)
+        notes = release_notes(version, releases)
+        gh("release", "create", tag, *paths, "--verify-tag", "--title", f"memu-cli {version}", *notes, *flags)
     else:
         if paths:
             gh("release", "upload", tag, *paths)

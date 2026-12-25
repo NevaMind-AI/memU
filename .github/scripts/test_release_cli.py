@@ -21,6 +21,27 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(cli.latest(cli.validate("0.11.0b5"), releases))
         self.assertTrue(cli.latest(cli.validate("0.11.0"), releases))
 
+    def test_release_notes(self) -> None:
+        releases = [
+            {"tag_name": "v0.11.0b9", "draft": False},
+            {"tag_name": "memu-cli-v0.11.0b8", "draft": True},
+            {"tag_name": "memu-cli-vinvalid", "draft": False},
+            {"tag_name": "memu-cli-v0.11.0rc1.dev0", "draft": False},
+            {"tag_name": "memu-cli-v0.11.0", "draft": False},
+            {"tag_name": "memu-cli-v0.12.0", "draft": False},
+        ]
+        version = cli.validate("0.11.0")
+        link = ["--notes", "https://pypi.org/project/memu-cli/0.11.0/"]
+        self.assertEqual(cli.release_notes(version, releases), link)
+        releases.extend([
+            {"tag_name": "memu-cli-v0.10.0", "draft": False},
+            {"tag_name": "memu-cli-v0.11.0b7", "draft": False, "prerelease": True},
+            {"tag_name": "memu-cli-v0.9.0", "draft": False},
+        ])
+        self.assertEqual(
+            cli.release_notes(version, releases), [*link, "--generate-notes", "--notes-start-tag", "memu-cli-v0.11.0b7"]
+        )
+
     def test_partial_pypi(self) -> None:
         version = cli.validate("0.11.0")
         data = b'{"urls":[{"filename":"wheel","digests":{"sha256":"abc"}}]}'
@@ -49,11 +70,15 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn("sha=built", gh.call_args_list[0].args)
             self.assertIn("--latest=false", gh.call_args.args)
             self.assertIn("--prerelease=true", gh.call_args.args)
+            self.assertIn("https://pypi.org/project/memu-cli/0.11.0b5/", gh.call_args.args)
+            self.assertNotIn("--generate-notes", gh.call_args.args)
             api.side_effect = lambda route: [ref] if route.startswith("git/") else [draft]
             gh.reset_mock()
             cli.github(version, files, publish=True)
             self.assertEqual(gh.call_args_list[0].args, ("release", "upload", tag, "dist/sdist"))
             self.assertIn("--draft=false", gh.call_args.args)
+            self.assertNotIn("--notes", gh.call_args.args)
+            self.assertNotIn("--generate-notes", gh.call_args.args)
             gh.reset_mock()
             draft.update(draft=False, prerelease=True)
             draft["assets"].append({"name": "sdist", "digest": "sha256:def"})
