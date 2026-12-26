@@ -112,6 +112,8 @@ Concurrent retrieval and later `prepare` runs leave drafts intact. When the back
 - `<idx>_full.jsonl` also strips reasoning traces and binary media but retains tool calls for skill jobs. Long arguments and outputs keep their beginning and end.
 
 Each pair generates two job instructions, plus one resource verification job per nonempty run. The default limit allows up to 21 instructions. A `session_start` delimiter separates combined sessions. For continuations, prior context and compaction summaries appear only as read-only references in the instructions. A `partial: true` cursor keeps unfinished sessions eligible even when newer sessions arrive.
+
+When a job combines sessions, each read-only context block identifies the matching `session_start` by session ID, key and segment number. Each job includes context only for sessions in its own transcript.
 :::
 
 ## Benchmarks {#benchmark}
