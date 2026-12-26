@@ -16,6 +16,8 @@ On session shutdown, the extension stops tracked retrieval children and invalida
 
 A submitted user input marks memorization pending. `agent_settled` starts the memory hook only when pi is idle and all tracked retrievals have completed. Detached workers use a shared workspace lock and a 30-minute cooldown. This does not promise a memory commit after every response; admitted processing still needs working provider access.
 
+If the worker is busy or cooling down, the next eligible pi run can also process deferred sessions from other projects in the same pi home with the same provider and model. This applies to the standard `sessions/--project--/` layout. Only sessions that triggered the hook are eligible outside the current project. A failed or partial run leaves any remaining turns pending.
+
 ## Activate and verify {#verify}
 
 ```sh
