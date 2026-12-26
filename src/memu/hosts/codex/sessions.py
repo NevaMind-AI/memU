@@ -64,6 +64,7 @@ class CodexTranscriptSource(TranscriptSource):
     """
 
     name: ClassVar[str] = "codex"
+    track_cwd_changes: ClassVar[bool] = True
 
     def __init__(self, session_dir: str | Path = SESSION_DIR) -> None:
         self._root = Path(os.path.expanduser(str(session_dir)))
@@ -77,6 +78,20 @@ class CodexTranscriptSource(TranscriptSource):
             return str(UUID(path.stem[-36:]))
         except ValueError:
             return path.stem
+
+    def cwd(self, record: str) -> str | None:
+        """Only session and turn metadata establish the project for subsequent messages."""
+        if '"cwd"' not in record:
+            return None
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(entry, dict) or entry.get("type") not in ("session_meta", "turn_context"):
+            return None
+        payload = entry.get("payload")
+        cwd = payload.get("cwd") if isinstance(payload, dict) else None
+        return cwd if isinstance(cwd, str) and cwd.strip() else None
 
     def sanitize(self, path: Path, record: str) -> str:
         """Remove known runtime metadata without projecting the response item."""

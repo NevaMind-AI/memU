@@ -356,6 +356,58 @@ def test_codex_sanitize_filters_known_private_fields_and_keeps_unknown_ones(tmp_
     assert source.sanitize(tmp_path / "session.jsonl", "[]") == "[]"
 
 
+def test_codex_standalone_project_context_survives_incremental_reads(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    session = root / "rollout.jsonl"
+    source = CodexTranscriptSource(root)
+    manifest, pending, out = tmp_path / "manifest.json", tmp_path / "pending.json", tmp_path / "out"
+
+    def check_turn(records: list[str], cwd: str, lines: int) -> None:
+        with session.open("a", encoding="utf-8") as stream:
+            stream.write("\n".join(records) + "\n")
+        assert prepare_transcripts(source, out, manifest, 10, pending, coalesce_small_sessions=True) == 1
+        for name in ("1.jsonl", "1_full.jsonl"):
+            text = (out / name).read_text(encoding="utf-8")
+            marker, message = [json.loads(line) for line in text.splitlines()]
+            assert marker["memu_boundary"] == "session_start"
+            assert marker["cwd"] == cwd
+            assert message == json.loads(records[-1])
+            assert "private" not in text
+        assert json.loads(pending.read_text(encoding="utf-8"))[session.name]["lines"] == lines
+        pending.replace(manifest)
+        assert prepare_transcripts(source, out, manifest, 10, pending) == 0
+
+    meta = _line({"type": "session_meta", "payload": {"cwd": "/work/shop", "instructions": "private"}})
+    injected = _codex_user("<environment_context>private</environment_context>")
+    check_turn([meta, injected, _codex_user("Use pnpm for this project only.")], "/work/shop", 3)
+    check_turn([_codex_user("Keep using it here.")], "/work/shop", 4)
+    context = _line({"type": "turn_context", "payload": {"cwd": "/work/blog"}})
+    check_turn([context, _codex_user("Use npm here.")], "/work/blog", 6)
+
+
+def test_codex_directory_change_keeps_each_turn_in_its_project(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    records = [
+        _line({"type": "session_meta", "payload": {"cwd": "/work/shop"}}),
+        _codex_user("Use pnpm here."),
+        _line({"type": "turn_context", "payload": {"cwd": "/work/blog"}}),
+        _codex_user("Use npm here."),
+    ]
+    (root / "rollout.jsonl").write_text("\n".join(records) + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    count = prepare_transcripts(CodexTranscriptSource(root), out, tmp_path / "manifest", 10, tmp_path / "pending")
+    assert count == 2
+    for idx, cwd in enumerate(("/work/shop", "/work/blog"), 1):
+        for suffix in (".jsonl", "_full.jsonl"):
+            text = (out / f"{idx}{suffix}").read_text(encoding="utf-8")
+            marker, message = [json.loads(line) for line in text.splitlines()]
+            assert marker["memu_boundary"] == "window_start"
+            assert marker["cwd"] == cwd
+            assert message == json.loads(records[2 * idx - 1])
+
+
 def test_codex_prepare_sanitizes_output_without_changing_cursor(tmp_path: pathlib.Path) -> None:
     session = tmp_path / "rollout-2026-09-01T12-00-00-session-id.jsonl"
     metadata = {"turn_id": "private-turn"}
