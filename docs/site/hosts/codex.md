@@ -16,6 +16,8 @@ An empty result still returns completion metadata. A failed retrieval logs the e
 
 The second submit hook starts detached background memorization, subject to admission checks, a workspace lock and cooldown. It processes conversation history independently of retrieval; the prompt being answered is not guaranteed to be saved or searchable immediately. User-managed legacy schedules should be checked to avoid duplicate processing.
 
+When Codex moves a tracked conversation from `sessions/YYYY/MM/DD/` to `archived_sessions/`, memU continues from the same saved position. The next run can pick up pending turns during archiving, and restoring the chat does not replay committed turns. Archived chats without a saved position are left alone.
+
 ## Activate and verify {#verify}
 
 ```sh
