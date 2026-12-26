@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_message_envelope
@@ -53,6 +54,54 @@ _RECORD_PRIVATE_FIELDS = frozenset({
 _MESSAGE_PRIVATE_FIELDS = frozenset({"id", "model", "stop_details", "stop_reason", "usage"})
 
 
+def _remember_questions(content: list[Any], pending: dict[str, list[str]]) -> None:
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("name") != "AskUserQuestion":
+            continue
+        call_id, payload = block.get("id"), block.get("input")
+        questions = payload.get("questions") if isinstance(payload, dict) else None
+        if isinstance(call_id, str) and call_id.strip() and isinstance(questions, list):
+            pending[call_id] = [
+                q["question"]
+                for q in questions
+                if isinstance(q, dict) and isinstance(q.get("question"), str) and q["question"].strip()
+            ]
+
+
+def _include_answers(entry: dict[str, Any], pending: dict[str, list[str]]) -> bool:
+    """Match structured answers to the original AskUserQuestion call within this file."""
+    message = entry.get("message")
+    if not isinstance(message, dict) or entry.get("isMeta") or entry.get("isCompactSummary"):
+        return False
+    content = message.get("content")
+    if not isinstance(content, list) or message.get("role") != entry.get("type"):
+        return False
+    if entry.get("type") == "assistant":
+        _remember_questions(content, pending)
+        return False
+    if entry.get("type") != "user":
+        return False
+
+    result = entry.get("toolUseResult")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    for idx, block in enumerate(content):
+        if not isinstance(block, dict) or block.get("type") != "tool_result":
+            continue
+        tool_id = block.get("tool_use_id")
+        questions = pending.pop(tool_id, []) if isinstance(tool_id, str) else []
+        if block.get("is_error") or not isinstance(answers, dict):
+            continue
+        pairs = [
+            f"Question: {q}\nUser answer: {answers[q]}"
+            for q in questions
+            if isinstance(answers.get(q), str) and answers[q].strip()
+        ]
+        if pairs:
+            content.insert(idx, {"type": "text", "text": "\n".join(pairs), "_memu_answer": True})
+            return True
+    return False
+
+
 def _extract_compact_summary(entry: dict[object, object]) -> str | None:
     if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
         return ""
@@ -78,7 +127,8 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
     ``text`` block wins. ``text`` (or a plain-string user message) is a
     conversation turn; ``tool_use`` and ``tool_result`` are the tool record and
     its output — Claude Code logs the result as a *user*-typed record, so the
-    role alone cannot classify. Everything else — ``thinking`` blocks,
+    role alone cannot classify. Matched AskUserQuestion answers also carry
+    the user's selections as text for the memory job. Everything else — ``thinking`` blocks,
     meta-injected user records (``isMeta``), and the non-message types
     (``queue-operation``, ``attachment``, ``system``, ``pr-link``,
     ``last-prompt``, ``summary``) — is noise the mining jobs should never see.
@@ -111,6 +161,20 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
         parts = path.relative_to(self.root()).parts
         return parts[1] if len(parts) > 2 else path.stem
 
+    def _iter_jsonl_records(self, path: Path) -> Iterator[str]:
+        # Read through the committed prefix too: a user can answer after the last
+        # prepare. Keep one record per source line so existing cursors stay valid.
+        pending: dict[str, list[str]] = {}
+        for record in super()._iter_jsonl_records(path):
+            if "AskUserQuestion" in record or (pending and "tool_result" in record):
+                try:
+                    entry = json.loads(record)
+                except json.JSONDecodeError:
+                    entry = None
+                if isinstance(entry, dict) and _include_answers(entry, pending):
+                    record = json.dumps(entry, ensure_ascii=False)
+            yield record
+
     def classify(self, record: str) -> RecordKind:
         return classify_claude_record(record)
 
@@ -138,6 +202,19 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
         return json.dumps(entry, ensure_ascii=False) if changed else record
 
     def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        # The skill transcript already contains the tool result.
+        if '"_memu_answer"' in clean:
+            entry = json.loads(clean)
+            message = entry.get("message") if isinstance(entry, dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                return project_message_envelope(clean, track)
+            for idx, block in enumerate(content):
+                if isinstance(block, dict) and block.pop("_memu_answer", False):
+                    if track == "skill":
+                        content.pop(idx)
+                    break
+            clean = json.dumps(entry, ensure_ascii=False)
         return project_message_envelope(clean, track)
 
     def compaction_summary(self, record: str) -> str | None:
