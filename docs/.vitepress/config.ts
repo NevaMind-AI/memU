@@ -18,6 +18,7 @@ export default defineConfig({
           { text: 'Config', link: '/reference/configuration' },
           { text: 'Changelog', link: '/guide/changelog' },
           { text: 'Contribute', link: '/development/documentation' },
+          { text: 'memu.pro', link: 'https://memu.pro/' },
         ],
         sidebar: [
           { text: 'Start here', items: [
@@ -55,6 +56,7 @@ export default defineConfig({
           { text: '配置', link: '/zh/reference/configuration' },
           { text: '更新日志', link: '/zh/guide/changelog' },
           { text: '参与贡献', link: '/zh/development/documentation' },
+          { text: '官网', link: 'https://memu.pro/' },
         ],
         sidebar: [
           { text: '开始使用', items: [
