@@ -5,8 +5,8 @@ duplicating the constants in two scripts under a ``# Must match prepare_jobs.py`
 comment — a comment is not a mechanism. One object, one source of truth.
 
 The workspace separates:
-- **Shared read mirror** (``~/.memu/{memory,skill}``): read-only cache of the
-  durable store shared across all host adapters.
+- **Shared read mirror**: hosts using the same local database share its
+  ``~/.memu/mirrors/<store>/{memory,skill}`` cache.
 - **Run write workspaces** (``~/.memu/runs/run-<id>/``): isolated per-run
   staging trees holding session slices, jobs, uncommitted edits, and resource logs.
 - **Host-scoped persistent state** (``~/.memu/hosts/<host>/`` or ``~/.memu``
@@ -16,6 +16,7 @@ The workspace separates:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from memu.env import env, memory_mode
+
 BASE_DIR = "~/.memu"
 MIRROR_DIR_ENV = "MEMU_MIRROR_DIR"
 RUNS_DIR_ENV = "MEMU_RUNS_DIR"
@@ -33,6 +36,31 @@ TRACK_DIRS: dict[str, str] = {"memory": "memory", "skill": "skill"}
 """RecallFile ``track`` -> the subdirectory its files are mirrored into."""
 
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
+def database_mirror_root(root: Path) -> Path:
+    """Keep prepare, retrieval, pruning and commit on the same store-specific mirror."""
+    if memory_mode() != "local":
+        return root
+    db = env("MEMU_DB")
+    if not db or db in {":memory:", "inmemory", "sqlite://", "sqlite:///:memory:"}:
+        return root
+    if db.startswith(("postgres://", "postgresql://")):
+        from sqlalchemy.engine import make_url
+
+        url = make_url(db).set(drivername="postgresql").difference_update_query(["password"])
+        identity = url.render_as_string(hide_password=True)
+    else:
+        # Bare paths expand ~ in database_config. SQLAlchemy URLs do not.
+        path = db.removeprefix("sqlite:///") if db.startswith("sqlite:///") else str(Path(db).expanduser())
+        path, _, options = path.partition("?")
+        # URI filenames can select a different store from a literal "file:" path.
+        if path.startswith("file:") and options:
+            identity = "sqlite-uri:" + os.path.join(os.getcwd(), path.removeprefix("file:")) + "?" + options
+        else:
+            identity = "sqlite:" + os.path.normcase(os.path.realpath(os.path.abspath(path)))
+    key = hashlib.sha256(os.fsencode(identity)).hexdigest()[:24]
+    return root / "mirrors" / key
 
 
 def validate_run_id(run_id: str) -> str:
@@ -145,8 +173,8 @@ class Layout:
         )
 
     @property
-    def resolved_mirror_base(self) -> Path:
-        """Shared read-only mirror root (``~/.memu`` in default multi-host installs)."""
+    def _workspace_root(self) -> Path:
+        """Keep existing run workspaces discoverable when the mirror moves."""
         if self.mirror_base is not None:
             return self.mirror_base
         if override := os.environ.get(MIRROR_DIR_ENV, "").strip():
@@ -156,13 +184,18 @@ class Layout:
         return self.base
 
     @property
+    def resolved_mirror_base(self) -> Path:
+        """Shared read-only mirror for the configured store."""
+        return database_mirror_root(self._workspace_root)
+
+    @property
     def resolved_runs_base(self) -> Path:
         """Root directory holding ``run-<id>`` write workspaces."""
         if self.runs_base is not None:
             return self.runs_base
         if override := os.environ.get(RUNS_DIR_ENV, "").strip():
             return Path(os.path.expanduser(override))
-        return self.resolved_mirror_base / "runs"
+        return self._workspace_root / "runs"
 
     @property
     def mirror_memory(self) -> Path:
