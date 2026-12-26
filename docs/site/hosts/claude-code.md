@@ -16,6 +16,17 @@ Context fits a budget of 9,500 UTF-16 units, including its prefix and JSON. The 
 
 The background-memory hook also runs on submit. Its detached worker uses admission checks, locking and cooldown; hook registration does not prove processing completed. Keep recording and retrieval on the same backend and review user-managed historical schedules for duplicates.
 
+## Legacy Windows tasks {#windows-schedules}
+
+Run `memu-claude-code schedule status` to check for legacy Claude Code tasks without changing them. Use the original `--base-dir <directory>` with both commands if you changed the default directory.
+
+- Exit 0 means `absent`. No tasks remain to remove.
+- Exit 3 means `registered`. Run `memu-claude-code schedule uninstall` to remove the tasks. It verifies `absent` before deleting the generated files and keeps `bridge.log`.
+- Exit 2 means inspection failed.
+- On exit 1, check `reason` and `errors`. If the reason is `running`, future triggers have been disabled. Wait for the task to finish and retry.
+
+See `memu-claude-code docs uninstall` for the full procedure.
+
 ## Activate and verify {#verify}
 
 ```sh
