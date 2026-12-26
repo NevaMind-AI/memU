@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ class _ProjectedItem:
     memory_line: str | None
     skill_line: str | None
     timestamp: str | None
+    record_timestamp: str | None
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,8 @@ class PreparedWindow:
     cwd: str | None
     prior_memory_lines: tuple[str, ...] = ()
     prior_compaction_summary: str | None = None
+    # Memory line offsets and original turn times are used only while rendering the group.
+    memory_turn_starts: tuple[tuple[int, str | None], ...] = ()
 
     @property
     def is_partial(self) -> bool:
@@ -200,6 +204,7 @@ def _project_delta_items(
                 memory_line=memory_line,
                 skill_line=skill_line,
                 timestamp=last_ts,
+                record_timestamp=stamp,
             )
         )
         pending_compaction = False
@@ -288,7 +293,13 @@ def split_session_windows(
     windows: list[PreparedWindow] = []
     rolling_prior = prior_memory
     for part_idx, chunk in enumerate(slices, start=1):
-        mem_lines = tuple(item.memory_line for item in chunk if item.memory_line is not None)
+        mem_lines: list[str] = []
+        starts: list[tuple[int, str | None]] = []
+        for item in chunk:
+            if item.memory_line is not None:
+                if not mem_lines or item.is_turn_start:
+                    starts.append((len(mem_lines), item.record_timestamp))
+                mem_lines.append(item.memory_line)
         skill_lines = tuple(item.skill_line for item in chunk if item.skill_line is not None)
         is_last = part_idx == total_parts
         end_line = read.total_lines if is_last else chunk[-1].end_line
@@ -304,7 +315,8 @@ def split_session_windows(
                 end_line=end_line,
                 total_source_lines=read.total_lines,
                 base_cursor=base_cursor,
-                memory_lines=mem_lines,
+                memory_lines=tuple(mem_lines),
+                memory_turn_starts=tuple(starts),
                 skill_lines=skill_lines,
                 last_timestamp=chunk_ts,
                 cwd=session_cwd,
@@ -313,7 +325,7 @@ def split_session_windows(
             )
         )
         if mem_lines:
-            rolling_prior = mem_lines[-3:]
+            rolling_prior = tuple(mem_lines[-3:])
     return windows, fallback_ts
 
 
@@ -422,7 +434,55 @@ def _window_boundary_marker(window: PreparedWindow, *, idx: int, total: int, is_
     return None
 
 
-def _render_group(group: list[PreparedWindow], *, include_prior_context: bool) -> EmittedOutput:
+def _chronological_memory(group: list[PreparedWindow], budget: int | None) -> tuple[str, ...] | None:
+    """Merge complete turns for memory only. Never use session activity as the time of a user request."""
+    turns: list[tuple[datetime, int, int, int]] = []
+    for idx, window in enumerate(group):
+        previous = None
+        starts = window.memory_turn_starts
+        if window.memory_lines and not starts:
+            return None
+        for pos, (start, stamp) in enumerate(starts):
+            try:
+                when = datetime.fromisoformat(stamp or "")
+            except ValueError:
+                return None
+            if when.tzinfo is None or (previous is not None and when < previous):
+                return None
+            previous = when
+            end = starts[pos + 1][0] if pos + 1 < len(starts) else len(window.memory_lines)
+            turns.append((when, idx, start, end))
+
+    ordered = sorted(turns, key=lambda turn: turn[0])
+    if ordered == turns:
+        return None
+
+    lines: list[str] = []
+    active = None
+    for _, idx, start, end in ordered:
+        window = group[idx]
+        if idx != active:
+            # A resumed segment keeps its original identity, including its workspace.
+            lines.append(
+                build_session_boundary(
+                    boundary="session_start",
+                    segment=f"{idx + 1}/{len(group)}",
+                    key=window.key,
+                    session_id=window.session_id,
+                    cwd=window.cwd,
+                )
+            )
+            active = idx
+        lines.extend(window.memory_lines[start:end])
+    result = tuple(lines)
+    if budget is not None and _lines_bytes(result) > budget:
+        return None
+    return result
+
+
+def _render_group(
+    group: list[PreparedWindow], *, include_prior_context: bool, memory_budget_bytes: int | None
+) -> EmittedOutput:
     mem_out: list[str] = []
     skill_out: list[str] = []
     prior_parts: list[str] = []
@@ -450,8 +510,9 @@ def _render_group(group: list[PreparedWindow], *, include_prior_context: bool) -
         mem_out.extend(window.memory_lines)
         skill_out.extend(window.skill_lines)
 
+    ordered = _chronological_memory(group, memory_budget_bytes) if is_coalesced else None
     return EmittedOutput(
-        memory_lines=tuple(mem_out),
+        memory_lines=ordered or tuple(mem_out),
         skill_lines=tuple(skill_out),
         segments=tuple(group),
         prior_context="\n".join(prior_parts) if prior_parts else None,
@@ -506,7 +567,10 @@ def plan_outputs(
             selected_newest_first.pop()
         groups = _build_groups(selected_newest_first)
 
-    return [_render_group(group, include_prior_context=include_prior_context) for group in groups]
+    return [
+        _render_group(group, include_prior_context=include_prior_context, memory_budget_bytes=memory_budget_bytes)
+        for group in groups
+    ]
 
 
 def serialize_windows_metadata(outputs: list[EmittedOutput]) -> str:
