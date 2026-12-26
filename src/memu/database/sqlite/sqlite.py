@@ -8,7 +8,6 @@ from contextlib import contextmanager
 from typing import Any
 
 from pydantic import BaseModel
-from sqlmodel import SQLModel
 
 from memu.database.interfaces import Database
 from memu.database.models import (
@@ -125,8 +124,7 @@ class SQLiteStore(Database):
 
     def _create_tables(self) -> None:
         """Create SQLite tables if they don't exist."""
-        SQLModel.metadata.create_all(self._sessions.engine)
-        # Also create tables from our custom metadata
+        # The process-wide SQLModel metadata may belong to the host application.
         self._sqla_models.Base.metadata.create_all(self._sessions.engine)
         logger.debug("SQLite tables created/verified")
 
