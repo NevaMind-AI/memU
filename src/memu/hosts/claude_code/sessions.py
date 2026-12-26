@@ -17,8 +17,9 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_message_envelope
+from memu.hosts.claude_code.branches import BranchHistory
 from memu.hosts.claude_records import classify_claude_record
 
 SESSION_DIR = "~/.claude/projects"
@@ -91,6 +92,16 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
 
     def root(self) -> Path:
         return self._root
+
+    def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
+        start = previous.get("lines", 0) if previous else 0
+        if not isinstance(start, int) or start < 0:
+            start = 0
+        history = BranchHistory()
+        records = history.observe(self._iter_jsonl_records(path))
+        prior_indices: list[int] = []
+        read = self._read_incremental_records(path, start, records, prior_indices=prior_indices)
+        return history.active_branch(read, prior_indices)
 
     def session_id(self, path: Path) -> str:
         """The session that *owns* this transcript, which is not always its name.
