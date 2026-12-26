@@ -10,7 +10,28 @@ from memu.app.memorize.lifecycle import MemorizeWorkspace, commit_memorize
 from memu.hosts.bridging import Layout, pipeline
 from memu.hosts.bridging.instructions import prepare_instruction_jobs
 from memu.hosts.bridging.manifest import snapshot_tracked
-from memu.hosts.bridging.recall_files import read_recall_file
+from memu.hosts.bridging.recall_files import read_recall_file, recall_file_path, write_recall_file
+
+
+def test_mirror_filename_budget_includes_extension(tmp_path: Path) -> None:
+    name = "a" * 252
+    assert recall_file_path(tmp_path, "memory", name).name == f"{name}.md"
+
+
+@pytest.mark.parametrize("name", ["a" * 253, "记" * 85], ids=["ascii", "multibyte"])
+def test_long_mirror_names_round_trip_and_clear_independently(tmp_path: Path, name: str) -> None:
+    record = {"name": name, "description": "long name", "content": "first", "track": "memory"}
+    path = recall_file_path(tmp_path, "memory", name)
+    assert len(path.name.encode("utf-8")) <= 255
+    assert path.suffix == ".md"
+    assert recall_file_path(tmp_path, "memory", path.stem) != path
+    assert write_recall_file(tmp_path, "memory", record) == path
+    other = write_recall_file(tmp_path, "memory", {**record, "name": name + "b", "content": "second"})
+    assert other is not None and other != path
+    assert read_recall_file(path, "memory") == record
+    assert write_recall_file(tmp_path, "memory", {**record, "content": ""}) is None
+    assert not path.exists()
+    assert read_recall_file(other, "memory")["content"] == "second"
 
 
 @pytest.mark.parametrize("body", ["", " \n\t"])

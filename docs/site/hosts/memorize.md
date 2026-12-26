@@ -58,6 +58,8 @@ Skill jobs record resource paths for verification before commit. Cloud does not 
 
 `prepare` gives each memory job an index of up to 200 entries from the shared mirror. Entries include the path, name, character count, optional `updated_at`, and description. The agent reads file contents on demand. No extra index file appears in `memory/`.
 
+If the mirror filename including `.md` exceeds 255 UTF-8 bytes, memU uses a shorter filename based on a SHA-256 hash. The original name stays in the Markdown frontmatter and the store. Keep the frontmatter `name` when editing the file.
+
 1. **Read before editing.** Names and descriptions help locate candidates. For a related file under about 1,200 characters, the agent reads the full text before deciding whether to update it. Near that size or for a different subject, it creates a sibling file to keep each file under about 1,500 characters.
 2. **Split by topic.** When a long conversation covers several independently searchable topics or corrections, the agent creates 2–4 files with a shared prefix. Names use lowercase ASCII kebab-case, such as `proj-shop-build` and `proj-shop-deploy`. Avoid catch-all names like `misc` or `notes`.
 3. **Keep the decision and its scope.** Write the `description` and body in the conversation's primary language. Record what the user chose, where it applies, and which earlier claim a correction replaces. Use short paragraphs or single-line facts and avoid Markdown tables in memory files.
