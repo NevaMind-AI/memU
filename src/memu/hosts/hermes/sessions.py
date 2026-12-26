@@ -17,9 +17,8 @@ session row plays the role a session *file* plays elsewhere, and each message ro
 is serialized to one JSON record so :meth:`classify` still sees one record at a
 time.
 
-The line-count cursor stays sound: messages are append-only per session, and
-sessions are discovered most-recently-active first, so the scan's early stop at
-the first unchanged session cannot hide newer content.
+Hermes can reinsert protected messages when compacting a session in place.
+Keep one record per database row so these copies never shift the line cursor.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_hermes_record
@@ -69,6 +68,92 @@ def state_db_path() -> Path:
 _MESSAGE_ROLES = ("user", "assistant")
 
 _ROW_COLUMNS = ("role", "content", "tool_call_id", "tool_calls", "tool_name", "timestamp")
+
+
+_SUMMARY_START = "[CONTEXT COMPACTION — REFERENCE ONLY]"
+_SUMMARY_END = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
+_PRIOR_START = "[PRIOR CONTEXT — for reference only; not a new message]\n"
+_PRIOR_END = "\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n"
+
+
+def _without_handoff(content: str) -> str | None:
+    """Return the real text attached to a Hermes handoff, or None for ordinary messages."""
+    prior = ""
+    if content.startswith(_PRIOR_START):
+        prior, _, content = content.removeprefix(_PRIOR_START).partition(_PRIOR_END)
+    if not content.startswith(_SUMMARY_START):
+        return None
+    _, end, following = content.partition(_SUMMARY_END)
+    if not end:
+        return None
+    return "\n\n".join(part for part in (prior, following.strip()) if part)
+
+
+def _payload(row: tuple[Any, ...]) -> tuple[Any, ...]:
+    # Resuming a session strips outer whitespace from stored text.
+    _, role, content, *tools, _ = row
+    return role, content.strip() if isinstance(content, str) else content, *tools
+
+
+def _same_batch(left: tuple[Any, ...], right: tuple[Any, ...]) -> bool:
+    # Hermes _insert_message_rows advances its fallback timestamp by one
+    # microsecond for each live message that has no saved timestamp.
+    stamp = left[-1]
+    return isinstance(stamp, (float, int)) and right[-1] in (stamp, stamp + 1e-6)
+
+
+def _restamped_copies(rows: list[tuple[Any, ...]], summary: int) -> set[int]:
+    """Verify the protected prefix and suffix on either side of the handoff."""
+    start = end = summary
+    while start and _same_batch(rows[start - 1], rows[start]):
+        start -= 1
+    while end + 1 < len(rows) and _same_batch(rows[end], rows[end + 1]):
+        end += 1
+
+    copies: set[int] = set()
+    for original, copied in enumerate(range(start, summary)):
+        if original >= start or not rows[original][0] or _payload(rows[original]) != _payload(rows[copied]):
+            break
+        copies.add(copied)
+
+    # The same insert can contain an unsaved new request. Match a complete
+    # archived suffix, never a lone repeated phrase or the entire batch by time.
+    tail = summary + 1
+    for length in range(min(start, end - summary), 1, -1):
+        if all(
+            rows[start - length + i][0] and _payload(rows[start - length + i]) == _payload(rows[tail + i])
+            for i in range(length)
+        ):
+            copies.update(range(tail, tail + length))
+            break
+    return copies
+
+
+def _session_records(rows: list[tuple[Any, ...]]) -> list[str]:
+    """Preserve originals and physical offsets even on a first scan after compaction."""
+    archived: set[tuple[Any, ...]] = set()
+    copies: set[int] = set()
+    records: list[str] = []
+    for index, row in enumerate(rows):
+        compacted, role, content, *_, stamp = row
+        if archived and role in _MESSAGE_ROLES and isinstance(content, str):
+            remaining = _without_handoff(content)
+            if remaining is not None:
+                copies.update(_restamped_copies(rows, index))
+                if not remaining:
+                    copies.add(index)
+                row = (compacted, role, remaining, *row[3:])
+
+        message = (stamp, *_payload(row))
+        if stamp is not None and message in archived:
+            copies.add(index)
+        if compacted:
+            archived.add(message)
+        record = {key: value for key, value in zip(_ROW_COLUMNS, row[1:], strict=True) if value is not None}
+        records.append(json.dumps(record, ensure_ascii=False))
+    for index in copies:
+        records[index] = "{}"
+    return records
 
 
 class HermesTranscriptSource(TranscriptSource):
@@ -125,17 +210,13 @@ class HermesTranscriptSource(TranscriptSource):
     def read_records(self, path: Path) -> list[str]:
         """One session's message rows, in insertion order, as JSON lines."""
         with self._connect() as conn:
+            columns = {info[1] for info in conn.execute("PRAGMA table_info(messages)")}
+            compacted = "compacted" if "compacted" in columns else "0"
             rows = conn.execute(
-                f"SELECT {', '.join(_ROW_COLUMNS)} FROM messages WHERE session_id = ? ORDER BY id",  # noqa: S608
+                f"SELECT {compacted}, {', '.join(_ROW_COLUMNS)} FROM messages WHERE session_id = ? ORDER BY id",  # noqa: S608
                 (path.name,),
             ).fetchall()
-        return [
-            json.dumps(
-                {column: value for column, value in zip(_ROW_COLUMNS, row, strict=True) if value is not None},
-                ensure_ascii=False,
-            )
-            for row in rows
-        ]
+        return _session_records(rows)
 
     def classify(self, record: str) -> RecordKind:
         try:
