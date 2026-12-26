@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 import time
@@ -28,6 +29,8 @@ from memu import events
 from memu.env import LONG_QUERY_CHARS, QueryKind, build_agentic_memory_backend_from_env, retrieval_min_score
 from memu.hosts.bridging.layout import BASE_DIR, MIRROR_DIR_ENV, TRACK_DIRS
 from memu.hosts.bridging.recall_files import write_recall_file
+
+logger = logging.getLogger(__name__)
 
 CONTEXT_PREFIX = (
     "memU retrieval completed successfully. Score filtering is not a semantic relevance judgment; "
@@ -89,6 +92,18 @@ def _mirror_base() -> Path:
     return Path(os.path.expanduser(BASE_DIR))
 
 
+def _mirror_source(base: Path, file: dict[str, Any]) -> Path | None:
+    """A mirror is optional for retrieval. Prepare and commit still require successful writes."""
+    subdir = TRACK_DIRS.get(file.get("track") or "")
+    if subdir is None or not file.get("name"):
+        return None
+    try:
+        return write_recall_file(base, subdir, file)
+    except OSError as exc:
+        logger.warning("Could not refresh %s mirror during retrieval (%s)", subdir, type(exc).__name__)
+        return None
+
+
 def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     """Join matched text with source details so each hit is self-contained.
 
@@ -103,8 +118,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     files = result.get("files", [])
     for file in files:
         source = {key: file[key] for key in ("description", "track", "created_at", "updated_at") if key in file}
-        subdir = TRACK_DIRS.get(file.get("track") or "")
-        if subdir is not None and file.get("name") and (path := write_recall_file(base, subdir, file)) is not None:
+        if (path := _mirror_source(base, file)) is not None:
             source["path"] = str(path)
         elif "content" in file:
             source["content"] = file["content"]
