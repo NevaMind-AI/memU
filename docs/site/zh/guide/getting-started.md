@@ -2,17 +2,19 @@
 
 memU 在 Agent 会话之间共享记忆和可复用技能。可以让 Agent 帮你安装，也可以自己运行命令，**选一种即可**。
 
+**先核对版本：** 下文七个宿主的安装命令面向 0.11.0。当前[稳定版](changelog.md) 0.10.0 没有 `memu-pi`，也没有宿主顶层的 `install` / `uninstall`。使用稳定版时，请先看宿主命令的 `--help`，按 `docs install` 或 `docs uninstall` 打印的指南操作。从 Cola 或 generic 升级前，先[用旧版清理集成](../hosts/index.md#legacy-adapters)。
+
 ## 让 Agent 帮你安装
 
 将下面这段话发给你正在使用的 Agent：
 
 > 请阅读 [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md)，使用 uv 安装或升级 memu-cli，并按照当前宿主的指南完成配置和安装。
 
-按 Agent 提示提供 Cloud API key 或 Local 模型配置即可。Cloud / Local 决定记忆存在哪里，两种安装方式都支持。
+请先授权修改宿主设置和后台处理会话历史。Agent 在 0.11.0 中按 `docs install` 打印的包内指南执行 `install --non-interactive`。缺少凭据时，请自己运行交互安装命令，**只在本机终端输入密钥，不要发到聊天中**。
 
 ## 自己运行命令
 
-按下面四步操作。支持直接安装的宿主运行 `install`；其他宿主的指南入口见[宿主接入](../hosts/index.md)。
+全程使用对应宿主的命令。例如稳定版的 Codex 用户完成第 1 步后，运行 `memu-codex docs install` 并按输出的指南操作，**无需执行第 2–4 步**。
 
 ## 1. 安装软件包
 
@@ -24,11 +26,11 @@ uv tool install memu-cli
 
 uv 会选择兼容的 Python 版本，并在需要时自动下载，无需自己安装和管理系统 Python。安装后若找不到命令，运行 `uv tool update-shell`，再重新打开终端。以后升级使用 `uv tool upgrade memu-cli`。
 
-软件包包含 `memu` 及各宿主命令，例如：
+上面的命令默认安装稳定版。若要在 0.11.0 发布前试用，请改用明确选定的[预发布版](https://github.com/NevaMind-AI/memU/releases)。检查已装版本和可用命令：
 
 ```sh
+uv tool list
 memu-codex --help
-memu-pi --help
 ```
 
 ## 2. 选择后端
@@ -54,12 +56,13 @@ memu-pi --help
 | Claude Code | `memu-claude-code install` |
 | pi | `memu-pi install` |
 | Hermes | `memu-hermes install` |
+| Cursor | `memu-cursor install` |
+| OpenClaw | `memu-openclaw install` |
+| WorkBuddy | `memu-workbuddy install` |
 
-按终端提示选择后端并填入配置，安装器会保存设置；已有配置会复用。安装报错时按诊断处理。
+按终端提示配置共享后端，已有配置会复用。安装报错时先停下，查看诊断。
 
-安装成功后，pi 运行 `/reload` 或开启新会话；Claude Code 和 Hermes 开启新会话。Hermes 提示重启时，重启正在运行的 Hermes 进程。
-
-其他 Agent 的安装入口见[宿主接入](../hosts/index.md)。
+Codex 再发一条消息。Claude Code、Cursor、WorkBuddy 和 Hermes 开启新会话；按提示重启 Hermes 进程。pi 执行 `/reload` 或开启新会话。OpenClaw 执行 `openclaw gateway restart`。按[宿主指南](../hosts/index.md)核查历史调度，避免重复处理会话。
 
 ## 4. 验证连接
 
@@ -80,6 +83,4 @@ memu-pi retrieve "这个项目有什么需要记住的？"
 memu-pi uninstall
 ```
 
-Codex、Claude Code、Hermes 分别使用 `memu-codex uninstall`、`memu-claude-code uninstall`、`memu-hermes uninstall`。卸载完成后，按终端提示重载或重启所用的 Agent。
-
-这些命令移除宿主集成，保留共享配置和记忆数据。其他宿主见[宿主接入](../hosts/index.md)。
+使用同一 profile 和[宿主命令](../hosts/index.md)。先看 `<binary> docs uninstall` 中的历史清理和重启步骤。`uninstall` 移除集成，保留共享配置和记忆数据。其他宿主或任务仍依赖 CLI 时请保留它。

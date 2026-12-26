@@ -14,13 +14,15 @@
 
 想让自己常用的 Coding Agent 也用上 memU？欢迎贡献新的宿主适配器，PR is welcome！开始前可以参考[贡献指南](https://github.com/XnneHangLab-Mirror/memU/blob/main/CONTRIBUTING.md)。
 
+<span id="legacy-adapters"></span>
+
 ## 从 Cola 或 generic 升级
 
 Cola、generic 适配器及 `memu-cola` / `memu-agent` 命令已移除。升级前，用旧版安装打印对应的 `memu-cola docs uninstall` 或 `memu-agent docs uninstall` 指南并执行。只移除确认归属该集成的调度、检索指令和技能；保留用户编辑、共享记忆、配置及其他宿主需要的工具。包升级不会自动清理这些集成，遗留任务和指令会调用已不存在的命令。如果已经升级，请先恢复之前的包版本完成清理。
 
 ## 安装与卸载
 
-Codex、Claude Code、pi 和 Hermes 直接运行对应命令：
+以下命令面向 **0.11.0**。稳定版 0.10.0 没有这些顶层命令，也不支持 pi。先按[快速开始](../guide/getting-started.md)核对版本。
 
 | 宿主 | 安装 | 卸载 |
 | --- | --- | --- |
@@ -28,17 +30,13 @@ Codex、Claude Code、pi 和 Hermes 直接运行对应命令：
 | Claude Code | `memu-claude-code install` | `memu-claude-code uninstall` |
 | pi | `memu-pi install` | `memu-pi uninstall` |
 | Hermes | `memu-hermes install` | `memu-hermes uninstall` |
+| Cursor | `memu-cursor install` | `memu-cursor uninstall` |
+| OpenClaw | `memu-openclaw install` | `memu-openclaw uninstall` |
+| WorkBuddy | `memu-workbuddy install` | `memu-workbuddy uninstall` |
 
-安装器处理后端配置和宿主接入；卸载保留配置和记忆。按终端提示完成操作。
+自己操作时运行 `install`，按提示配置后端和宿主，在本机输入密钥。`uninstall` 保留共享配置和记忆。
 
-其他宿主由 Agent 按指南完成安装，例如 Cursor：
-
-```sh
-memu-cursor docs install
-memu-cursor docs uninstall
-```
-
-`docs install` / `docs uninstall` 只打印操作指南，不会执行安装或卸载。让 Agent 读取并执行指南中的步骤；是否需要定时任务也以指南为准。
+`<binary> docs install` 和 `<binary> docs uninstall` 只打印已装版本的指南，不执行安装或卸载。Agent 按指南执行 `install --non-interactive`，缺少凭据时交给用户在本机终端输入。
 
 ## 检索入口清理保证 {#retrieval-cleanup}
 
@@ -52,11 +50,11 @@ SKILL 安装和刷新会在 `SKILL.md` 旁写入 `.memu-owned.json`，记录宿�
 
 [检索与注入](retrieval.md)对照各宿主的触发/投递方式并解释结果格式，[记忆沉淀与抽取](memorize.md)说明后台会记住或跳过哪些内容，上表各宿主链接说明具体流程。[配置](../reference/configuration.md)介绍共享 TOML、查询提取和分数阈值。
 
-Codex 使用异步 submit hook；Claude Code 使用 `asyncRewake`；pi 使用输入扩展和 steer 消息；Hermes 使用 `pre_llm_call` shell hook（默认 `recall_sync = false` 异步下一轮预取）。这些默认链路都不在首轮回答前阻塞等待检索；查询提取默认关闭。Cursor、OpenClaw 和 WorkBuddy 则通过常驻指令要求 Agent 回答前检索。
+Codex 使用异步 submit hook；Claude Code 使用 `asyncRewake`；pi 使用输入扩展和 steer 消息；Hermes 使用 `pre_llm_call` shell hook（默认 `recall_sync = false` 异步下一轮预取）。这些默认链路都不在首轮回答前阻塞等待检索；查询提取默认关闭。Cursor 和 WorkBuddy 使用提示词 hook，OpenClaw 使用插件，三者默认同步检索。
 
 宿主可能使用模型整理记忆或按需提取查询，`MemoryService` 本身仍仅调用 Embedding。写入与检索的生命周期独立，注册成功不能证明记忆处理或上下文投递已经完成。
 
-安装 pi 后执行 `/reload` 或开启新会话；安装 Claude Code hooks 或修改常驻指令后开启新会话。分别验证本地注册和宿主实际执行。能力随宿主、系统和版本变化，已记录的平台限制见[仓库支持矩阵](https://github.com/XnneHangLab-Mirror/memU/blob/main/README.md#agent-support)。
+按[激活步骤](../guide/getting-started.md#_3-按宿主指南安装)加载对应集成。分别验证本地注册和宿主实际执行。能力随宿主、系统和版本变化，已记录的平台限制见[仓库支持矩阵](https://github.com/XnneHangLab-Mirror/memU/blob/main/README.md#agent-support)。
 
 ## 手动检索
 

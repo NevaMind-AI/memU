@@ -38,19 +38,19 @@ Requires Node.js 22.12+ and pnpm 11.15.1. Production build and preview commands 
 
 ## Quick start
 
-memU works with Codex, Claude Code, Cursor, OpenClaw, Hermes, WorkBuddy, and pi. See [Host adapters](#host-adapters-memory-for-desktop-coding-agents).
+The [0.11.0 setup guide](docs/site/guide/getting-started.md) covers Codex, Claude Code, Cursor, OpenClaw, Hermes, WorkBuddy and pi. **PyPI stable 0.10.0** has no `memu-pi` or top-level host `install` / `uninstall` commands. Check `<binary> --help` and follow the installed version's `docs install` or `docs uninstall` guide. [Using Cola or generic? Clean up before upgrading.](#upgrading-from-cola-or-generic)
 
-**Cross-device · Free · Unlimited · [View online](https://memu.so)**
+**Ask your agent** to set up the current host:
 
-Get your API key from [memu.so](https://memu.so), then send this message to your agent:
+> Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md) and follow the packaged guide to install memU for this host. Let me enter any credentials locally.
 
-> Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md), follow its instructions to install and configure memU, API Key is memu_•••••••••(get Api Key from memu.so).
+**Or install it yourself.** `uv tool install memu-cli` selects stable by default. With 0.11.0, run your [host's interactive installer](docs/site/hosts/index.md), e.g. `memu-codex install`. Choose Cloud ([memu.so](https://memu.so)) or [Local](#self-hosted). Enter keys only in your terminal, never in chat.
 
 ## Agent support
 
 This matrix lists the currently tested memU integrations by operating system.
 
-- **Memorize** — capture useful session knowledge through a scheduled background task and turn it into reusable memory.
+- **Memorize** — capture useful session knowledge in the background and turn it into reusable memory.
 - **Retrieve** — bring relevant memory into a future task.
 - **⚠️** — supported with an important limitation; see the user note.
 
@@ -96,7 +96,7 @@ Support status reflects the current release and may change as host integrations 
 
 ## Automatic skill extraction
 
-Once the scheduled bridging task is installed, memU can turn useful agent history into reusable Markdown skills automatically.
+With background memorization enabled, memU can turn useful agent history into reusable Markdown skills automatically.
 
 ![How memU turns agent history into reusable skills](assets/skill-extraction.png)
 
@@ -111,11 +111,7 @@ The judgment and synthesis stay inside the agent. `MemoryService` makes no LLM o
 
 ## Self-hosted
 
-**Private · Single-device · Embedding key required**
-
-To run memU locally with your own storage and embedding provider, send this message to your agent:
-
-> Read [https://raw.githubusercontent.com/NevaMind-AI/MemU/main/SKILL.md](https://raw.githubusercontent.com/NevaMind-AI/MemU/main/SKILL.md) and follow it to install memU.
+Choose Local during [setup](#quick-start) and configure SQLite or Postgres and an embedding provider. For offline embeddings, use a [local model service](docs/site/reference/configuration.md#local).
 
 ## Upgrading from Cola or generic
 
@@ -142,36 +138,18 @@ To uninstall memU, send this message to your agent:
 
 > Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md) and follow its instructions to uninstall memU.
 
-By default, uninstalling removes the host integration and tooling while keeping your memory store and `~/.memu/config.env`, so a later reinstall can resume where you left off. Memory is erased only when you explicitly ask for it.
+Host removal preserves shared configuration and memory by default. Check historical schedules separately and keep `memu-cli` while other integrations still need it.
 
 ## Host adapters: memory for desktop coding agents
 
-memU runs as a sidecar to a desktop agent, one binary per host. Each binds two seams:
+In 0.11.0 each [host adapter](docs/site/hosts/index.md) connects two independent flows:
 
-- **record** — a scheduled bridging task slices new session logs into self-contained job files; the agent itself distills them into memory/skill Markdown; `commit` submits whatever the agent left on disk back through `commit_results`.
-- **inject** — a standing instruction in the host's instruction file tells the agent to run `<binary> retrieve` (→ `progressive_retrieve`) before answering.
+- [Background memorization](docs/site/hosts/memorize.md) processes session history into reusable memory and skills.
+- [Retrieval](docs/site/hosts/retrieval.md) delivers relevant context through host hooks, an extension or a plugin. Timing varies by host.
 
-| Host | Binary | Session log it mines | Instruction file it patches |
-| --- | --- | --- | --- |
-| Codex | `memu-codex` | `~/.codex/sessions/**/*.jsonl` | `~/.codex/AGENTS.md` |
-| Claude Code | `memu-claude-code` | `~/.claude/projects/<project>/<session>.jsonl` | `~/.claude/CLAUDE.md` |
-| Cursor (Agent/CLI) | `memu-cursor` | `~/.cursor/projects/<project>/agent-transcripts/**.jsonl` | `./AGENTS.md` (per project) |
-| OpenClaw | `memu-openclaw` | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (SQLite, read-only) + legacy `<agentId>/sessions/*.jsonl` | `~/.openclaw/workspace/AGENTS.md` |
-| Hermes Agent | `memu-hermes` | `~/.hermes/state.db` (SQLite, read-only) | `~/.hermes/SOUL.md` |
-| WorkBuddy | `memu-workbuddy` | `~/.workbuddy/projects/<project>/<session>.jsonl` | `~/.workbuddy/SOUL.md` |
-| pi | `memu-pi` | `~/.pi/agent/sessions/<encoded-cwd>/<session>.jsonl` | `~/.pi/agent/AGENTS.md` |
+Adapters share one backend via `~/.memu/config.toml`. On first access, memU migrates legacy `config.env` when no TOML file exists and keeps the original for rollback. See [Configuration](docs/site/reference/configuration.md#file).
 
-Hosts not listed above are currently unsupported for new installations.
-
-All hosts share one configured memory backend via `~/.memu/config.env` — local
-or MemU Cloud. What one host's sessions taught memU, another host retrieves.
-
-Installation is the one-message setup in [Quick start](#quick-start) or [Self-hosted](#self-hosted). [SKILL.md](SKILL.md) is the routing skill it hands your agent: identify your supported host, install the package, print that host's packaged install guide (`<binary> docs install`), and follow it — configure the memory backend, register the scheduled bridging task, patch the instruction file, each step behind a verify gate — then report which seams (memorization / retrieval) are now active.
-
-Afterwards `<binary> doctor` proves the whole loop resolves: config, selected
-mode, and a live retrieval.
-
-Adding another host means implementing one `TranscriptSource` (where its session logs live, how its records are shaped) plus a `HostSpec`-sized CLI — the pipeline, verbs, and instruction text are shared.
+[SKILL.md](SKILL.md) routes agents to the installed guide's non-interactive command. After setup, [activate your host](docs/site/guide/getting-started.md#_3-follow-the-host-installation-guide) and test both flows in a real session. `<binary> doctor` checks backend access, not host execution.
 
 ## Developer integration
 
@@ -179,9 +157,8 @@ Use `memu memorize` to turn application-owned conversations into memory and skil
 
 ## CLI
 
-With memU Cloud, sign in at [memu.so](https://memu.so) to view your memory files. With a local installation, memory lives in the shared store configured by `MEMU_DB` in `~/.memu/config.env` — typically `~/.memu/memu.sqlite3` for local SQLite, or a Postgres DSN.
+With memU Cloud, sign in at [memu.so](https://memu.so) to view your memory files. With a local installation, memory lives in the configured shared store — typically `~/.memu/memu.sqlite3` for local SQLite, or a Postgres DSN.
 
-Once installed, your agent retrieves relevant memory automatically before answering.
 To retrieve manually, run the adapter for your host:
 
 ```bash

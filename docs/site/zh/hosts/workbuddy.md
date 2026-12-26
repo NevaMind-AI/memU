@@ -2,30 +2,16 @@
 
 ## 触发与查询 {#trigger}
 
-配置后端后，按 `memu-workbuddy docs install` 操作。`memu-workbuddy install-instruction` 将检索流程内联写入 `~/.workbuddy/SOUL.md` 的托管块。WorkBuddy 将这个全局行为文件加载到会话，修改后开启新会话。
-
-指令要求 Agent 回答前检索。Agent 形成聚焦查询，通过普通命令工具执行 `memu-workbuddy retrieve "<query>"`。该流程由指令驱动：memU 不为 WorkBuddy 安装自动逐输入检索 hook，这里也不执行可选的 hook 查询提取器。
+`memu-workbuddy install`（0.11.0）验证 `codebuddy --version`（自定义可执行文件用 `--agent PATH`），在 `~/.workbuddy-ai/settings.json` 或 `~/.workbuddy/settings.json` 中注册 `UserPromptSubmit` 和 `Stop`。检索 hook 使用提示词或其前缀查询。
 
 ## 注入时机 {#injection}
 
-retrieve 完成时，工具输出成为对话上下文。Agent 使用相关摘要，仅在需要时读取返回的来源路径，再继续回答。内容见[共享结果格式](retrieval.md#results)。空结果不应阻止任务。
-
-`SOUL.md` 承载的是检索指令，不是记忆库正文。检索依赖 Agent 在当前会话中遵循指令并执行工具调用。
+`UserPromptSubmit` 默认同步检索，通过 `additionalContext` 为当轮返回命中内容。关闭 `recall_sync` 会跳过这次检索。
 
 ## 迁移与写入 {#recording}
 
-默认路径的指令安装会先安全写入新的 `SOUL.md` 块，再从 `~/.workbuddy/MEMORY.md` 清理可识别的旧 memU 块。用户编写的记忆保持不变。`MEMORY.md` 不是当前的检索指令目标。
-
-独立的 bridging 任务按安装指南配置的计划处理会话历史。它负责写入持久化记忆，不向当前响应注入上下文。写入与检索需共用后端和 Embedding 设置。
+安装器清理 `SOUL.md` 和 `MEMORY.md` 中受管的旧指令。`Stop` 通过 CodeBuddy 触发[后台记忆](memorize.md)。核查 WorkBuddy 中旧的 memU 自动化，避免重复处理。
 
 ## 激活与验证 {#verify}
 
-```sh
-memu-workbuddy doctor
-memu-workbuddy retrieve "已保存的主题"
-memu-workbuddy install-instruction --dry-run
-```
-
-检查 `SOUL.md` 中只有一个托管块，`MEMORY.md` 中不再有旧 memU 块。开启新会话，使用已知记忆主题，观察真实 retrieve 调用。手动成功只能证明后端可访问，不能证明 WorkBuddy 已加载指令或使用结果。
-
-配置见[配置参考](../reference/configuration.md)，完整安装与调度通过 `memu-workbuddy docs install` 查看。
+使用桌面端登录状态，或在本机配置 `CODEBUDDY_API_KEY`。重启 WorkBuddy 或开启新会话。用 `memu-workbuddy doctor` 检查后端连接，用 `memu-workbuddy recall-settings` 查看同步设置。围绕一条已知记忆发消息，分别验证上下文投递和后台处理。按 `memu-workbuddy docs uninstall` 卸载后，重启或开启新会话。
