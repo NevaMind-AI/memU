@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,17 @@ def _mirror_base() -> Path:
     return Path(os.path.expanduser(BASE_DIR))
 
 
+def _project_source(record: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """Normalize local timestamps before host hooks render or log the result."""
+    projected = {key: record[key] for key in keys if key in record}
+    for key in ("created_at", "updated_at"):
+        if key in record:
+            value = record[key]
+            # Match the existing CLI JSON representation; leave cloud strings as-is.
+            projected[key] = str(value) if isinstance(value, datetime) else value
+    return projected
+
+
 def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     """Join matched text with source details so each hit is self-contained.
 
@@ -102,7 +114,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     sources: dict[str, dict[str, Any]] = {}
     files = result.get("files", [])
     for file in files:
-        source = {key: file[key] for key in ("description", "track", "created_at", "updated_at") if key in file}
+        source = _project_source(file, "description", "track")
         subdir = TRACK_DIRS.get(file.get("track") or "")
         if subdir is not None and file.get("name") and (path := write_recall_file(base, subdir, file)) is not None:
             source["path"] = str(path)
@@ -128,7 +140,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
 
     resources = []
     for resource in result.get("resources", []):
-        item = {key: resource[key] for key in ("caption", "score", "created_at", "updated_at") if key in resource}
+        item = _project_source(resource, "caption", "score")
         path = resource.get("url", resource.get("local_path"))
         if path is not None:
             item["path"] = path
