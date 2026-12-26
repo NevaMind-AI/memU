@@ -2,17 +2,19 @@
 
 memU shares memory and reusable skills between agent sessions. Ask your agent to install it, or run the commands yourself. **Choose one approach.**
 
+**Version check:** The seven installers below target 0.11.0. The current [stable release](changelog.md), 0.10.0, has no `memu-pi` or top-level host `install` / `uninstall`. On stable, use your binary's `--help` and follow `docs install` or `docs uninstall` instead. Before upgrading from Cola or generic, [clean up with the previous version](../hosts/index.md#legacy-adapters).
+
 ## Ask your agent to install
 
 Send this message to the agent you use:
 
 > Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md), use uv to install or upgrade memu-cli, and follow the current host's guide to configure and install the integration.
 
-Supply your Cloud API key or Local model settings when prompted. Cloud / Local determines where memory lives; both installation approaches support either option.
+Authorize changes to host settings and background processing of session history. The agent follows the packaged `docs install` guide using `install --non-interactive` on 0.11.0. If credentials are missing, run the interactive installer yourself. **Enter keys only in your terminal, never in chat.**
 
 ## Run the commands yourself
 
-Follow the four steps below. Hosts with a direct installer use `install`; see [Host adapters](../hosts/index.md) for the guide entry points for other hosts.
+Use the binary for your host throughout. For example, on stable, run `memu-codex docs install` and follow the printed guide **instead of steps 2–4**.
 
 ## 1. Install the package
 
@@ -24,11 +26,11 @@ uv tool install memu-cli
 
 uv selects a compatible Python version and automatically downloads it if needed, so you do not need to manage a system Python installation. If the installed commands are not found, run `uv tool update-shell` and reopen your terminal. To upgrade later, run `uv tool upgrade memu-cli`.
 
-The package includes `memu` and the host binaries. For example:
+This installs the stable release. To try 0.11.0 before release, use an explicitly selected [prerelease](https://github.com/NevaMind-AI/memU/releases) instead. Check the installed version and available commands:
 
 ```sh
+uv tool list
 memu-codex --help
-memu-pi --help
 ```
 
 ## 2. Choose a backend
@@ -54,12 +56,13 @@ Run the command for your agent:
 | Claude Code | `memu-claude-code install` |
 | pi | `memu-pi install` |
 | Hermes | `memu-hermes install` |
+| Cursor | `memu-cursor install` |
+| OpenClaw | `memu-openclaw install` |
+| WorkBuddy | `memu-workbuddy install` |
 
-Follow the terminal prompts to choose and configure a backend. The installer saves your settings and reuses existing configuration. If installation fails, follow its diagnostic.
+Follow the terminal prompts. The installer reuses existing settings or configures the shared backend. Stop on errors and check the diagnostic.
 
-After installation, run `/reload` in pi or open a new session. Open a new session in Claude Code and Hermes. Restart running Hermes processes when the installer requests it.
-
-See [Host adapters](../hosts/index.md) for other agents.
+Send a new message in Codex. Open a fresh session in Claude Code, Cursor, WorkBuddy or Hermes; restart Hermes processes if requested. In pi, use `/reload` or a new session. For OpenClaw, run `openclaw gateway restart`. Check the [host guide](../hosts/index.md) for old schedules that could process sessions twice.
 
 ## 4. Verify the connection
 
@@ -80,6 +83,4 @@ Run your host's uninstall command. For pi:
 memu-pi uninstall
 ```
 
-For Codex, Claude Code, and Hermes, use `memu-codex uninstall`, `memu-claude-code uninstall`, and `memu-hermes uninstall`, respectively. After uninstalling, follow the terminal instructions to reload or restart your agent.
-
-These commands remove the host integration and preserve shared settings and memory data. See [Host adapters](../hosts/index.md) for other hosts.
+Use the same profile and [host binary](../hosts/index.md). Read `<binary> docs uninstall` for legacy cleanup and restart instructions. `uninstall` removes the integration and preserves shared settings and memory. Keep the CLI while other hosts or jobs depend on it.

@@ -18,11 +18,11 @@
 | [Claude Code](claude-code.md) | **发送时（on submit）**，后台搜索 | 检索完成后唤醒 Agent；首轮已结束时，会继续回答 |
 | [pi](pi.md) | **发送时（on submit）**，后台搜索 | 返回后注入；正在回答就接着用，回答结束则自动继续一轮 |
 | [Hermes](hermes.md) | **LLM 调用前（`pre_llm_call`）**，默认异步预取（`recall_sync = false`） | 消费上一轮后台预取好的上下文并继续预取当前提示词（设置 `recall_sync = true` 可切换为当轮同步阻塞注入） |
-| [Cursor](cursor.md) | **发送后（after submit）**，Agent 按指令在回答前搜索 | 当轮：读取结果后回答，依赖 Agent 遵循指令 |
-| [OpenClaw](openclaw.md) | **发送后（after submit）**，Agent 按指令在回答前搜索 | 当轮：读取结果后回答，依赖 Agent 遵循指令 |
-| [WorkBuddy](workbuddy.md) | **发送后（after submit）**，Agent 按指令在回答前搜索 | 当轮：读取结果后回答，依赖 Agent 遵循指令 |
+| [Cursor](cursor.md) | `beforeSubmitPrompt` | 默认同步，当轮使用 |
+| [OpenClaw](openclaw.md) | `before_prompt_build` | 默认同步，当轮使用 |
+| [WorkBuddy](workbuddy.md) | `UserPromptSubmit` | 默认同步，当轮使用 |
 
-当前这些接入方式都不会在发送前等待检索完成。后台搜索的完成时间会影响记忆能否用于首个回答。各宿主页面进一步说明实现、激活与验证方法。
+Cursor、OpenClaw 和 WorkBuddy 关闭 `recall_sync` 后会跳过同步查询。后台搜索的完成时间会影响记忆能否用于首个回答。各宿主页面进一步说明实现、激活与验证方法。
 
 ## 从输入到查询 {#query}
 
@@ -32,7 +32,7 @@ Codex、Claude Code、pi 共用以下 hook 查询策略：
 2. 设置 `retrieval.extract_query = true` 后，801–32,000 个字符的输入可额外调用宿主模型，提取简短主题查询。提取限时 12 秒，失败、超时或输出无效时回退到前缀；超过 32,000 个字符直接使用前缀。
 3. 提取成功使用 `extracted` 分数阈值；否则原输入达到 200 个非空白字符时使用 `long`，不足时使用 `short`。该分类与 800 字符的提取分界独立。
 
-提取是宿主层的可选逻辑，`MemoryService` 仍仅调用 Embedding。开关与分数阈值见[配置](../reference/configuration.md#retrieval)。Hermes 通过 `pre_llm_call` 直接截取 `user_message` 前缀（不触发提取模型），Cursor、OpenClaw 和 WorkBuddy 则在 Agent 正常推理过程中形成查询。
+提取是宿主层的可选逻辑，`MemoryService` 仍仅调用 Embedding。开关与分数阈值见[配置](../reference/configuration.md#retrieval)。Hermes 通过 `pre_llm_call` 直接截取 `user_message` 前缀（不触发提取模型），Cursor、OpenClaw 和 WorkBuddy 直接用提示词或其前缀查询。
 
 ## Agent 收到什么 {#results}
 
@@ -59,4 +59,4 @@ memu-pi retrieve --query-stdin
 
 先执行 `config show`、`doctor`，并手动检索一个已保存的主题，再在已加载集成的会话中发送真实消息。Codex、Claude Code、pi 与 Hermes 的检索追踪默认位于 `~/.memu/hosts/<host>/log/hooks/retrieve/`，`<host>` 分别为 `codex`、`claude-code`、`pi` 或 `hermes`；自定义 `--base-dir` 会改变目录。追踪可能包含查询和记忆正文，分享前请脱敏。
 
-检查 `query_source`、`extraction_status`、返回数量及失败诊断。后端成功说明可访问，hook 追踪说明执行过，观察宿主使用上下文才能验证实际投递。指令驱动的宿主需要检查已加载指令和真实 retrieve 工具调用。另见[故障排查](../troubleshooting/index.md)。
+检查 `query_source`、`extraction_status`、返回数量及失败诊断。后端成功说明可访问，hook 追踪说明执行过，观察宿主使用上下文才能验证实际投递。另见[故障排查](../troubleshooting/index.md)。
