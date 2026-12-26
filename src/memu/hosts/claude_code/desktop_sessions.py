@@ -36,6 +36,9 @@ class ClaudeDesktopTranscriptSource(TranscriptSource):
     def read_records(self, path: Path) -> list[str]:
         return self._source(path).read_records(path)
 
+    def read_for_prepare(self, path: Path, manifest: dict[str, dict[str, object]]) -> TranscriptRead:
+        return self._source(path).read_for_prepare(path, manifest)
+
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
         return self._source(path).read_incremental(path, previous)
 
