@@ -82,7 +82,7 @@ def _collect_candidate_windows(
     ):
         previous = manifest.get(key)
         try:
-            read = source.read_incremental(path, previous)
+            read = source.read_for_prepare(path, manifest)
         except TranscriptReadError as exc:
             logger.warning("skipping unreadable transcript %s: %s", key, exc.cause)
             continue
