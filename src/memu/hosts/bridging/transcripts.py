@@ -80,7 +80,7 @@ def _collect_candidate_windows(
         partial_keys=partial_keys,
         stopped_regions=stopped_regions,
     ):
-        previous = manifest.get(key)
+        previous = source.previous_cursor(path, manifest)
         try:
             read = source.read_incremental(path, previous)
         except TranscriptReadError as exc:
@@ -88,7 +88,9 @@ def _collect_candidate_windows(
             continue
 
         new_records = read.records[read.new_start :]
-        if read.changed and not any(source.classify(record) is not RecordKind.OTHER for record in new_records):
+        if read.checkpoint_only or (
+            read.changed and not any(source.classify(record) is not RecordKind.OTHER for record in new_records)
+        ):
             observed[key] = {**read.cursor, "last_timestamp": _last_timestamp(source, read.records)}
         elif read.changed and collected_windows < window_capacity:
             windows, tail_ts = split_session_windows(
@@ -105,7 +107,7 @@ def _collect_candidate_windows(
                 collected_windows += len(windows)
             else:
                 observed[key] = {**read.cursor, "last_timestamp": tail_ts}
-        elif not read.changed and previous is not None:
+        elif not read.changed and previous is not None and not read.retry_later:
             if key in partial_keys:
                 observed[key] = {**read.cursor, "last_timestamp": previous.get("last_timestamp")}
             stopped_regions.add(region)

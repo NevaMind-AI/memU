@@ -16,6 +16,16 @@ This depends on Cursor loading the project's `AGENTS.md` and the agent following
 
 The installation guide configures a bridging task to process session history using the standalone `cursor-agent` CLI. That task writes memory on its configured schedule; it does not inject context into the active conversation. New conversation content is searchable only after processing and commit complete.
 
+For supported local Cursor sessions, memU follows the saved conversation's submission order across the IDE and Agents Window. The two windows can show the same conversation, which is processed once.
+
+For native sessions, memU checks that the complete reply has been saved before processing it. If the response hook is missing, memU uses a successful stop and the saved conversation. If the stop notification is missing, memU checks the response hook against the saved reply. Cancelled or failed turns are skipped. A turn without enough completion evidence stays pending while later confirmed turns can be processed. Rerun the Cursor install command after upgrading to register the response hook.
+
+When you edit and resend an earlier message, the JSONL file can stay the same length or shrink. For exports without timestamps or turn numbers, memU can recognize a new prompt from a successful end marker even if the hooks were missed. To distinguish a deliberate return to a previous answer from a replay, memU checks what was visible before you resubmitted the prompt.
+
+If the export has no end markers, a stop notification alone cannot confirm that the reply is complete. memU checks the saved text against the response hook or a matching completed reply in the local Cursor store. When switching to the native store after an edit, memU uses the last confirmed exchange or evidence of a new submission to resume.
+
+If both completion hooks are missing for a native turn, memU accepts a successful JSONL end marker only when the prompt and final reply match uniquely in both sources.
+
 ## Activate and verify {#verify}
 
 ```sh
