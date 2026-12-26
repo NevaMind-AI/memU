@@ -99,6 +99,52 @@ def test_async_prefetch_default_consumes_previous_turn_and_spawns_next(
     assert prompt_hook._read_and_consume_prefetch(base, "sess-1") is None
 
 
+@pytest.mark.parametrize("finish_order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("second_has_hits", [True, False])
+@pytest.mark.parametrize("has_turn_id", [True, False])
+def test_late_prefetch_cannot_supply_or_overwrite_the_previous_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    finish_order: tuple[int, int],
+    second_has_hits: bool,
+    has_turn_id: bool,
+) -> None:
+    _setup_config(tmp_path, monkeypatch)
+    spawned: list[dict[str, Any]] = []
+    monkeypatch.setattr(prompt_hook, "spawn_prefetch", lambda _base, payload: spawned.append(payload))
+
+    def submit(prompt: str) -> dict[str, str]:
+        event = {"hook_event_name": "pre_llm_call", "session_id": "session", "user_message": prompt}
+        if has_turn_id:
+            event["turn_id"] = prompt
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+        assert main(["prompt-hook", "--base-dir", str(tmp_path)]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert isinstance(result, dict)
+        return result
+
+    async def retrieve(query: str, *, query_kind: str) -> dict[str, Any]:
+        hits = [] if query == "second" and not second_has_hits else [{"text": query, "score": 0.9}]
+        return {"hits": hits, "resources": []}
+
+    monkeypatch.setattr(prompt_hook, "retrieve", retrieve)
+    assert submit("first") == {}
+    assert submit("second") == {}
+    for index in finish_order:
+        asyncio.run(prompt_hook.run_prefetch(tmp_path, spawned[index]))
+    if has_turn_id:
+        assert submit("second") == {}
+        assert len(spawned) == 2
+
+    output = submit("third")
+    if second_has_hits:
+        assert 'Source prompt (JSON): "second"' in output["context"]
+    else:
+        assert output == {}
+    assert submit("fourth") == {}
+
+
 def test_empty_prefetch_does_not_write_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _setup_config(tmp_path, monkeypatch)
     base = tmp_path / "hermes-state"
