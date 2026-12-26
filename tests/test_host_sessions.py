@@ -1540,6 +1540,51 @@ def test_hermes_opens_paths_with_uri_special_characters(tmp_path: pathlib.Path) 
         source._connect().execute("INSERT INTO messages (session_id, role, timestamp) VALUES ('x', 'user', 1)")
 
 
+@pytest.mark.parametrize("mode", ["cli", "gateway", "legacy", "chained", "compression", "unmemorized"])
+def test_hermes_branch_skips_only_processed_parent_prefix(tmp_path: pathlib.Path, mode: str) -> None:
+    db, conn = tmp_path / "state.db", sqlite3.connect(tmp_path / "state.db")
+    conn.executescript(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, model_config TEXT, end_reason TEXT);"
+        "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL,"
+        " content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL NOT NULL);"
+    )
+    ins_s = "INSERT INTO sessions (id, parent_session_id, model_config, end_reason) VALUES (?, ?, ?, ?)"
+    ins_m = "INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES (?, ?, ?, ?, ?)"
+    a_end = "branched" if mode in {"cli", "legacy"} else ("compression" if mode == "compression" else None)
+    parent = "mid" if mode == "chained" else "A"
+    c_cfg = "{}" if mode in {"legacy", "compression"} else json.dumps({"_branched_from": parent})
+    sessions = [("A", None, "{}", a_end), ("B", None, "{}", None), ("compare", parent, c_cfg, None)]
+    if mode == "chained":
+        sessions.insert(2, ("mid", "A", json.dumps({"_branched_from": "A"}), None))
+    conn.executemany(ins_s, sessions)
+    es, q = "Write weekly reports in Spanish.", "What is 7+5?"
+    msgs = [
+        ("A", "system", "sys", None, 9.0),
+        ("A", "user", es, None, 10.0),
+        ("A", "assistant", None, '[{"id": "c1", "fn": "x"}]', 11.0),
+        ("B", "user", "Correction: write weekly reports in English.", None, 20.0),
+        ("compare", "user", es, None, 25.0),
+        ("compare", "assistant", None, '[{"fn":"x","id":"c1"}]', 26.0),
+        ("compare", "user", q, None, 30.0),
+        ("compare", "user", es, None, 31.0),
+    ]
+    conn.executemany(ins_m, msgs)
+    conn.commit()
+    conn.close()
+    src, manifest, pending, out = HermesTranscriptSource(db), tmp_path / "m.json", tmp_path / "p.json", tmp_path / "out"
+    manifest.write_text(
+        json.dumps({"B": {"lines": 1}} if mode == "unmemorized" else {"A": {"lines": 3}, "B": {"lines": 1}})
+    )
+    assert prepare_transcripts(src, out, manifest, 10, pending) == 1
+    skip = mode not in {"compression", "unmemorized"}
+    expected = [q, es] if skip else [es, q, es]
+    for name in ("1.jsonl", "1_full.jsonl"):
+        rows = [json.loads(line) for line in (out / name).read_text(encoding="utf-8").splitlines()]
+        assert [r["content"] for r in rows if r["role"] == "user"] == expected
+        assert not skip or all("fn" not in r.get("tool_calls", "") for r in rows)
+    assert json.loads(pending.read_text(encoding="utf-8"))["compare"]["lines"] == 4
+
+
 # ── WorkBuddy ────────────────────────────────────────────────────────────────
 
 

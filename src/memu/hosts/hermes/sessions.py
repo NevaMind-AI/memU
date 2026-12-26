@@ -24,14 +24,16 @@ the first unchanged session cannot hide newer content.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
 import re
 import sqlite3
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_hermes_record
@@ -69,6 +71,22 @@ def state_db_path() -> Path:
 _MESSAGE_ROLES = ("user", "assistant")
 
 _ROW_COLUMNS = ("role", "content", "tool_call_id", "tool_calls", "tool_name", "timestamp")
+
+
+def _record_signature(record: str) -> tuple[Any, ...] | None:
+    try:
+        row = json.loads(record)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(row, dict):
+        return None
+    role, content, tool_calls = row.get("role"), row.get("content"), row.get("tool_calls")
+    if isinstance(content, str) and role in _MESSAGE_ROLES:
+        content = (DELIVERY_PATTERN.sub("", content) if role == "user" else content).strip()
+    if isinstance(tool_calls, str):
+        with contextlib.suppress(json.JSONDecodeError):
+            tool_calls = json.dumps(json.loads(tool_calls), sort_keys=True)
+    return (role, content, row.get("tool_call_id"), tool_calls, row.get("tool_name"))
 
 
 class HermesTranscriptSource(TranscriptSource):
@@ -122,20 +140,69 @@ class HermesTranscriptSource(TranscriptSource):
             ).fetchall()
         return [self.root() / session_id for (session_id,) in rows]
 
-    def read_records(self, path: Path) -> list[str]:
-        """One session's message rows, in insertion order, as JSON lines."""
-        with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT {', '.join(_ROW_COLUMNS)} FROM messages WHERE session_id = ? ORDER BY id",  # noqa: S608
-                (path.name,),
-            ).fetchall()
+    def _read_session_records(self, conn: sqlite3.Connection, session_id: str, limit: int | None = None) -> list[str]:
+        sql = f"SELECT {', '.join(_ROW_COLUMNS)} FROM messages WHERE session_id = ? ORDER BY id"  # noqa: S608
+        params: tuple[object, ...] = (session_id,) if limit is None else (session_id, limit)
+        rows = conn.execute(sql + ("" if limit is None else " LIMIT ?"), params).fetchall()
         return [
             json.dumps(
-                {column: value for column, value in zip(_ROW_COLUMNS, row, strict=True) if value is not None},
+                {col: val for col, val in zip(_ROW_COLUMNS, row, strict=True) if val is not None},
                 ensure_ascii=False,
             )
             for row in rows
         ]
+
+    def read_records(self, path: Path) -> list[str]:
+        """One session's message rows, in insertion order, as JSON lines."""
+        with contextlib.closing(self._connect()) as conn:
+            return self._read_session_records(conn, path.name)
+
+    def _branch_parent(self, conn: sqlite3.Connection, session_id: str) -> str | None:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+        if not {"id", "parent_session_id"}.issubset(cols):
+            return None
+        select = "parent_session_id, model_config" if "model_config" in cols else "parent_session_id"
+        row = conn.execute(f"SELECT {select} FROM sessions WHERE id = ?", (session_id,)).fetchone()  # noqa: S608
+        if row is None:
+            return None
+        if len(row) > 1 and isinstance(row[1], str):
+            with contextlib.suppress(json.JSONDecodeError):
+                cfg = json.loads(row[1])
+                if isinstance(cfg, dict) and isinstance(src := cfg.get("_branched_from"), str) and src:
+                    return src
+        if isinstance(row[0], str) and row[0] and "end_reason" in cols:
+            parent = conn.execute("SELECT end_reason FROM sessions WHERE id = ?", (row[0],)).fetchone()
+            return row[0] if parent is not None and parent[0] == "branched" else None
+        return None
+
+    def branch_start(self, path: Path, records: list[str], manifest: Mapping[str, Any]) -> int:
+        """Skip copied parent prefix already processed in a ``/branch`` ancestor."""
+        if not records or not self.exists():
+            return 0
+        with contextlib.closing(self._connect()) as conn:
+            visited, parent_records = {current := self.session_id(path)}, []
+            while (parent_id := self._branch_parent(conn, current)) and parent_id not in visited:
+                visited.add(parent_id)
+                entry = manifest.get(parent_id)
+                lines = entry.get("lines") if isinstance(entry, dict) else None
+                if isinstance(lines, int) and not isinstance(lines, bool) and lines > 0:
+                    parent_records = self._read_session_records(conn, parent_id, lines)
+                    break
+                current = parent_id
+        p_idx = c_idx = matched = 0
+        while c_idx < len(records) and p_idx < len(parent_records):
+            if self.classify(records[c_idx]) is RecordKind.OTHER:
+                c_idx += 1
+                continue
+            while p_idx < len(parent_records) and self.classify(parent_records[p_idx]) is RecordKind.OTHER:
+                p_idx += 1
+            if p_idx >= len(parent_records) or _record_signature(parent_records[p_idx]) != _record_signature(
+                records[c_idx]
+            ):
+                break
+            p_idx, c_idx = p_idx + 1, c_idx + 1
+            matched = c_idx
+        return matched
 
     def classify(self, record: str) -> RecordKind:
         try:
