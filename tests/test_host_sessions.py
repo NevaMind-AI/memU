@@ -1520,6 +1520,58 @@ def test_hermes_reads_and_classifies_rows(tmp_path: pathlib.Path) -> None:
     assert source.timestamp(records[1]) == "1970-01-01T00:03:21+00:00"
 
 
+def test_hermes_rewind_skips_withdrawn_turns_without_shifting_the_cursor(tmp_path: pathlib.Path) -> None:
+    db = _hermes_db(tmp_path)
+    source = HermesTranscriptSource(db)
+    out = tmp_path / "sessions"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE messages ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+        conn.execute("ALTER TABLE messages ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE messages SET active = 0 WHERE session_id = 'new' AND role != 'system'")
+        conn.execute("UPDATE messages SET active = 0, compacted = 1 WHERE session_id = 'old'")
+
+    # Only the compacted history remains eligible. The withdrawn turn includes tool calls and results.
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 1
+    for name in ("1.jsonl", "1_full.jsonl"):
+        assert [json.loads(line)["content"] for line in (out / name).read_text().splitlines()] == ["earlier session"]
+    assert json.loads(pending.read_text())["new"]["lines"] == 5
+    pending.replace(manifest)
+
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp) VALUES ('new', 'user', 'keep the files', 205)"
+        )
+    assert prepare_transcripts(source, out, manifest, 10, pending, include_prior_context=True) == 1
+    for name in ("1.jsonl", "1_full.jsonl"):
+        assert json.loads((out / name).read_text())["content"] == "keep the files"
+    assert "delete the temp files" not in (out / ".windows.json").read_text()
+    assert json.loads(pending.read_text())["new"]["lines"] == 6
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 0
+
+
+def test_hermes_rewind_after_commit_keeps_replacement_and_excludes_old_context(tmp_path: pathlib.Path) -> None:
+    db = _hermes_db(tmp_path)
+    source = HermesTranscriptSource(db)
+    out = tmp_path / "sessions"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 2
+    pending.replace(manifest)
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE messages ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+        conn.execute("UPDATE messages SET active = 0 WHERE session_id = 'new'")
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp) VALUES ('new', 'user', 'replacement', 205)"
+        )
+    assert prepare_transcripts(source, out, manifest, 10, pending, include_prior_context=True) == 1
+    assert json.loads((out / "1.jsonl").read_text())["content"] == "replacement"
+    assert "prior_context" not in json.loads((out / ".windows.json").read_text())["1"][0]
+
+
 def test_hermes_missing_db_is_empty_not_an_error(tmp_path: pathlib.Path) -> None:
     source = HermesTranscriptSource(tmp_path / "state.db")
     assert not source.exists()
