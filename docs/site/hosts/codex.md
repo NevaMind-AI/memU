@@ -14,6 +14,8 @@ An empty result still returns completion metadata. A failed retrieval logs the e
 
 ## Recording is separate {#recording}
 
+When Codex records an option selection as a `verified_answer`, the memory job receives the question and the selected answer together. The assistant does not need to repeat the choice in its reply.
+
 The second submit hook starts detached background memorization, subject to admission checks, a workspace lock and cooldown. It processes conversation history independently of retrieval; the prompt being answered is not guaranteed to be saved or searchable immediately. User-managed legacy schedules should be checked to avoid duplicate processing.
 
 ## Activate and verify {#verify}
