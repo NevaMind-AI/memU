@@ -16,6 +16,7 @@ from memu.embedding.backends.jina import JinaEmbeddingBackend
 from memu.embedding.backends.openai import OpenAIEmbeddingBackend
 from memu.embedding.backends.openrouter import OpenRouterEmbeddingBackend
 from memu.embedding.backends.voyage import VoyageEmbeddingBackend
+from memu.embedding.base import _extend_embedding_batch
 from memu.retry import DEFAULT_MAX_ATTEMPTS, RETRYABLE_STATUS_CODES, retry_delay
 
 
@@ -162,7 +163,7 @@ class HTTPEmbeddingClient:
                 batch = inputs[start : start + self.embed_batch_size]
                 data = await self._post_embeddings(client, batch)
                 logger.debug("HTTP embedding response: %s", data)
-                vectors.extend(self.backend.parse_embedding_response(data))
+                _extend_embedding_batch(vectors, self.backend.parse_embedding_response(data), len(batch))
         return vectors, data
 
     async def _post_embeddings(self, client: httpx.AsyncClient, batch: list[str]) -> dict[str, Any]:

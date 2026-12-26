@@ -3,7 +3,7 @@ import logging
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from openai.types import CreateEmbeddingResponse
 
-from memu.embedding.base import _embeddings_in_input_order
+from memu.embedding.base import _embeddings_in_input_order, _extend_embedding_batch
 from memu.embedding.http_client import _load_proxy, proxy_bypass_mounts
 
 logger = logging.getLogger(__name__)
@@ -56,9 +56,10 @@ class OpenAIEmbeddingSDKClient:
         for i in range(0, len(inputs), self.batch_size):
             batch = inputs[i : i + self.batch_size]
             response = await self.client.embeddings.create(model=self.embed_model, input=batch)
-            all_embeddings.extend(
-                _embeddings_in_input_order([(getattr(item, "index", None), item.embedding) for item in response.data])
-            )
+            vectors = _embeddings_in_input_order([
+                (getattr(item, "index", None), item.embedding) for item in response.data
+            ])
+            _extend_embedding_batch(all_embeddings, vectors, len(batch))
             last_response = response
 
         return all_embeddings, last_response
