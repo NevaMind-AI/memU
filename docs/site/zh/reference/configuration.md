@@ -28,7 +28,9 @@ api_key = "YOUR_MEMU_KEY"
 # base_url = "https://api.memu.so/api/v4/memory/"
 ```
 
-自定义 Cloud 端点使用 `--cloud-base-url "URL"`。Cloud 目前保存 memory 和 skill recall files；工作区 resources 可以提交，但云端尚未持久化或检索这些资源。
+使用 `--cloud-base-url "URL"` 自定义 Cloud 端点。省略该参数会保留已保存的端点。要清除自定义地址并使用内置默认值，请运行 `memu-pi config --cloud --cloud-base-url https://api.memu.so/api/v4/memory/`。
+
+Cloud 目前保存 memory 和 skill recall files；工作区 resources 可以提交，但云端尚未持久化或检索这些资源。
 
 ## Local {#local}
 

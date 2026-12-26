@@ -321,13 +321,11 @@ def _updates_for(target: str, args: argparse.Namespace) -> dict[str, str]:
     """The keys this invocation sets — the mode, plus whichever flags were passed."""
     updates: dict[str, str] = {"MEMU_MEMORY_MODE": target}
     if target == "cloud":
-        _collect(updates, args, (("cloud_api_key", "MEMU_CLOUD_API_KEY"),))
-        # Never persisted when it equals today's default: baking that value into
-        # the file freezes across upgrades a URL the code should own.
-        from memu.cloud import DEFAULT_CLOUD_BASE_URL
-
-        if args.cloud_base_url and args.cloud_base_url != DEFAULT_CLOUD_BASE_URL:
-            updates["MEMU_CLOUD_BASE_URL"] = args.cloud_base_url
+        _collect(
+            updates,
+            args,
+            (("cloud_api_key", "MEMU_CLOUD_API_KEY"), ("cloud_base_url", "MEMU_CLOUD_BASE_URL")),
+        )
         return updates
 
     _collect(
