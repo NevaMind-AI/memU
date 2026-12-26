@@ -319,6 +319,51 @@ async def test_failed_embedding_leaves_the_store_untouched(service: MemoryServic
     assert await service.progressive_retrieve("coffee") == baseline
 
 
+async def test_empty_vector_rejects_entire_commit_before_writes(service: MemoryService) -> None:
+    await _seed(service)
+    before = await service.list_all_recall_files()
+    baseline = await service.progressive_retrieve("coffee")
+
+    class EmptySegmentClient(FakeEmbeddingClient):
+        async def embed(self, inputs: list[str]) -> tuple[list[list[float]], None]:
+            vectors, _ = await super().embed(inputs)
+            vectors[inputs.index("coffee after lunch")] = []
+            return vectors, None
+
+    service._embedding_pool._cache["embedding"] = EmptySegmentClient()
+    update = {"name": "profile", "content": "coffee after lunch"}
+    with pytest.raises(ValueError, match="empty vector"):
+        await service.commit_results(
+            recall_files=[update],
+            resource=[{"path": "/workspace/notes.md", "description": "updated notes"}],
+        )
+
+    service._embedding_pool._cache["embedding"] = FakeEmbeddingClient()
+    assert await service.list_all_recall_files() == before
+    assert await service.progressive_retrieve("coffee") == baseline
+    await service.commit_results(recall_files=[update])
+    assert (await service.progressive_retrieve("coffee"))["segments"][0]["text"] == update["content"]
+
+
+@pytest.mark.parametrize("missing", [[], None])
+async def test_recommit_repairs_only_unembedded_segments(service: MemoryService, missing: list[float] | None) -> None:
+    record = {"name": "profile", "content": "likes coffee\nmeeting notes"}
+    result = await service.commit_results(recall_files=[record])
+    file_id = result["recall_files"][0]["id"]
+    repo = service.database.recall_file_segment_repo
+    stored = {seg.text: seg for seg in repo.list_segments_for_file(file_id)}
+    # Simulate a segment left by a previous commit with a malformed provider response.
+    repo.delete_segment(stored["likes coffee"].id)
+    repo.create_segment(recall_file_id=file_id, text="likes coffee", embedding=missing, user_data={})
+
+    await service.commit_results(recall_files=[record])
+    segments = repo.list_segments_for_file(file_id)
+    assert len(segments) == 2
+    assert all(seg.embedding for seg in segments)
+    assert stored["meeting notes"].id in {seg.id for seg in segments}
+    assert (await service.progressive_retrieve("coffee"))["segments"][0]["text"] == "likes coffee"
+
+
 async def test_commit_embeds_everything_in_one_batched_call(service: MemoryService) -> None:
     """Files, resources and segments share a single provider round-trip."""
     counter = CountingEmbeddingClient()

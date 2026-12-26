@@ -61,6 +61,7 @@ async def _embed_one(embed_client: Any, text: str) -> list[float]:
 
 _UNRESOLVED_TICKET = "embedding ticket redeemed without a planned vector"
 _VECTOR_COUNT_MISMATCH = "embedding provider returned the wrong number of vectors"
+_EMPTY_VECTOR = "embedding provider returned an empty vector"
 
 
 class _EmbeddingBatch:
@@ -98,6 +99,8 @@ class _EmbeddingBatch:
         vectors, _ = await embed_client.embed(pending)
         if len(vectors) != len(pending):
             raise ValueError(_VECTOR_COUNT_MISMATCH)
+        if not all(vectors):
+            raise ValueError(_EMPTY_VECTOR)
         self._vectors.extend(vectors)
 
     @property
@@ -612,20 +615,19 @@ class AgenticMixin:
     ) -> _SegmentPlan:
         """Diff a file's stored segments against the texts it will have after the write.
 
-        Drop-and-add on the difference only: segments whose text disappeared are deleted and
-        only genuinely new texts are embedded and inserted, so unchanged lines keep their
-        embedding.
+        Reuse unchanged segments only when they have an embedding. A previous
+        commit may have stored an empty vector that cannot participate in search.
         """
         new_texts = self._commit_segment_texts_for_file(
             name=name, description=description, content=content, file_track=file_track
         )
         # A file that does not exist yet cannot have stored segments, so it needs no read.
         stored = store.recall_file_segment_repo.list_segments_for_file(existing.id) if existing else []
-        stored_texts = {seg.text for seg in stored}
+        embedded_texts = {seg.text for seg in stored if seg.embedding}
         new_set = set(new_texts)
         return _SegmentPlan(
-            stale_ids=[seg.id for seg in stored if seg.text not in new_set],
-            additions=[(text, batch.request(text)) for text in new_texts if text not in stored_texts],
+            stale_ids=[seg.id for seg in stored if seg.text not in new_set or not seg.embedding],
+            additions=[(text, batch.request(text)) for text in new_texts if text not in embedded_texts],
         )
 
     def _write_recall_files(
