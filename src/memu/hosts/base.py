@@ -234,6 +234,10 @@ class TranscriptSource(ABC):
         """The cursor-file key for a session — its path relative to :meth:`root`."""
         return path.relative_to(self.root()).as_posix()
 
+    def cursor_for(self, key: str, manifest: dict[str, dict[str, object]]) -> dict[str, object] | None:
+        """Resolve the committed position, including legacy keys known to a host."""
+        return manifest.get(key)
+
     def scan_region(self, path: Path) -> str:
         """The independently newest-first discovery region containing ``path``.
 

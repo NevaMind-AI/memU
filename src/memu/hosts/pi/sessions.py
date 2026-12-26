@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import ClassVar
 
@@ -11,6 +12,10 @@ from memu.hosts.bridging.dehydrate import project_message_envelope
 
 AGENT_DIR = "~/.pi/agent"
 SESSION_DIR = "~/.pi/agent/sessions"
+
+_PROJECT = re.compile(r"--[^/]*--")
+_SESSION_KEY = re.compile(r"--[^/]*--/(\d{4}-\d{2}-\d{2}T[^/]+_[\da-fA-F-]{36}\.jsonl)")
+
 
 # Delete-only: unknown record, message, and content-block fields are preserved.
 _RECORD_PRIVATE_FIELDS = frozenset({"id", "parentId", "timestamp"})
@@ -48,6 +53,27 @@ class PiTranscriptSource(TranscriptSource):
 
     def root(self) -> Path:
         return self._root
+
+    def key(self, path: Path) -> str:
+        # The hook scans one encoded project. Manual prepare starts one directory above it.
+        if self._root.parent.name == "sessions" and _PROJECT.fullmatch(self._root.name):
+            return path.relative_to(self._root.parent).as_posix()
+        return super().key(path)
+
+    def cursor_for(self, key: str, manifest: dict[str, dict[str, object]]) -> dict[str, object] | None:
+        current = manifest.get(key)
+        # Old hooks used just the filename. Only alias Pi's timestamp + UUID filenames.
+        match = _SESSION_KEY.fullmatch(key)
+        if not match or (self._root.name != "sessions" and self._root.parent.name != "sessions"):
+            return current
+        legacy = manifest.get(match[1])
+        if legacy is None:
+            return current
+        old = legacy.get("lines")
+        new = current.get("lines") if current else None
+        if isinstance(old, int) and (not isinstance(new, int) or old > new):
+            return legacy
+        return current
 
     def session_id(self, path: Path) -> str:
         """Return the UUID Pi exports, without its filename timestamp prefix."""
