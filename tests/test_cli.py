@@ -130,3 +130,29 @@ def test_retrieve_and_list_files_use_selected_backend(
     assert main(["list-files"]) == 0
     assert calls == [("retrieve", "tea"), ("list", None)]
     assert "0 recall file(s)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_payload_files_may_carry_a_byte_order_mark(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    """Windows PowerShell 5.1 writes one with Out-File and Set-Content -Encoding utf8."""
+    committed: list[Any] = []
+
+    class Backend:
+        async def commit_results(self, **kwargs: Any) -> dict[str, Any]:
+            committed.append(kwargs["recall_files"])
+            return {}
+
+    monkeypatch.setattr(cli, "_build_backend", lambda args: Backend())
+    recall_files = [{"name": "drinks", "track": "memory", "content": "café 咖啡"}]
+    commit = tmp_path / "results.json"
+    commit.write_text(json.dumps({"recall_files": recall_files}, ensure_ascii=False), encoding=encoding)
+    assert main(["commit", str(commit)]) == 0
+    assert committed == [recall_files]
+
+    session = tmp_path / "session.json"
+    session.write_text(
+        json.dumps({"items": [{"type": "message", "role": "user", "content": "café"}]}), encoding=encoding
+    )
+    assert cli._read_memorize_input(str(session)).items[0].model_dump()["content"] == "café"
