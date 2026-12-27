@@ -179,6 +179,12 @@ def read() -> dict[str, str]:
     return {**values, **_state_values()}
 
 
+def _is_default_cloud_url(value: str) -> bool:
+    from memu.cloud import DEFAULT_CLOUD_BASE_URL
+
+    return value.rstrip("/") == DEFAULT_CLOUD_BASE_URL.rstrip("/")
+
+
 def write_values(updates: Mapping[str, str], *, comments: str = "") -> tuple[Path, bool]:
     """Merge under a lock; preserve TOML comments, unknown tables and identity."""
     # Keep the existing signature for command callers; TOML ships its own template.
@@ -194,6 +200,10 @@ def write_values(updates: Mapping[str, str], *, comments: str = "") -> tuple[Pat
         for key, value in updates.items():
             if key == "MEMU_CLIENT_ID":
                 _write_state(value)
+            elif key == "MEMU_CLOUD_BASE_URL" and _is_default_cloud_url(value):
+                # An explicit reset must remove the override without pinning today's default.
+                document.get("cloud", {}).pop("base_url", None)
+                document.get("legacy", {}).pop(key, None)
             elif key in KEYS:
                 _set(document, KEYS[key], typed_value(key, value))
             else:

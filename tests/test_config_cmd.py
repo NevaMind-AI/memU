@@ -33,7 +33,7 @@ def config(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.P
     monkeypatch.delenv("MEMU_CONFIG", raising=False)
     # The dotenv loader is process-cached, and these commands write through it.
     env_module.reload()
-    for key in ("MEMU_MEMORY_MODE", "MEMU_DB", "MEMU_CLOUD_API_KEY", "MEMU_CLIENT_ID"):
+    for key in ("MEMU_MEMORY_MODE", "MEMU_DB", "MEMU_CLOUD_API_KEY", "MEMU_CLOUD_BASE_URL", "MEMU_CLIENT_ID"):
         monkeypatch.delenv(key, raising=False)
     return path
 
@@ -435,6 +435,38 @@ def test_config_persists_a_non_default_endpoint(config: pathlib.Path) -> None:
     assert run(SPEC, ["config", "--cloud", "--cloud-api-key", "sk-1", "--cloud-base-url", "https://staging/api/"]) == 0
 
     assert config_file.read()["MEMU_CLOUD_BASE_URL"] == "https://staging/api/"
+
+
+@pytest.mark.parametrize("trailing_slash", [True, False])
+def test_config_restores_default_endpoint_only_when_requested(config: pathlib.Path, trailing_slash: bool) -> None:
+    from memu.cloud import DEFAULT_CLOUD_BASE_URL
+
+    custom = "https://staging/api/"
+    assert run(SPEC, ["config", "--cloud", "--cloud-base-url", custom]) == 0
+    assert run(SPEC, ["config", "--cloud", "--cloud-api-key", "sk-1"]) == 0
+    assert env_module.cloud_base_url() == custom
+
+    default = DEFAULT_CLOUD_BASE_URL if trailing_slash else DEFAULT_CLOUD_BASE_URL.rstrip("/")
+    assert run(SPEC, ["config", "--cloud", "--cloud-base-url", default]) == 0
+    values = config_file.read()
+    assert "MEMU_CLOUD_BASE_URL" not in values
+    assert values["MEMU_CLOUD_API_KEY"] == "sk-1"
+    assert env_module.cloud_base_url() == DEFAULT_CLOUD_BASE_URL
+
+
+def test_reset_endpoint_does_not_reactivate_a_legacy_override(config: pathlib.Path) -> None:
+    from memu.cloud import DEFAULT_CLOUD_BASE_URL
+
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        '[cloud]\nbase_url = "https://staging/api/"\n'
+        '[legacy]\nMEMU_CLOUD_BASE_URL = "https://old/api/"\nCUSTOM_SETTING = "keep"\n',
+        encoding="utf-8",
+    )
+
+    assert run(SPEC, ["config", "--cloud", "--cloud-base-url", DEFAULT_CLOUD_BASE_URL]) == 0
+    assert env_module.cloud_base_url() == DEFAULT_CLOUD_BASE_URL
+    assert config_file.read()["CUSTOM_SETTING"] == "keep"
 
 
 def test_embed_api_key_writes_the_embedding_variable(config: pathlib.Path) -> None:

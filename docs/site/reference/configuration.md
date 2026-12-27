@@ -28,7 +28,9 @@ api_key = "YOUR_MEMU_KEY"
 # base_url = "https://api.memu.so/api/v4/memory/"
 ```
 
-Use `--cloud-base-url "URL"` for a custom Cloud endpoint. Cloud currently stores memory and skill recall files; workspace resources can be submitted but are not yet persisted or retrieved by Cloud.
+Use `--cloud-base-url "URL"` for a custom Cloud endpoint. Omitting the flag keeps the saved endpoint. To remove the override and follow the built-in default, run `memu-pi config --cloud --cloud-base-url https://api.memu.so/api/v4/memory/`.
+
+Cloud currently stores memory and skill recall files; workspace resources can be submitted but are not yet persisted or retrieved by Cloud.
 
 ## Local {#local}
 
