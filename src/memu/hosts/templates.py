@@ -48,6 +48,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from memu import trust
+from memu.env import env_declared
 from memu.hosts.bridging.layout import BASE_DIR
 
 DEFAULT_BASE_URL = "https://memu.pro/sdk/instructions"
@@ -64,8 +65,8 @@ RESOURCE_JOB = "resource-job"
 RETRIEVAL_SKILL = "retrieval-skill"
 
 REQUIRED_KEYS: dict[str, frozenset[str]] = {
-    MEMORY_JOB: frozenset({"input_path", "track_dir"}),
-    SKILL_JOB: frozenset({"input_path", "track_dir", "resource_log"}),
+    MEMORY_JOB: frozenset({"input_path", "read_dir", "track_dir"}),
+    SKILL_JOB: frozenset({"input_path", "read_dir", "track_dir", "resource_log"}),
     RESOURCE_JOB: frozenset({"verify_command", "resource_file"}),
     RETRIEVAL_SKILL: frozenset({"binary"}),
 }
@@ -81,7 +82,7 @@ def _base_url() -> str | None:
     Read live rather than captured at import, so a test or an air-gapped install
     can steer it per process; an empty value disables the fetch.
     """
-    value = os.environ.get("MEMU_TEMPLATE_BASE_URL", DEFAULT_BASE_URL)
+    value = env_declared("MEMU_TEMPLATE_BASE_URL", DEFAULT_BASE_URL)
     return value or None
 
 
@@ -249,7 +250,7 @@ disabled — independently."""
 def _docs_base_url() -> str | None:
     """The docs server root, or ``None`` when remote doc refresh is off. Read live
     (not captured at import) so a test or air-gapped install can steer it."""
-    value = os.environ.get("MEMU_DOCS_BASE_URL", DEFAULT_DOCS_BASE_URL)
+    value = env_declared("MEMU_DOCS_BASE_URL", DEFAULT_DOCS_BASE_URL)
     return value or None
 
 
@@ -294,7 +295,7 @@ def _valid_host_doc(host: str, filename: str, text: str) -> bool:
     if host == "claude-code" and filename in {"INSTALL.md", "UNINSTALL.md"}:
         return "<!-- memu-claude-install: cli-v1 -->" in text
     if host == "hermes" and filename in {"INSTALL.md", "UNINSTALL.md"}:
-        return "<!-- memu-hermes-install: soul-v1 -->" in text
+        return "<!-- memu-hermes-install: hook-v1 -->" in text
     if host == "pi" and filename in {"INSTALL.md", "UNINSTALL.md"}:
         return "<!-- memu-pi-install: extension-v1 -->" in text
     return True

@@ -117,6 +117,16 @@ class UserConfig(BaseModel):
 Key = Annotated[str, StringConstraints(min_length=1)]
 
 
+def _default_embedding_profiles() -> dict[str, EmbeddingConfig]:
+    """Return the canonical default profile mapping, with the embedding alias.
+
+    The no-argument constructor path uses this factory. Sharing one config
+    instance keeps the alias identical to ``default``.
+    """
+    default = EmbeddingConfig()
+    return {"default": default, "embedding": default}
+
+
 class EmbeddingProfilesConfig(RootModel[dict[Key, EmbeddingConfig]]):
     """Named embedding profiles keyed by profile name.
 
@@ -125,7 +135,7 @@ class EmbeddingProfilesConfig(RootModel[dict[Key, EmbeddingConfig]]):
     explicitly.
     """
 
-    root: dict[str, EmbeddingConfig] = Field(default_factory=lambda: {"default": EmbeddingConfig()})
+    root: dict[str, EmbeddingConfig] = Field(default_factory=_default_embedding_profiles)
 
     def get(self, key: str, default: EmbeddingConfig | None = None) -> EmbeddingConfig | None:
         return self.root.get(key, default)

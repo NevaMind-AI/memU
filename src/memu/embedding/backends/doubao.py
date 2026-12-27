@@ -41,10 +41,6 @@ class DoubaoEmbeddingBackend(EmbeddingBackend):
         """Build payload for standard text embeddings."""
         return {"model": embed_model, "input": inputs, "encoding_format": "float"}
 
-    def parse_embedding_response(self, data: dict[str, Any]) -> list[list[float]]:
-        """Parse embedding response."""
-        return [cast(list[float], d["embedding"]) for d in data["data"]]
-
     def build_multimodal_embedding_payload(
         self,
         *,

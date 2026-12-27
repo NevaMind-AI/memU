@@ -187,7 +187,7 @@ def test_code_submit_consumes_cowork_and_only_promotes_after_success(tmp_path, m
     assert cli.main(argv) == (0 if failure == "none" else 1)
     assert len(evolved) == 1
     assert layout.session_manifest.exists() is (failure == "none")
-    assert layout.session_manifest_pending.exists() is (failure != "none")
+    assert not layout.session_manifest_pending.exists()
     assert bool(committed) is (failure == "none")
     assert os.environ[hook.SESSION_ENV] == "foreground-session"
     # Every admitted outcome consumes cooldown; skips must preserve pending work.

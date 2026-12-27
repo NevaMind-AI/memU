@@ -21,12 +21,13 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from memu import events
 from memu.env import LONG_QUERY_CHARS, QueryKind, build_agentic_memory_backend_from_env, retrieval_min_score
-from memu.hosts.bridging.layout import BASE_DIR, TRACK_DIRS
+from memu.hosts.bridging.layout import BASE_DIR, MIRROR_DIR_ENV, TRACK_DIRS
 from memu.hosts.bridging.recall_files import write_recall_file
 
 CONTEXT_PREFIX = (
@@ -83,6 +84,23 @@ async def retrieve(
     return shaped
 
 
+def _mirror_base() -> Path:
+    if override := os.environ.get(MIRROR_DIR_ENV, "").strip():
+        return Path(os.path.expanduser(override))
+    return Path(os.path.expanduser(BASE_DIR))
+
+
+def _project_source(record: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """Normalize local timestamps before host hooks render or log the result."""
+    projected = {key: record[key] for key in keys if key in record}
+    for key in ("created_at", "updated_at"):
+        if key in record:
+            value = record[key]
+            # Match the existing CLI JSON representation; leave cloud strings as-is.
+            projected[key] = str(value) if isinstance(value, datetime) else value
+    return projected
+
+
 def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     """Join matched text with source details so each hit is self-contained.
 
@@ -92,11 +110,11 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     not discard matched text. Mirrorable sources provide a path; others retain
     their content inline. Database IDs and scope fields stay internal.
     """
-    base = Path(os.path.expanduser(BASE_DIR))
+    base = _mirror_base()
     sources: dict[str, dict[str, Any]] = {}
     files = result.get("files", [])
     for file in files:
-        source = {key: file[key] for key in ("description", "track", "created_at", "updated_at") if key in file}
+        source = _project_source(file, "description", "track")
         subdir = TRACK_DIRS.get(file.get("track") or "")
         if subdir is not None and file.get("name") and (path := write_recall_file(base, subdir, file)) is not None:
             source["path"] = str(path)
@@ -122,7 +140,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
 
     resources = []
     for resource in result.get("resources", []):
-        item = {key: resource[key] for key in ("caption", "score", "created_at", "updated_at") if key in resource}
+        item = _project_source(resource, "caption", "score")
         path = resource.get("url", resource.get("local_path"))
         if path is not None:
             item["path"] = path
