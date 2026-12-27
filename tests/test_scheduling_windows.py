@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import subprocess
+import sys
 from importlib.resources import files
 from pathlib import Path
 
@@ -135,6 +136,34 @@ def test_execution_entry_points_are_windows_only(monkeypatch: pytest.MonkeyPatch
 def test_cleanup_script_escapes_single_quotes_in_paths() -> None:
     # A username with an apostrophe (C:\Users\O'Brien) must not break PowerShell single quotes.
     assert "O''Brien" in windows.cleanup_script(HERMES, Layout.default(HERMES.host, Path("C:\\O'Brien")), remove=False)
+
+
+def test_powershell_runs_with_a_utf8_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Windows PowerShell writes redirected output in the console code page; without
+    # the switch a localized error message is decoded as UTF-8 and becomes unreadable.
+    argvs: list[list[str]] = []
+
+    def execute(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        argvs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(windows.subprocess, "run", execute)
+
+    windows._run_powershell("Write-Output ok")
+
+    command = argvs[0][-1]
+    assert command.startswith("try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; ")
+    assert command.endswith("Write-Output ok")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the real Windows PowerShell")
+def test_powershell_output_outside_the_console_code_page_stays_readable() -> None:
+    # The cleanup scripts report failures through [Console]::Error.WriteLine.
+    message = "任务计划程序服务不可用。"
+    proc = windows._run_powershell(f"[Console]::Error.WriteLine('{message}')")
+
+    assert proc.returncode == 0
+    assert proc.stderr.strip() == message
 
 
 def test_all_bridging_task_docs_are_disabled() -> None:

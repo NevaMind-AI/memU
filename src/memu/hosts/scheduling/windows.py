@@ -48,7 +48,11 @@ def _require_windows() -> None:
 
 
 def _run_powershell(script: str) -> subprocess.CompletedProcess[str]:
-    argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]
+    # Windows PowerShell writes redirected output in the console code page (GBK on
+    # zh-CN Windows), so a localized error message decoded as UTF-8 is unreadable.
+    # Switch the console before the script prints anything.
+    utf8_output = "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "
+    argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", utf8_output + script]
     return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")  # noqa: S603
 
 
