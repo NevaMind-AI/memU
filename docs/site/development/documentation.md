@@ -42,7 +42,7 @@ uv run python -m pytest tests/test_agentic.py
 | Diagnosis and reusable fixes | `docs/site/troubleshooting/` |
 | Development workflow and current architecture | `docs/site/development/` |
 | Architectural decisions and their context | Existing `docs/adr/` |
-| Version summaries | Existing root `CHANGELOG.md` and releases |
+| Stable `memu-cli` release summaries | [Changelog](../guide/changelog.md) · [Historical archive](https://github.com/NevaMind-AI/memU/blob/e6147149f484e48cc65dab7aa0a5ac81452c6ec5/CHANGELOG.md) |
 | Community task scope and acceptance | Existing `docs/community/` |
 
 For example, a new environment variable belongs in the configuration reference; a pi retrieval change belongs in the host guide; an architectural decision needs an ADR and an updated description of current behavior.
@@ -66,4 +66,4 @@ The existing `docs/sqlite.md` contains legacy examples. Use the [current configu
 1. Update the page that owns the behavior and its translation.
 2. Run `pnpm --dir docs build` and inspect the changed pages with preview.
 3. Verify commands against the installed CLI and check code examples against implementation. A successful site build does not execute examples.
-4. In the PR, list the updated documentation, or explain why documentation is unaffected. Use the existing release process for version summaries.
+4. In the PR, list the updated documentation, or explain why documentation is unaffected. Use the existing release process for version summaries. Date each stable release by its first PyPI upload (UTC).

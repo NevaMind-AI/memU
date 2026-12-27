@@ -86,11 +86,15 @@ api_key = "ollama"
 
 memU 会将数据库文件路径中的 `~` 展开为用户主目录。升级时保留已有数据库路径。Windows 显式路径可写成 `db = 'C:\data\memu.sqlite3'`（TOML 字面量字符串）或 `db = "C:/data/memu.sqlite3"`。更换服务使用 `--embed-provider` / `--embed-model`；自定义接口使用 `--embed-base-url`。`embedding.batch_size` 必须是正整数。不填写模型、密钥、端点或批大小时，使用 provider 默认值及其支持的环境变量。
 
+在所有平台上，memU 都会拒绝包含 `?` 的普通 SQLite 文件路径。请使用 `notes-work.db` 这样的路径。在显式指定的 `sqlite:///` URL 中，`?` 仍用于分隔查询参数。如果之前使用过 `notes?work.db`，请在更换路径前检查 `notes` 中是否已有数据。memU 不会自动迁移这些数据。
+
 | 存储 | `local.db` 值 | 用途 |
 | --- | --- | --- |
 | SQLite | 绝对路径或 `sqlite:///...` URL | 本地持久化；同时只支持一个写入者 |
 | Postgres | `postgresql://...` 或 `postgres://...` DSN | 并发访问；安装 `memu-cli[postgres]` |
 | 内存 | `:memory:` 或 `inmemory` | 临时测试；不同 CLI 进程之间不持久化 |
+
+使用 `memu memorize prepare --db` 指定 SQLite 文件路径或普通 `sqlite:///...` URL 后，即使切换目录，返回的提交命令也会使用同一文件。提交时显式传入的 `--db` 优先。对于 PostgreSQL 连接串、SQLite `file:` URI 和带查询参数的 SQLite URL，提交时需再次传入 `--db`。memU 不会将这些值写入运行目录或输出的命令。
 
 宿主适配器要求显式配置 Local 存储。写入与检索需使用相同数据库、provider 和模型。远程 Embedding 服务会接收被嵌入的文本，且可能收费；完全离线运行需要本地 Embedding。
 
@@ -145,6 +149,7 @@ extracted = 0.58
 | `hosts.{pi,cursor,openclaw,workbuddy}.recall_sync` | `MEMU_{PI,CURSOR,OPENCLAW,WORKBUDDY}_RECALL_SYNC` |
 | `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
 | —（工作区路径） | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR`（覆盖共享镜像根目录 `~/.memu` 与按次暂存根目录 `~/.memu/runs`） |
+| —（批处理时长预算） | `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS`（多批流式微提交的软耗时上限，单位秒，默认 `1200`） |
 
 使用 TOML 原生布尔值、数值和数组。空的 `sources.docs` / `sources.templates` 禁用远程刷新；空的 `telemetry.base_url` 禁用事件投递。旧别名 `MEMU_LLM_PROVIDER` 仍可读取；新配置使用 `embedding.provider`。
 

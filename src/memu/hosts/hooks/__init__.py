@@ -35,6 +35,17 @@ def jobs_prompt(layout: Layout) -> str:
     )
 
 
+def batch_jobs_prompt(layout: Layout, job_files: tuple[str, ...]) -> str:
+    paths = ", ".join(str(layout.jobs / name) for name in job_files)
+    return (
+        "Process the memU self-evolve jobs for this batch in exact order: "
+        f"{paths}. "
+        "Read each listed job and follow its instructions strictly. Finish one job before "
+        f"starting the next. Ignore any other *.txt files in {layout.jobs} for later batches, "
+        f"and do not run memu-{layout.host} prepare or commit; the worker handles those itself."
+    )
+
+
 def pending_jobs(layout: Layout) -> list[Path]:
     return sorted(layout.jobs.glob("*.txt"))
 
@@ -57,18 +68,20 @@ def run_agent(
     *,
     executable: str = "",
     stream_output: Callable[[list[str], Layout, str, int], None] | None = None,
+    prompt: str | None = None,
 ) -> None:
     agent_base = _agent_base_dir(layout)
     argv = [token.replace("{base}", str(agent_base)) for token in agent.argv]
     resolved = executable or shutil.which(argv[0])
     if not resolved:
         raise RuntimeError(f"`{argv[0]}` is not on PATH")  # noqa: TRY003
+    resolved_prompt = jobs_prompt(layout) if prompt is None else prompt
     if stream_output is not None:
-        stream_output([resolved, *argv[1:]], layout, jobs_prompt(layout), agent.timeout_seconds)
+        stream_output([resolved, *argv[1:]], layout, resolved_prompt, agent.timeout_seconds)
         return
     result = subprocess.run(  # noqa: S603
         [resolved, *argv[1:]],
-        input=jobs_prompt(layout),
+        input=resolved_prompt,
         text=True,
         encoding="utf-8",
         errors="replace",

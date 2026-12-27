@@ -41,7 +41,7 @@ from memu.app.memorize.lifecycle import (
     commit_memorize,
     prepare_memorize,
 )
-from memu.env import build_agentic_memory_backend_from_env, embedding_provider, env
+from memu.env import build_agentic_memory_backend_from_env, embedding_provider, env, memory_mode
 from memu.hosts.bridging.resources import verify_resource_log
 
 MEMORIZE_WORKSPACE = "~/.memu/developer"
@@ -78,7 +78,6 @@ def _add_common_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--db",
-        default=_env("MEMU_DB", "./data/memu.sqlite3"),
         help="SQLite file path, postgres:// DSN, or ':memory:' (MEMU_DB)",
     )
     parser.add_argument("--json", action="store_true", help="Print the raw JSON response")
@@ -94,7 +93,7 @@ def _build_backend(args: argparse.Namespace) -> AgenticMemoryBackend:
         profile["api_key"] = args.api_key
     return build_agentic_memory_backend_from_env(
         local_embedding_profile=profile,
-        local_database=args.db,
+        local_database=args.db if args.db is not None else _env("MEMU_DB", "./data/memu.sqlite3"),
     )
 
 
@@ -236,7 +235,13 @@ async def _cmd_memorize_prepare(args: argparse.Namespace) -> int:
     run_id = workspace.base.name
     verify_command = f"memu memorize verify-resources {run_id}"
     try:
-        prepared = await prepare_memorize(memorize_inputs, workspace, backend, verify_command=verify_command)
+        prepared = await prepare_memorize(
+            memorize_inputs,
+            workspace,
+            backend,
+            verify_command=verify_command,
+            local_database=args.db if memory_mode() == "local" else None,
+        )
     except BaseException:
         # No executor has received this freshly allocated run yet.
         shutil.rmtree(workspace.base)
@@ -271,8 +276,27 @@ async def _cmd_memorize_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _apply_prepared_database(workspace: MemorizeWorkspace, args: argparse.Namespace) -> None:
+    """Resolve the prepare-time override before opening or creating any database."""
+    if not workspace.active_run.is_file():
+        return
+    marker = json.loads(workspace.active_run.read_text(encoding="utf-8"))
+    if "local_database" not in marker:
+        return
+    if memory_mode() != "local":
+        msg = "this run was prepared with a local --db; switch back to local mode before committing"
+        raise ValueError(msg)
+    if args.db is not None:
+        return
+    if marker["local_database"] is None:
+        msg = "the connection string was not saved; repeat --db from prepare to commit this run"
+        raise ValueError(msg)
+    args.db = marker["local_database"]
+
+
 async def _cmd_memorize_commit(args: argparse.Namespace) -> int:
     workspace = _memorize_workspace(args.run_id)
+    _apply_prepared_database(workspace, args)
     result = await commit_memorize(workspace, _build_backend(args))
     try:
         shutil.rmtree(workspace.base)

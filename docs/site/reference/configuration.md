@@ -86,11 +86,15 @@ A browser GET of an API base URL is not an embedding request and may return Not 
 
 memU expands `~` in the database file path to your home directory. Keep your existing database path when upgrading. On Windows, an explicit path can be written as `db = 'C:\data\memu.sqlite3'` (TOML literal string) or `db = "C:/data/memu.sqlite3"`. Change `--embed-provider` / `--embed-model` for another service; use `--embed-base-url` for a custom endpoint. `embedding.batch_size` must be a positive integer. Omitted model, key, endpoint and batch size follow provider defaults and supported provider environment variables.
 
+memU rejects plain SQLite file paths containing `?` on all platforms. Use a path such as `notes-work.db`. In an explicit `sqlite:///` URL, `?` still starts the query string. If you previously used `notes?work.db`, check `notes` for existing data before switching paths. memU does not move that data automatically.
+
 | Store | `local.db` value | Use |
 | --- | --- | --- |
 | SQLite | Absolute path or `sqlite:///...` URL | Local persistence; one writer at a time |
 | Postgres | `postgresql://...` or `postgres://...` DSN | Concurrent access; install `memu-cli[postgres]` |
 | In-memory | `:memory:` or `inmemory` | Disposable testing; no persistence across CLI processes |
+
+When you pass a SQLite file path or a plain `sqlite:///...` URL to `memu memorize prepare --db`, the returned commit command reuses that file even from another directory. An explicit `--db` at commit takes precedence. For PostgreSQL connection strings, SQLite `file:` URIs and SQLite URLs with query parameters, repeat `--db` at commit. memU keeps these values out of the run files and the printed command.
 
 Host adapters require an explicit local store. Keep the same database, provider and model for recording and retrieval. Remote embedding services receive the text being embedded and may charge for usage; fully offline operation requires local embeddings.
 
@@ -145,6 +149,7 @@ extracted = 0.58
 | `hosts.{pi,cursor,openclaw,workbuddy}.recall_sync` | `MEMU_{PI,CURSOR,OPENCLAW,WORKBUDDY}_RECALL_SYNC` |
 | `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
 | — (workspace paths) | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR` (override shared `~/.memu` mirror and `~/.memu/runs` staging roots) |
+| — (batch wall budget) | `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS` (soft per-run wall-clock budget in seconds across streaming micro-commit batches; defaults to `1200`) |
 
 Use native TOML booleans, numbers and arrays. Empty `sources.docs` / `sources.templates` disable remote refresh; an empty `telemetry.base_url` disables event delivery. The legacy `MEMU_LLM_PROVIDER` alias remains readable; new configuration uses `embedding.provider`.
 

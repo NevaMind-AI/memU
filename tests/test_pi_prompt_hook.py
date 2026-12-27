@@ -3,10 +3,14 @@ from __future__ import annotations
 import argparse
 import io
 import json
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from memu.hosts import instruction
+from memu.hosts import instruction, retrieval
 from memu.hosts.pi import hook_install, prompt_hook, query_extraction
 
 
@@ -59,6 +63,39 @@ async def test_prompt_hook_returns_context_and_log(tmp_path, monkeypatch, capsys
     assert trace["extraction_status"] == "failed"
     assert trace["session_id"] == "s"
     assert trace["returned_counts"] == {"hits": 1, "resources": 0}
+
+
+@pytest.mark.asyncio
+async def test_prompt_hook_serializes_local_timestamps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    created = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+    updated = datetime(2026, 1, 3, 3, 4, tzinfo=UTC)
+    timestamps = {"created_at": created, "updated_at": updated}
+    search = AsyncMock(
+        return_value={
+            "segments": [{"recall_file_id": "f1", "text": "A matched memory", "score": 0.9}],
+            "files": [{"id": "f1", "description": "Memory source", **timestamps}],
+            "resources": [{"caption": "A matched resource", **timestamps}],
+        }
+    )
+    backend = SimpleNamespace(progressive_retrieve=search)
+    monkeypatch.setattr(retrieval, "build_agentic_memory_backend_from_env", lambda: backend)
+    monkeypatch.setattr(retrieval, "retrieval_min_score", lambda kind: None)
+    monkeypatch.setenv("MEMU_QUERY_EXTRACT_ENABLED", "false")
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"prompt":"find a memory"}'))
+
+    assert await prompt_hook.prompt_hook(argparse.Namespace(base_dir=str(tmp_path))) == 0
+    captured = capsys.readouterr()
+    assert not captured.err
+    context = json.loads(json.loads(captured.out)["context"].removeprefix(retrieval.CONTEXT_PREFIX))
+    trace_path = next((tmp_path / "log/hooks/retrieve").glob("*.json"))
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert trace["status"] == "context_returned"
+    for layer in ("hits", "resources"):
+        assert context[layer] == trace["retrieve_result"][layer]
+        assert context[layer][0]["created_at"] == str(created)
+        assert context[layer][0]["updated_at"] == str(updated)
 
 
 @pytest.mark.asyncio

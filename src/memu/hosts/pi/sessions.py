@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_message_envelope
 
 AGENT_DIR = "~/.pi/agent"
 SESSION_DIR = "~/.pi/agent/sessions"
@@ -78,6 +79,19 @@ class PiTranscriptSource(TranscriptSource):
                     changed |= _drop_known_fields(block, _BLOCK_PRIVATE_FIELDS)
 
         return json.dumps(entry, ensure_ascii=False) if changed else record
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_message_envelope(clean, track)
+
+    def compaction_summary(self, record: str) -> str | None:
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(entry, dict) or entry.get("type") != "compaction":
+            return None
+        summary = entry.get("summary")
+        return summary if isinstance(summary, str) else ""
 
     def classify(self, record: str) -> RecordKind:
         try:

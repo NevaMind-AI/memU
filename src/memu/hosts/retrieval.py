@@ -22,6 +22,7 @@ import logging
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -100,8 +101,19 @@ def _mirror_source(base: Path, file: dict[str, Any]) -> Path | None:
     try:
         return write_recall_file(base, subdir, file)
     except OSError as exc:
-        logger.warning("Could not refresh %s mirror during retrieval (%s)", subdir, type(exc).__name__)
+        logger.warning("Could not refresh mirror at %s during retrieval (%s)", base / subdir, type(exc).__name__)
         return None
+
+
+def _project_source(record: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """Normalize local timestamps before host hooks render or log the result."""
+    projected = {key: record[key] for key in keys if key in record}
+    for key in ("created_at", "updated_at"):
+        if key in record:
+            value = record[key]
+            # Match the existing CLI JSON representation; leave cloud strings as-is.
+            projected[key] = str(value) if isinstance(value, datetime) else value
+    return projected
 
 
 def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
@@ -117,7 +129,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
     sources: dict[str, dict[str, Any]] = {}
     files = result.get("files", [])
     for file in files:
-        source = {key: file[key] for key in ("description", "track", "created_at", "updated_at") if key in file}
+        source = _project_source(file, "description", "track")
         if (path := _mirror_source(base, file)) is not None:
             source["path"] = str(path)
         elif "content" in file:
@@ -142,7 +154,7 @@ def _shape_for_agent(result: dict[str, Any]) -> dict[str, Any]:
 
     resources = []
     for resource in result.get("resources", []):
-        item = {key: resource[key] for key in ("caption", "score", "created_at", "updated_at") if key in resource}
+        item = _project_source(resource, "caption", "score")
         path = resource.get("url", resource.get("local_path"))
         if path is not None:
             item["path"] = path
