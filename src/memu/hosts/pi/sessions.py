@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_message_envelope
 
 AGENT_DIR = "~/.pi/agent"
 SESSION_DIR = "~/.pi/agent/sessions"
@@ -79,6 +80,19 @@ class PiTranscriptSource(TranscriptSource):
 
         return json.dumps(entry, ensure_ascii=False) if changed else record
 
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_message_envelope(clean, track)
+
+    def compaction_summary(self, record: str) -> str | None:
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(entry, dict) or entry.get("type") != "compaction":
+            return None
+        summary = entry.get("summary")
+        return summary if isinstance(summary, str) else ""
+
     def classify(self, record: str) -> RecordKind:
         try:
             entry = json.loads(record)
@@ -91,9 +105,9 @@ class PiTranscriptSource(TranscriptSource):
         if not isinstance(message, dict):
             return RecordKind.OTHER
         role = message.get("role")
-        if role in {"toolResult", "bashExecution"}:
+        if role in ("toolResult", "bashExecution"):
             return RecordKind.TOOL
-        if role not in {"user", "assistant"}:
+        if role not in ("user", "assistant"):
             return RecordKind.OTHER
 
         content = message.get("content")
@@ -101,7 +115,9 @@ class PiTranscriptSource(TranscriptSource):
             return RecordKind.MESSAGE
         if not isinstance(content, list):
             return RecordKind.OTHER
-        block_types = {block.get("type") for block in content if isinstance(block, dict)}
+        block_types = {
+            block["type"] for block in content if isinstance(block, dict) and isinstance(block.get("type"), str)
+        }
         if "text" in block_types:
             return RecordKind.MESSAGE
         if "toolCall" in block_types:

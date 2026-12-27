@@ -1,0 +1,12 @@
+{
+  "id": "memu",
+  "name": "memU",
+  "description": "Automatic memU prompt retrieval and background memory processing for OpenClaw sessions",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false
+  }
+}

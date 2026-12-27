@@ -8,6 +8,7 @@ import shutil
 from typing import Any
 
 from memu.hosts import installation as lifecycle
+from memu.hosts import instruction
 from memu.hosts.hooks.admission import workspace_lock
 from memu.hosts.install_language import text
 from memu.hosts.pi import hook_install
@@ -23,6 +24,12 @@ async def _command(argv: list[str]) -> int:
     return int(await args.handler(args))
 
 
+def _check_cleanup() -> None:
+    home = hook_install.agent_dir()
+    lifecycle.check_cleanup(home, "memu-pi", "AGENTS.md")
+    lifecycle.check_cleanup(home, "memu-pi", "AGENTS.override.md")
+
+
 def _check_files() -> None:
     try:
         hook_install.target()
@@ -36,6 +43,7 @@ async def _stage(stage: int, args: argparse.Namespace) -> None:
         if not executable:
             raise lifecycle.Blocked("未在 PATH 中找到 pi；请在可运行 pi 的终端中重新安装 memU。")
         _check_files()
+        _check_cleanup()
         print(text("   pi：{path}", path=executable))
     elif stage == 2:
         await lifecycle.backend(args, _command)
@@ -46,9 +54,16 @@ async def _stage(stage: int, args: argparse.Namespace) -> None:
             if not acquired:
                 raise lifecycle.Blocked("另一个 pi 扩展安装正在运行，请稍后重试。")
             _check_files()
+            _check_cleanup()
             path = hook_install.install(args.base_dir)
             if path.read_text(encoding="utf-8") != hook_install.extension_content(args.base_dir):
                 raise lifecycle.Failed("pi 扩展回读验证失败，请重新运行安装。")
+            home = hook_install.agent_dir()
+            instruction.cleanup(
+                [home / "AGENTS.md", home / "AGENTS.override.md"],
+                "memu-pi",
+                skills_dir=home / "skills",
+            )
 
 
 async def run(args: argparse.Namespace) -> int:

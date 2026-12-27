@@ -14,13 +14,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from memu.hosts import installation as lifecycle
 from memu.hosts import instruction
 from memu.hosts.bridging.recall_files import _atomic_write_text
+from memu.hosts.hermes.prompt_hook import prefetch_cmd, prompt_hook, recall_settings
 from memu.hosts.hermes.sessions import hermes_home
 from memu.hosts.hooks.admission import workspace_lock
 
 NAME = "memu-memory"
 MARKER = "# memU managed Hermes plugin."
+HOOK_EVENTS: dict[str, tuple[str, int]] = {
+    "pre_llm_call": ("prompt-hook", 45),
+    "on_session_end": ("memorize-hook", 10),
+}
 
 
 def home() -> Path:
@@ -66,7 +72,7 @@ def command(*argv: str) -> str:
     return result.stdout
 
 
-def _owned_hook(entry: Any) -> bool:
+def _owned_hook(entry: Any, subcommand: str | None = None) -> bool:
     if not isinstance(entry, dict) or not isinstance(entry.get("command"), str):
         return False
     try:
@@ -74,20 +80,25 @@ def _owned_hook(entry: Any) -> bool:
     except ValueError:
         return False
     offset = 2 if argv[1:2] == ["-I"] else 1
-    return argv[offset : offset + 3] == ["-m", "memu.hosts.hermes.cli", "memorize-hook"]
+    if argv[offset : offset + 2] != ["-m", "memu.hosts.hermes.cli"]:
+        return False
+    found = argv[offset + 2 : offset + 3]
+    if subcommand is not None:
+        return found == [subcommand]
+    return found in (["memorize-hook"], ["prompt-hook"])
 
 
-def configure_memorize(base: Path | None) -> None:
-    """Patch only our shell-hook entries; preserve unrelated hooks and consent."""
+def _configure_event_hook(event: str, subcommand: str, timeout: int, base: Path | None) -> None:
+    """Patch one memU shell-hook event entry; preserve unrelated hooks and consent."""
     hooks = json.loads(command("config", "get", "hooks", "--json"))
     if not isinstance(hooks, dict):
         raise TypeError("Hermes hooks configuration is not an object")  # noqa: TRY003
-    entries = hooks.get("on_session_end", [])
+    entries = hooks.get(event, [])
     if not isinstance(entries, list):
-        raise TypeError("Hermes on_session_end hooks must be a list")  # noqa: TRY003
+        raise TypeError(f"Hermes {event} hooks must be a list")  # noqa: TRY003
 
-    previous = [entry["command"] for entry in entries if _owned_hook(entry)]
-    kept = [entry for entry in entries if not _owned_hook(entry)]
+    previous = [entry["command"] for entry in entries if _owned_hook(entry, subcommand)]
+    kept = [entry for entry in entries if not _owned_hook(entry, subcommand)]
     hook_command = None
     if base is not None:
         hook_command = shlex.join([
@@ -95,19 +106,19 @@ def configure_memorize(base: Path | None) -> None:
             "-I",
             "-m",
             "memu.hosts.hermes.cli",
-            "memorize-hook",
+            subcommand,
             "--base-dir",
             str(base.expanduser().resolve()).replace("\\", "/"),
         ])
-        kept.append({"command": hook_command, "timeout": 10})
+        kept.append({"command": hook_command, "timeout": timeout})
     if kept:
-        hooks["on_session_end"] = kept
+        hooks[event] = kept
     else:
-        hooks.pop("on_session_end", None)
+        hooks.pop(event, None)
     if kept:
-        command("config", "set", "hooks.on_session_end", json.dumps(kept))
+        command("config", "set", f"hooks.{event}", json.dumps(kept))
     else:
-        command("config", "unset", "hooks.on_session_end")
+        command("config", "unset", f"hooks.{event}")
     if json.loads(command("config", "get", "hooks", "--json")) != hooks:
         raise RuntimeError("Hermes shell hook configuration readback failed")  # noqa: TRY003
     allowlist = home() / "shell-hooks-allowlist.json"
@@ -118,14 +129,32 @@ def configure_memorize(base: Path | None) -> None:
     approvals = [
         item
         for item in approvals
-        if not (isinstance(item, dict) and item.get("event") == "on_session_end" and item.get("command") in previous)
+        if not (isinstance(item, dict) and item.get("event") == event and item.get("command") in previous)
     ]
     if hook_command:
-        approvals.append({"event": "on_session_end", "command": hook_command})
+        approvals.append({"event": event, "command": hook_command})
     consent["approvals"] = approvals
     _atomic_write_text(allowlist, json.dumps(consent, indent=2) + "\n")
     if hook_command and hook_command not in command("hooks", "list"):
-        raise RuntimeError("Hermes did not recognize the installed memorize shell hook")  # noqa: TRY003
+        raise RuntimeError(f"Hermes did not recognize the installed {subcommand} shell hook")  # noqa: TRY003
+
+
+def configure_memorize(base: Path | None) -> None:
+    """Patch only our on_session_end memorize hook; preserve unrelated hooks and consent."""
+    subcommand, timeout = HOOK_EVENTS["on_session_end"]
+    _configure_event_hook("on_session_end", subcommand, timeout, base)
+
+
+def configure_prompt_hook(base: Path | None) -> None:
+    """Patch only our pre_llm_call retrieval hook; preserve unrelated hooks and consent."""
+    subcommand, timeout = HOOK_EVENTS["pre_llm_call"]
+    _configure_event_hook("pre_llm_call", subcommand, timeout, base)
+
+
+def configure_hooks(base: Path | None) -> None:
+    """Install or remove both Hermes shell hooks (pre_llm_call + on_session_end)."""
+    configure_memorize(base)
+    configure_prompt_hook(base)
 
 
 def remove_legacy_plugin() -> int:
@@ -159,7 +188,7 @@ async def remove(args: argparse.Namespace) -> int:
         if not acquired:
             print("Another Hermes installation update is running", file=sys.stderr)
             return 2
-        instruction.check_skill_cleanup(home() / "skills", "memu-hermes")
+        lifecycle.check_cleanup(home(), "memu-hermes", "SOUL.md")
         if platform.system() == "Windows":
             from memu.hosts.hermes.install import _command
 
@@ -168,23 +197,48 @@ async def remove(args: argparse.Namespace) -> int:
             if code:
                 return 1
         configure_memorize(None)
+        configure_prompt_hook(None)
         removed = remove_legacy_plugin()
-        instruction.remove(home() / "SOUL.md", "memu-hermes")
-        instruction.remove_skill(home() / "skills", "memu-hermes")
-    notice = (
-        "Start a fresh Hermes session to refresh SOUL.md; restart running Hermes processes after legacy plugin removal."
-    )
+        cleaned = instruction.cleanup([home() / "SOUL.md"], "memu-hermes", skills_dir=home() / "skills")
+    notice = "Start a fresh Hermes session to unload memU hooks; restart running Hermes processes after legacy plugin removal."
     if args.json:
-        print(json.dumps({"status": "passed", "removed": removed, "notice": notice}))
+        print(json.dumps({"status": "passed", "removed": removed, "artifacts_removed": len(cleaned), "notice": notice}))
     else:
-        print(f"Removed memU instructions and {removed} legacy plugin(s). {notice}")
+        print(
+            f"Removed memU hooks, {len(cleaned)} legacy instruction artifact(s), and {removed} legacy plugin(s). {notice}"
+        )
+    return 0
+
+
+async def _install_hooks_cmd(args: argparse.Namespace) -> int:
+    configure_hooks(Path(args.base_dir))
+    print("Installed Hermes pre_llm_call and on_session_end hooks")
+    return 0
+
+
+async def _remove_hooks_cmd(_args: argparse.Namespace) -> int:
+    configure_hooks(None)
+    print("Removed memU Hermes hooks")
     return 0
 
 
 def register(sub: Any) -> None:
-    parser = sub.add_parser("uninstall", help="Remove managed Hermes instructions and legacy plugin; preserve memory")
+    parser = sub.add_parser(
+        "uninstall", help="Remove memU Hermes hooks, legacy instructions, and legacy plugin; preserve memory"
+    )
     from memu.hosts.hermes.cli import SPEC
 
     parser.add_argument("--base-dir", default=SPEC.default_base_dir, help="memU working directory for legacy tasks")
     parser.add_argument("--json", action="store_true")
     parser.set_defaults(handler=remove)
+
+    for name, handler, help_text in (
+        ("recall-settings", recall_settings, "Resolve Hermes recall timing from shared configuration"),
+        ("install-hook", _install_hooks_cmd, "Register memU shell hooks in Hermes configuration"),
+        ("remove-hook", _remove_hooks_cmd, "Remove memU shell hooks from Hermes configuration"),
+        ("prompt-hook", prompt_hook, "Handle a Hermes pre_llm_call event on stdin"),
+        ("prefetch", prefetch_cmd, "Internal background retrieval prefetch worker for Hermes"),
+    ):
+        hook_parser = sub.add_parser(name, help=help_text)
+        hook_parser.add_argument("--base-dir", default=SPEC.default_base_dir)
+        hook_parser.set_defaults(handler=handler)

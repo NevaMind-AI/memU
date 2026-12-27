@@ -17,7 +17,7 @@ from memu.hosts import instruction, templates
 
 BINARY = "memu-codex"
 
-MEMORY_KEYS = "{input_path} {track_dir}"  # the memory-job template's required placeholders
+MEMORY_KEYS = "{input_path} {read_dir} {track_dir}"  # the memory-job template's required placeholders
 
 
 class _FakeResponse:
@@ -53,7 +53,7 @@ def _server_down(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_valid_accepts_a_well_formed_template() -> None:
-    assert templates._valid(f"do the thing {MEMORY_KEYS}", {"input_path", "track_dir"})
+    assert templates._valid(f"do the thing {MEMORY_KEYS}", {"input_path", "read_dir", "track_dir"})
 
 
 @pytest.mark.parametrize(
@@ -66,7 +66,7 @@ def test_valid_accepts_a_well_formed_template() -> None:
     ],
 )
 def test_valid_rejects_malformed_templates(text: str) -> None:
-    assert not templates._valid(text, {"input_path", "track_dir"})
+    assert not templates._valid(text, {"input_path", "read_dir", "track_dir"})
 
 
 # --- fetch: validated server copy, or None; a good fetch refreshes the cache ---

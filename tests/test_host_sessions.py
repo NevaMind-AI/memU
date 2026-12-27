@@ -224,7 +224,7 @@ def test_codex_classify() -> None:
     assert source.classify(_line({"payload": {"type": "reasoning"}})) is RecordKind.OTHER
 
 
-def _codex_user(*texts: str) -> str:
+def _codex_user(*texts: object) -> str:
     content = [{"type": "input_text", "text": text} for text in texts]
     return _line({"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}})
 
@@ -267,6 +267,15 @@ def test_codex_injected_filter_never_costs_a_real_message() -> None:
     )
     assert source.classify(_codex_user("what does <environment_context> mean?")) is RecordKind.MESSAGE
     assert source.classify(_line(assistant)) is RecordKind.MESSAGE
+
+
+def test_codex_injected_filter_keeps_records_with_non_string_text() -> None:
+    """A null or non-string ``text`` is not an injection marker, so it keeps the
+    record instead of aborting the scan."""
+    source = CodexTranscriptSource()
+    assert source.classify(_codex_user(None)) is RecordKind.MESSAGE
+    assert source.classify(_codex_user(None, "<environment_context></environment_context>")) is RecordKind.MESSAGE
+    assert source.classify(_codex_user(42)) is RecordKind.MESSAGE
 
 
 def test_codex_sanitize_filters_known_private_fields_and_keeps_unknown_ones(tmp_path: pathlib.Path) -> None:
@@ -613,6 +622,43 @@ def test_claude_code_prepare_sanitizes_output_without_changing_cursor(tmp_path: 
         "lines": 3,
         "last_timestamp": "2026-08-31T12:00:02Z",
     }
+
+
+@pytest.mark.parametrize("has_followup", [False, True])
+def test_claude_code_prepare_skips_compaction_summary(tmp_path: pathlib.Path, has_followup: bool) -> None:
+    session = tmp_path / "session.jsonl"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    out_dir = tmp_path / "out"
+    followup: dict[str, object] = {
+        "type": "user",
+        "message": {"role": "user", "content": "Use PostgreSQL for Orion instead."},
+    }
+    records: list[dict[str, object]] = [
+        {"type": "user", "message": {"role": "user", "content": "Use SQLite for Orion."}},
+        {"type": "system", "subtype": "compact_boundary"},
+        {
+            "type": "user",
+            "isCompactSummary": True,
+            "isVisibleInTranscriptOnly": True,
+            "message": {"role": "user", "content": "Summary of the previous conversation."},
+        },
+    ]
+    if has_followup:
+        records.append(followup)
+    session.write_text("\n".join(_line(record) for record in records) + "\n", encoding="utf-8")
+    manifest.write_text(json.dumps({session.name: {"lines": 1}}), encoding="utf-8")
+
+    prepared = prepare_transcripts(ClaudeCodeTranscriptSource(tmp_path), out_dir, manifest, 10, pending)
+
+    assert prepared == int(has_followup)
+    assert json.loads(pending.read_text(encoding="utf-8"))[session.name]["lines"] == len(records)
+    if has_followup:
+        for name in ("1.jsonl", "1_full.jsonl"):
+            lines = (out_dir / name).read_text(encoding="utf-8").splitlines()
+            assert [json.loads(line) for line in lines] == [followup]
+    else:
+        assert not list(out_dir.glob("*.jsonl"))
 
 
 # ── Cursor ─────────────────────────────────────────────────────────────────────

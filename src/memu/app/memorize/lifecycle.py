@@ -15,8 +15,8 @@ from memu.app.memorize.materialize import (
 from memu.hosts import templates
 from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
 from memu.hosts.bridging.layout import TRACK_DIRS
-from memu.hosts.bridging.manifest import diff_tracked, snapshot_tracked
-from memu.hosts.bridging.recall_files import read_recall_file, write_recall_file
+from memu.hosts.bridging.manifest import diff_tracked, hash_file, load_manifest, save_manifest, snapshot_tracked
+from memu.hosts.bridging.recall_files import finalize_recall_file, read_recall_file, write_recall_file
 from memu.hosts.bridging.resources import RESOURCE_JOB_TEMPLATE, prepare_resource_job, read_resources
 
 
@@ -114,12 +114,27 @@ async def _mirror_recall_files(
             return
 
 
+def _run_database(db: str) -> str | None:
+    """Anchor SQLite paths at prepare time. Never copy connection credentials into a run."""
+    if db in {":memory:", "inmemory", "sqlite://", "sqlite:///:memory:"}:
+        return db
+    if db.startswith("sqlite:///"):
+        path = db.removeprefix("sqlite:///")
+        if path.startswith("file:") or "?" in path:
+            return None
+        return f"sqlite:///{Path(path).absolute()}"
+    if "://" in db:
+        return None
+    return str(Path(db).expanduser().absolute())
+
+
 async def prepare_memorize(
     memorize_input: list[MemorizeInput] | MemorizeInput,
     workspace: MemorizeWorkspace,
     backend: AgenticMemoryBackend,
     *,
     verify_command: str,
+    local_database: str | None = None,
     only: Literal["memory"] | None = None,
 ) -> PreparedMemorizeRun:
     """Prepare one batch of developer sessions for external self-evolve work."""
@@ -164,16 +179,44 @@ async def prepare_memorize(
             template=templates.resolve(templates.RESOURCE_JOB, RESOURCE_JOB_TEMPLATE),
         )
 
-    _atomic_write_text(
-        workspace.active_run,
-        json.dumps(
-            {"schema_version": memorize_inputs[0].schema_version, "evolve_selection": only or "all"},
-            separators=(",", ":"),
-        )
-        + "\n",
-    )
+    marker: dict[str, str | None] = {
+        "schema_version": memorize_inputs[0].schema_version,
+        "evolve_selection": only or "all",
+    }
+    if local_database is not None:
+        # A null value requires --db again. An absent key keeps the usual CLI defaults.
+        marker["local_database"] = _run_database(local_database)
+    _atomic_write_text(workspace.active_run, json.dumps(marker, separators=(",", ":")) + "\n")
     jobs = sorted(workspace.jobs.glob("*.txt"), key=_numeric_path_key)
     return PreparedMemorizeRun(transcript=transcripts, jobs=jobs)
+
+
+def _finalize_memorize_manifest(
+    workspace: MemorizeWorkspace,
+    changed: list[Path],
+    recall_files: list[dict[str, Any]],
+    submitted_hashes: list[str],
+    track_dirs: list[str],
+) -> None:
+    new_manifest = {
+        key: value for key, value in load_manifest(workspace.manifest).items() if (workspace.base / key).is_file()
+    }
+    modified_mid_commit = False
+    for path, recall_file, pre_hash in zip(changed, recall_files, submitted_hashes, strict=True):
+        key = path.relative_to(workspace.base).as_posix()
+        if path.is_file() and hash_file(path) == pre_hash:
+            finalize_recall_file(path, recall_file)
+            if path.is_file():
+                new_manifest[key] = hash_file(path)
+            else:
+                new_manifest.pop(key, None)
+        else:
+            modified_mid_commit = True
+            new_manifest.pop(key, None)
+    if modified_mid_commit:
+        save_manifest(workspace.manifest, new_manifest)
+    else:
+        snapshot_tracked(workspace.base, track_dirs, workspace.manifest)
 
 
 async def commit_memorize(workspace: MemorizeWorkspace, backend: AgenticMemoryBackend) -> dict[str, Any]:
@@ -193,6 +236,10 @@ async def commit_memorize(workspace: MemorizeWorkspace, backend: AgenticMemoryBa
     subdir_track = {subdir: track for track, subdir in TRACK_DIRS.items()}
     changed = diff_tracked(workspace.base, track_dirs, workspace.manifest)
     recall_files = [read_recall_file(path, subdir_track[path.relative_to(workspace.base).parts[0]]) for path in changed]
+    submitted_hashes = [hash_file(path) for path in changed]
+    submitted_resources_hash = (
+        hash_file(workspace.resources) if selection == "all" and workspace.resources.is_file() else None
+    )
     resources = read_resources(workspace.resources) if selection == "all" else []
     result = await backend.commit_results(recall_files=recall_files, resource=resources)
 
@@ -209,16 +256,18 @@ async def commit_memorize(workspace: MemorizeWorkspace, backend: AgenticMemoryBa
         raise RuntimeError(msg) from exc
 
     try:
-        for path, recall_file in zip(changed, recall_files, strict=True):
-            if recall_file["track"] == "memory" and not recall_file["content"].strip():
-                path.unlink(missing_ok=True)
-        snapshot_tracked(workspace.base, track_dirs, workspace.manifest)
+        _finalize_memorize_manifest(workspace, changed, recall_files, submitted_hashes, track_dirs)
         for stale in workspace.jobs.glob("*.txt"):
             stale.unlink()
         for stale in workspace.input.glob("*.jsonl"):
             stale.unlink()
         if selection == "all":
             workspace.resource_log.unlink(missing_ok=True)
+        if (
+            submitted_resources_hash is not None
+            and workspace.resources.is_file()
+            and hash_file(workspace.resources) == submitted_resources_hash
+        ):
             workspace.resources.unlink(missing_ok=True)
         workspace.active_run.unlink()
     except OSError as exc:

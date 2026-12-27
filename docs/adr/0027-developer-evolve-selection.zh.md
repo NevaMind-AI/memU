@@ -1,8 +1,8 @@
-# 0025：为每次开发者记忆运行持久化演化类型选择
+# 0027：为每次开发者记忆运行持久化演化类型选择
 
 状态：Accepted。
 
-[English](0025-developer-evolve-selection.md) · 关联：[#697](https://github.com/NevaMind-AI/memU/issues/697)、[ADR 0019](0019-developer-run-workspaces.md)
+[English](0027-developer-evolve-selection.md) · 关联：[#697](https://github.com/NevaMind-AI/memU/issues/697)、[ADR 0019](0019-developer-run-workspaces.md)
 
 开发者应用有时只需要更新用户记忆。为这次运行生成技能和资源任务，会增加与目标知识类型无关的工作。默认行为仍是完整的 memory、skill 和 resource 流程。
 

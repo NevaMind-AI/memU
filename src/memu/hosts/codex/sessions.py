@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import ClassVar
 from uuid import UUID
 
-from memu.hosts.base import RecordKind, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_codex_record
 
 SESSION_DIR = "~/.codex/sessions"
 
@@ -44,7 +45,7 @@ def _injected(payload: dict) -> bool:
     if not isinstance(content, list):
         return False
     texts = [item.get("text", "") for item in content if isinstance(item, dict)]
-    return bool(texts) and all(text.lstrip().startswith(_INJECTED_PREFIXES) for text in texts)
+    return bool(texts) and all(isinstance(text, str) and text.lstrip().startswith(_INJECTED_PREFIXES) for text in texts)
 
 
 class CodexTranscriptSource(TranscriptSource):
@@ -101,6 +102,9 @@ class CodexTranscriptSource(TranscriptSource):
                     changed = True
 
         return json.dumps(entry, ensure_ascii=False) if changed else record
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_codex_record(clean, track)
 
     def classify(self, record: str) -> RecordKind:
         try:

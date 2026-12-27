@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -436,14 +437,17 @@ class AgenticMixin:
         if not deduped:
             return []
 
-        # One listing for the whole payload; this used to be re-read per item.
-        existing = list(store.resource_repo.list_resources(where=user_scope or None).values())
+        # Index only incoming URLs, preserving repository order for duplicate survivors.
+        existing_by_url: dict[str, list[Resource]] = {url: [] for url in deduped}
+        for resource in store.resource_repo.list_resources(where=user_scope or None).values():
+            if resource.url in existing_by_url:
+                existing_by_url[resource.url].append(resource)
         plans: list[_ResourcePlan] = []
         for url, item in deduped.items():
             caption = (item.get("description") or "").strip() or None
             # The first row for this url is the one the write keeps; any others are
             # duplicates an older commit path left behind.
-            matches = [res for res in existing if res.url == url]
+            matches = existing_by_url[url]
             current = matches[0] if matches else None
 
             caption_ticket = None
@@ -525,20 +529,16 @@ class AgenticMixin:
     ) -> list[_RecallFilePlan]:
         """Resolve each ``{name, track, description, content}`` and request its vectors.
 
-        Keyed by case/separator-normalized ``name`` within the record's ``track`` (``memory``/``skill``). New files embed
-        their ``name: description`` for file-level recall. Existing files always take the new
-        content and re-embed only when the description actually changed — commit always carries
-        a description (read from the local file), but it's usually unchanged.
+        Within a user scope and track, match names exactly after trimming surrounding
+        whitespace. Repeated ``(track, name)`` pairs keep the last entry in the batch.
 
-        Reads and requests only (see :meth:`commit_results`). Names normalize before
-        deduplication and lookup; existing non-canonical records are not migrated.
-        Repeated canonical ``(track, name)`` pairs
-        collapse to their last occurrence, for the same reason paths do in
-        :meth:`_plan_resources`.
+        New files embed their ``name: description`` for file-level recall. Existing files
+        always take the new content and refresh the file vector only for a changed description.
+        This step only reads and requests vectors (see :meth:`commit_results`).
         """
         deduped: dict[tuple[str, str], dict[str, Any]] = {}
         for item in recall_files:
-            name = (item.get("name") or "").strip().lower().replace(" ", "-").replace("_", "-")
+            name = (item.get("name") or "").strip()
             if not name:
                 msg = "recall-file name must not be empty"
                 raise ValueError(msg)
@@ -686,7 +686,9 @@ class AgenticMixin:
         texts: list[str] = []
         for line in (content or "").split("\n"):
             stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            # ATX headings require one to six hashes followed by a space,
+            # a tab or the end of the line. Issue numbers and tags are text.
+            if not stripped or re.match(r"^#{1,6}(?:[ \t]|$)", stripped):
                 continue
             texts.append(stripped)
         return list(dict.fromkeys(texts))

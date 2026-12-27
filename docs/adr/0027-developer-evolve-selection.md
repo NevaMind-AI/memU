@@ -1,8 +1,8 @@
-# 0025: Persist the Evolve Selection for Each Developer Memorize Run
+# 0027: Persist the Evolve Selection for Each Developer Memorize Run
 
 Status: Accepted.
 
-[中文](0025-developer-evolve-selection.zh.md) · Related: [#697](https://github.com/NevaMind-AI/memU/issues/697), [ADR 0019](0019-developer-run-workspaces.md)
+[中文](0027-developer-evolve-selection.zh.md) · Related: [#697](https://github.com/NevaMind-AI/memU/issues/697), [ADR 0019](0019-developer-run-workspaces.md)
 
 Developer applications may need to update only user memory. Generating skill and
 resource jobs for that run adds work unrelated to the requested knowledge kind.

@@ -1,37 +1,28 @@
-"""``memu-workbuddy`` — the WorkBuddy host adapter's command-line surface.
-
-The verbs are the shared host-adapter surface (:mod:`memu.hosts.host_cli`); this
-module is the WorkBuddy declaration: where its sessions live, and which file its
-standing instruction lands in.
-
-Usage:
-    memu-workbuddy retrieve "<query>"    # the inject seam — what the agent runs each turn
-    memu-workbuddy install-instruction   # the inject seam — patch ~/.workbuddy/SOUL.md
-    memu-workbuddy prepare               # slice new sessions into job files
-    memu-workbuddy verify-resources      # filter the touched-file log (run by a job)
-    memu-workbuddy commit                # submit what the agent produced back to memU
-    memu-workbuddy doctor                # check config + store before relying on them
-    memu-workbuddy docs install          # print the agent-facing install guide
-    memu-workbuddy docs uninstall        # print the agent-facing removal guide
-"""
+"""``memu-workbuddy`` — the WorkBuddy host adapter's command-line surface."""
 
 from __future__ import annotations
 
 import sys
+from typing import Any
 
+from memu.hosts import hooks
 from memu.hosts.host_cli import HostSpec, run
+from memu.hosts.workbuddy import hook_install, memorize_hook
 from memu.hosts.workbuddy.sessions import SESSION_DIR, WorkBuddyTranscriptSource
 
 HOST = "workbuddy"
+SESSION_ID_ENV = "WORKBUDDY_SESSION_ID"
 
 SOUL_MD = "~/.workbuddy/SOUL.md"
-"""WorkBuddy's global behavior file — loaded into every session, so standing
-instructions that must run before every answer belong here rather than among the
-facts and summaries in long-term memory."""
+"""Legacy global behavior instruction fallback; hooks handle prompt retrieval and memorization."""
 
 MEMORY_MD = "~/.workbuddy/MEMORY.md"
-"""The legacy inject target. Existing installs are migrated from this file when
-``install-instruction`` runs against the default ``SOUL_MD`` target."""
+"""Legacy inject target migrated or cleaned up by instruction/install flows."""
+
+
+def _register_extra(sub: Any) -> None:
+    hook_install.register(sub)
+
 
 SPEC = HostSpec(
     host=HOST,
@@ -43,7 +34,23 @@ SPEC = HostSpec(
     session_help="WorkBuddy session log (one project dir per escaped cwd)",
     instruction_path=SOUL_MD,
     legacy_instruction_paths=(MEMORY_MD,),
-    schedule_backend="native",
+    schedule_backend="hook",
+    session_id_env=SESSION_ID_ENV,
+    needs_headless_auth=False,
+    hook=hooks.HookSpec(
+        agent=hooks.HeadlessAgent(argv=("codebuddy", "-p", "--output-format", "stream-json", "--verbose", "-y")),
+        stream_output=memorize_hook.stream_agent,
+    ),
+    register_extra=_register_extra,
+    install_hint=(
+        "  Install the standalone CodeBuddy CLI (shares WorkBuddy's engine & login):\n"
+        "    npm install -g @tencent-ai/codebuddy-code\n"
+        "  Or pass --agent PATH / MEMU_WORKBUDDY_AGENT to point at a compatible headless agent."
+    ),
+    auth_hint=(
+        "    Sign in inside the WorkBuddy desktop app, run `/login` inside `codebuddy`,\n"
+        "    or export CODEBUDDY_API_KEY / CODEBUDDY_AUTH_TOKEN."
+    ),
 )
 
 

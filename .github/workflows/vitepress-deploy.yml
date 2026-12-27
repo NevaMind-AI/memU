@@ -1,0 +1,65 @@
+name: VitePress Deploy
+
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '.github/workflows/vitepress-deploy.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/vitepress-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: docs/package.json
+          cache: true
+          cache_dependency_path: docs/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
+        with:
+          name: vitepress-site
+          path: docs/.vitepress/dist
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: >-
+      github.repository == 'NevaMind-AI/memU' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: vitepress-gh-pages
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: vitepress-site
+          path: docs/.vitepress/dist
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: docs/.vitepress/dist
+          cname: docs.memu.pro
