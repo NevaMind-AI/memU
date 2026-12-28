@@ -28,14 +28,9 @@ api_key = "YOUR_MEMU_KEY"
 # base_url = "https://api.memu.so/api/v4/memory/"
 ```
 
-要让首次 `init` 事件发往 Staging，请在运行 `init` **之前**设置并核验两个端点：
+普通安装使用默认地址。Cloud（`--cloud-base-url`）和 Events（`--events-base-url`）的地址相互独立。首次运行 `init` 前，可用 `config show` 核对两个地址及环境变量覆盖情况。
 
-```sh
-memu-pi config --cloud --cloud-base-url https://stage.example/api/ --events-base-url https://stage.example/analytics/events
-memu-pi config show
-```
-
-请使用可信的完整 Events 地址：如果已设置 Cloud 密钥，事件请求会携带它。用 `config show` 检查两个地址和环境变量覆盖情况（隐藏 URL 中的用户信息、查询参数和片段）。两种模式下，省略 `--events-base-url` 会保留 `telemetry.base_url`，`--events-base-url=` 禁用投递，`--events-base-url default` 删除配置覆盖并恢复默认地址。环境变量 `MEMU_EVENTS_BASE_URL` 为空时仍禁用投递。
+事件请求可能携带 Cloud 密钥，请使用可信的完整 Events 地址。两种模式下，省略 `--events-base-url` 会保留 `telemetry.base_url`，`--events-base-url=` 禁用投递，`--events-base-url default` 恢复默认地址。环境变量 `MEMU_EVENTS_BASE_URL` 为空时会覆盖已保存的设置并禁用投递。
 
 Cloud 目前保存 memory 和 skill recall files；工作区 resources 可以提交，但云端尚未持久化或检索这些资源。
 
