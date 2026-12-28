@@ -472,14 +472,35 @@ with patch.object(events, '_post', return_value=events.ACCEPTED) as post:
     )
 
 
-def test_events_disable_keep_and_reset(config: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_events_disable_keep_and_reset(
+    config: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.delenv("MEMU_EVENTS_BASE_URL", raising=False)
     assert run(SPEC, ["config", "--local", "--events-base-url", ""]) == 0
     assert run(SPEC, ["config", "--local"]) == 0
     assert events.events_url() is None
+    assert run(SPEC, ["config", "show"]) == 0
+    assert "events    disabled" in capsys.readouterr().out
     assert run(SPEC, ["config", "--local", "--events-base-url", "default"]) == 0
     assert "MEMU_EVENTS_BASE_URL" not in config_file.read()
     assert events.events_url() == events.DEFAULT_EVENTS_URL
+    assert run(SPEC, ["config", "show"]) == 0
+    assert events.DEFAULT_EVENTS_URL not in capsys.readouterr().out
+
+
+def test_show_events_only_when_explicit(
+    config: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("MEMU_EVENTS_BASE_URL", raising=False)
+    assert run(SPEC, ["config", "--cloud", "--cloud-base-url", "https://cloud.invalid/"]) == 0
+    assert run(SPEC, ["config", "show"]) == 0
+    out = capsys.readouterr().out
+    assert "https://cloud.invalid/" in out
+    assert events.DEFAULT_EVENTS_URL not in out and not any(line.startswith("events ") for line in out.splitlines())
+    monkeypatch.setenv("MEMU_EVENTS_BASE_URL", "https://override.invalid/events?token=secret")
+    assert run(SPEC, ["config", "show"]) == 0
+    out = capsys.readouterr().out
+    assert "MEMU_EVENTS_BASE_URL=https://override.invalid/events" in out and "secret" not in out
 
 
 def test_show_endpoints(

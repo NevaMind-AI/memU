@@ -411,6 +411,8 @@ def _show_endpoints(values: dict[str, str]) -> None:
         override = os.environ.get(key)
         if key == "MEMU_CLOUD_BASE_URL":
             stored, override = stored or None, override or None
+        elif stored is None and override is None:
+            continue
         text = _safe_url(stored) if stored is not None else f"{default} (default)"
         if override is not None:
             text += f" (environment override: {key}={_safe_url(override)})"

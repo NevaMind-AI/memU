@@ -28,9 +28,7 @@ api_key = "YOUR_MEMU_KEY"
 # base_url = "https://api.memu.so/api/v4/memory/"
 ```
 
-普通安装使用默认地址。Cloud（`--cloud-base-url`）和 Events（`--events-base-url`）的地址相互独立。首次运行 `init` 前，可用 `config show` 核对两个地址及环境变量覆盖情况。
-
-事件请求可能携带 Cloud 密钥，请使用可信的完整 Events 地址。两种模式下，省略 `--events-base-url` 会保留 `telemetry.base_url`，`--events-base-url=` 禁用投递，`--events-base-url default` 恢复默认地址。环境变量 `MEMU_EVENTS_BASE_URL` 为空时会覆盖已保存的设置并禁用投递。
+普通安装使用默认地址。
 
 Cloud 目前保存 memory 和 skill recall files；工作区 resources 可以提交，但云端尚未持久化或检索这些资源。
 
@@ -129,6 +127,12 @@ extracted = 0.58
 ```
 
 `short` / `long` 使用独立的 **200 个非空白字符**分界；hook 根据原始输入分类，手动检索根据传入的查询分类。提取成功使用 `extracted`。阈值必须是 -1 到 1 之间的有限数值。Local 应按实际 Embedding 模型校准。分数过滤作用于匹配片段及其来源文件；resources 独立返回。相似度不保证语义相关。
+
+## 高级设置：自定义端点与遥测 {#endpoints}
+
+Cloud（`--cloud-base-url`）和 Events（`--events-base-url`）的地址相互独立。事件请求可能携带 Cloud 密钥，请使用可信的完整 Events 地址。首次运行 `init` 前，可用 `config show` 核对自定义设置和环境变量覆盖情况。仅当设置了 `telemetry.base_url` 或 `MEMU_EVENTS_BASE_URL` 时才显示 Events 行，空值也算已设置。
+
+省略 `--events-base-url` 会保留已保存的设置，`--events-base-url=` 禁用事件投递，`--events-base-url default` 恢复默认地址。环境变量 `MEMU_EVENTS_BASE_URL` 为空时会覆盖已保存的设置并禁用投递。如需退出遥测，请设置 `MEMU_TELEMETRY=0` 或 `DO_NOT_TRACK=1`。
 
 ## 环境变量覆盖 {#environment}
 

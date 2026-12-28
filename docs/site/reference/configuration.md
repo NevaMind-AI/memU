@@ -28,9 +28,7 @@ api_key = "YOUR_MEMU_KEY"
 # base_url = "https://api.memu.so/api/v4/memory/"
 ```
 
-Standard installations use the default endpoints. Cloud (`--cloud-base-url`) and Events (`--events-base-url`) are independent. Before the first `init`, use `config show` to check both URLs and any environment overrides.
-
-Use a trusted, full Events URL because requests may include your Cloud key. In either mode, omit `--events-base-url` to keep `telemetry.base_url`, use `--events-base-url=` to disable delivery, or use `--events-base-url default` to restore the default. An empty `MEMU_EVENTS_BASE_URL` overrides the saved setting and disables delivery.
+Standard installations use the default endpoints.
 
 Cloud currently stores memory and skill recall files; workspace resources can be submitted but are not yet persisted or retrieved by Cloud.
 
@@ -129,6 +127,12 @@ extracted = 0.58
 ```
 
 `short` / `long` use a separate boundary of **200 non-whitespace characters**; hooks classify the original prompt, while manual retrieval classifies the supplied query. A successful extraction uses `extracted`. Cutoffs must be finite numbers between -1 and 1. Calibrate Local values against your embedding model. Score filtering applies to matched segments and their files; resources are independent. Similarity is not a guarantee of semantic relevance.
+
+## Advanced: custom endpoints and telemetry {#endpoints}
+
+Cloud (`--cloud-base-url`) and Events (`--events-base-url`) are independent. Use a trusted, full Events URL because requests may include your Cloud key. Before the first `init`, `config show` lets you check custom settings and environment overrides. The Events row appears only when `telemetry.base_url` or `MEMU_EVENTS_BASE_URL` is set, including an empty value.
+
+Omit `--events-base-url` to keep the saved setting, use `--events-base-url=` to disable event delivery, or use `--events-base-url default` to restore the default. An empty `MEMU_EVENTS_BASE_URL` overrides the saved setting and disables delivery. To opt out of telemetry, set `MEMU_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 
 ## Environment overrides {#environment}
 
