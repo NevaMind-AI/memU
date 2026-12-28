@@ -69,7 +69,7 @@ VitePress 根据 `docs/site/public/skills/versions.json` 生成双语[版本索�
 
 `/skills/main/SKILL.md` 是本次构建的 `HEAD:SKILL.md` 逐字节副本，供开发预览。根目录指南变更在 PR 中只触发构建，合入 `main` 后自动发布。预览不参与发布渠道选择，即使没有发布版也不作兜底。
 
-Docs 只分发静态文件。用户入口 `memu.so/SKILL.md` 的选包、环境配置和访问统计由 Dashboard 负责。调用双占位符渲染器前，适配层需将 `<!-- skill_install_command -->` 后代码块中的命令替换为 `{{skill_install_command}}`，将 `<!-- skill_configuring_staging -->` 注释替换为 `{{skill_configuring_staging}}`，各一次。这样环境配置位于包安装之后、初始化和读取宿主指南之前。没有这些标记的旧文件（包括 0.10.0 和 0.11.0b4）只作归档，其安装命令未锁定标签对应的包版本。
+`memu.so/SKILL.md` 的选包、环境配置和访问统计由 Dashboard 负责。Dashboard 可直接读取 `main`、固定版本、`stable` 或 `beta` 下与原文同目录的 `SKILL.template.md`。构建时从对应版本的根目录 `SKILL.md` 派生模板：将 `<!-- skill_install_command -->` 和默认命令替换为 `sh` 代码块中的 `{{skill_install_command}}`，将 `<!-- skill_configuring_staging -->` 原位替换为 `{{skill_configuring_staging}}`，各一次。无标记的版本（包括 0.10.0 和 0.11.0b4）及其别名仅提供原文。
 
 ## 提交前
 

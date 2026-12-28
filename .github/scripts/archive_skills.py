@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["packaging==26.0"]
 # ///
-"""Stage raw CLI skills and their version index for VitePress."""
+"""Stage CLI skills, Dashboard templates and their version index for VitePress."""
 
 import json
 import subprocess
@@ -11,11 +11,28 @@ from typing import Any
 
 from release_cli import PREFIX, api, published_versions, valid_release
 
+INSTALL = b"<!-- skill_install_command -->"
+CONFIG = b"<!-- skill_configuring_staging -->"
+INSTALL_BLOCK = INSTALL + b"\n```sh\npip install --upgrade memu-cli\n```"
+
+
+def write_skill(data: bytes, directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "SKILL.md").write_bytes(data)
+    template = directory / "SKILL.template.md"
+    if INSTALL not in data and CONFIG not in data:
+        template.unlink(missing_ok=True)
+        return
+    if data.count(INSTALL) != 1 or data.count(CONFIG) != 1 or INSTALL_BLOCK not in data or b"{{" in data:
+        message = f"Invalid skill template markers or install block in {directory}/SKILL.md"
+        raise ValueError(message)
+    rendered = data.replace(INSTALL_BLOCK, b"```sh\n{{skill_install_command}}\n```")
+    template.write_bytes(rendered.replace(CONFIG, b"{{skill_configuring_staging}}"))
+
 
 def copy_skill(ref: str, directory: Path) -> None:
     data = subprocess.check_output(["git", "cat-file", "blob", f"{ref}:SKILL.md"])  # noqa: S603, S607
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "SKILL.md").write_bytes(data)
+    write_skill(data, directory)
 
 
 def archive(releases: list[dict[str, Any]], output: Path) -> None:
@@ -39,8 +56,7 @@ def archive(releases: list[dict[str, Any]], output: Path) -> None:
             channels[channel] = version
 
     for channel, version in channels.items():
-        (output / channel).mkdir(exist_ok=True)
-        (output / channel / "SKILL.md").write_bytes((output / str(version) / "SKILL.md").read_bytes())
+        write_skill((output / str(version) / "SKILL.md").read_bytes(), output / channel)
 
     (output / "versions.json").write_text(
         json.dumps({"channels": channels, "versions": sorted(versions, reverse=True)}, default=str),

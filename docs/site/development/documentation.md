@@ -69,7 +69,7 @@ VitePress uses `docs/site/public/skills/versions.json` to render the [version in
 
 `/skills/main/SKILL.md` previews the build's exact `HEAD:SKILL.md`. Changes to the root skill trigger a build on PRs and publication on `main`. The preview never supplies a release alias, even when no releases exist.
 
-Docs serves static files. For `memu.so/SKILL.md`, Dashboard owns package selection, environment settings and access statistics. Before using the two-placeholder renderer, an adapter must replace the command in the fenced block following `<!-- skill_install_command -->` with `{{skill_install_command}}` and the `<!-- skill_configuring_staging -->` comment with `{{skill_configuring_staging}}`, each exactly once. This puts configuration after package installation and before initialization or the host guide. Files without these markers (including 0.10.0 and 0.11.0b4) are archives only: their install commands do not pin the tagged package.
+Dashboard owns package selection, environment settings and access statistics for `memu.so/SKILL.md`. Fetch `SKILL.template.md` beside the raw file under `main`, a version, `stable` or `beta`. The build derives it from that revision's root `SKILL.md`, replacing `<!-- skill_install_command -->` and the default command with `{{skill_install_command}}` inside a `sh` fence, and `<!-- skill_configuring_staging -->` in place with `{{skill_configuring_staging}}`, each exactly once. Unmarked releases (including 0.10.0 and 0.11.0b4) serve only the raw file, even through aliases.
 
 ## Before submitting
 
