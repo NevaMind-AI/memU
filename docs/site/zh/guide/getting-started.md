@@ -10,6 +10,8 @@ memU 在 Agent 会话之间共享记忆和可复用技能。可以让 Agent 帮�
 
 按 Agent 提示提供 Cloud API key 或 Local 模型配置即可。Cloud / Local 决定记忆存在哪里，两种安装方式都支持。
 
+如需核对某个版本的安装说明，可[按版本查阅 SKILL.md 原文](https://docs.memu.pro/skills/)。
+
 ## 自己运行命令
 
 按下面四步操作。支持直接安装的宿主运行 `install`；其他宿主的指南入口见[宿主接入](../hosts/index.md)。

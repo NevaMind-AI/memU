@@ -65,6 +65,8 @@ The existing `docs/sqlite.md` contains legacy examples. Use the [current configu
 
 After `pnpm --dir docs build`, the Pages workflow runs `uv run .github/scripts/archive_skills.py` from the repository root. To reproduce it, use a checkout with the release tags and authenticated `gh` targeting `NevaMind-AI/memU`. Every build copies the root `SKILL.md` byte for byte from each published `memu-cli-v<version>` tag to `docs/.vitepress/dist/skills/<version>/SKILL.md`. A successful CLI publish triggers a rebuild. `stable` and `beta` select the highest published final and Beta versions respectively, independent of deployment environment.
 
+The same script builds the [version index](https://docs.memu.pro/skills/). When adding a stable release to both changelogs, link its PyPI page, GitHub Release and `/skills/<version>/SKILL.md` if archived.
+
 `/skills/main/SKILL.md` previews the build's exact `HEAD:SKILL.md`. Changes to the root skill trigger a build on PRs and publication on `main`. The preview never supplies a release alias, even when no releases exist.
 
 Docs serves static files. For `memu.so/SKILL.md`, Dashboard owns package selection, environment settings and access statistics. Before using the two-placeholder renderer, an adapter must replace the command in the fenced block following `<!-- skill_install_command -->` with `{{skill_install_command}}` and the `<!-- skill_configuring_staging -->` comment with `{{skill_configuring_staging}}`, each exactly once. This puts configuration after package installation and before initialization or the host guide. Files without these markers (including 0.10.0 and 0.11.0b4) are archives only: their install commands do not pin the tagged package.
