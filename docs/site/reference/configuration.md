@@ -28,9 +28,7 @@ api_key = "YOUR_MEMU_KEY"
 # base_url = "https://api.memu.so/api/v4/memory/"
 ```
 
-Standard installations use the default endpoints.
-
-Cloud currently stores memory and skill recall files; workspace resources can be submitted but are not yet persisted or retrieved by Cloud.
+Use `--cloud-base-url "URL"` for a custom Cloud endpoint. Cloud currently stores memory and skill recall files; workspace resources can be submitted but are not yet persisted or retrieved by Cloud.
 
 ## Local {#local}
 
@@ -129,10 +127,6 @@ extracted = 0.58
 `short` / `long` use a separate boundary of **200 non-whitespace characters**; hooks classify the original prompt, while manual retrieval classifies the supplied query. A successful extraction uses `extracted`. Cutoffs must be finite numbers between -1 and 1. Calibrate Local values against your embedding model. Score filtering applies to matched segments and their files; resources are independent. Similarity is not a guarantee of semantic relevance.
 
 ## Environment overrides {#environment}
-
-`--cloud-base-url` and `--events-base-url` are independent. Use a trusted, full Events URL because requests may include your Cloud key. Before `init`, `config show` displays Events only if explicitly set in the file or environment.
-
-Omit `--events-base-url` to keep the setting, use `--events-base-url=` to disable delivery, or use `--events-base-url default` to restore the default. An empty `MEMU_EVENTS_BASE_URL` disables delivery. To opt out of telemetry, set `MEMU_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 
 | TOML key | Environment variable |
 | --- | --- |
