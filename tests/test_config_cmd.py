@@ -525,6 +525,21 @@ def test_config_only_writes_the_flags_it_was_given(config: pathlib.Path) -> None
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize(
+    ("store", "display"),
+    [
+        ("/srv/my memory.sqlite3", "/srv/my memory.sqlite3"),
+        ("postgres://user:secret@db/memory?token=secret#private", "postgres://db/memory"),
+    ],
+)
+def test_store_display(config: pathlib.Path, capsys: pytest.CaptureFixture[str], store: str, display: str) -> None:
+    for args in (["--local", "--db", store], ["show"]):
+        assert run(SPEC, ["config", *args]) == 0
+        out = capsys.readouterr().out
+        assert f"store     {display}" in out.splitlines()
+        assert "secret" not in out
+
+
 def test_show_writes_nothing(config: pathlib.Path) -> None:
     """The preflight probe. A read side that created the file would answer its own
     question wrong on every later run."""

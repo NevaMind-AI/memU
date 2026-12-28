@@ -356,8 +356,7 @@ def _updates_for(target: str, args: argparse.Namespace) -> dict[str, str]:
 def _report_backend(target: str, values: dict[str, str], updates: dict[str, str]) -> None:
     """The one line that says whether this backend can actually work."""
     if target == "local":
-        store = updates.get("MEMU_DB") or values.get("MEMU_DB") or "unset — set one with --db before `doctor`"
-        _row("store", _safe_url(store) if "://" in store else store)
+        _show_store(updates.get("MEMU_DB") or values.get("MEMU_DB") or "unset — set one with --db before `doctor`")
         return
     stored, new = values.get("MEMU_CLOUD_API_KEY", ""), updates.get("MEMU_CLOUD_API_KEY", "")
     if new and stored and new != stored:
@@ -395,6 +394,10 @@ def _safe_url(url: str) -> str:
         return parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1], query="", fragment="").geturl()
     except ValueError:
         return "[redacted]"
+
+
+def _show_store(store: str) -> None:
+    _row("store", _safe_url(store) if "://" in store else store)
 
 
 def _show_endpoints(values: dict[str, str]) -> None:
@@ -436,8 +439,7 @@ def _show() -> int:
     if _effective_mode(values) == "cloud":
         _row("key", "set" if values.get("MEMU_CLOUD_API_KEY") else "unset")
     else:
-        store = values.get("MEMU_DB") or "unset"
-        _row("store", _safe_url(store) if "://" in store else store)
+        _show_store(values.get("MEMU_DB") or "unset")
         _row("provider", values.get("MEMU_EMBED_PROVIDER") or values.get("MEMU_LLM_PROVIDER") or "openai (default)")
         _row("model", values.get("MEMU_EMBED_MODEL") or "provider default")
         _row("embed key", "set" if values.get("MEMU_API_KEY") else "unset")
