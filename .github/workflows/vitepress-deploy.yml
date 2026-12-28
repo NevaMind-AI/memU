@@ -7,6 +7,7 @@ on:
     types: [completed]
   pull_request:
     paths:
+      - 'SKILL.md'
       - 'docs/**'
       - '.github/scripts/archive_skills.py'
       - '.github/scripts/release_cli.py'
@@ -14,6 +15,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'SKILL.md'
       - 'docs/**'
       - '.github/scripts/archive_skills.py'
       - '.github/scripts/release_cli.py'
@@ -52,7 +54,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: '3.13'
-      - name: Archive published CLI skills
+      - name: Archive CLI skills and preview
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
