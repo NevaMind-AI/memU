@@ -354,7 +354,7 @@ def prepare_instruction_jobs(
     read_memory_dir: Path | None = None,
     read_skill_dir: Path | None = None,
     memory_template: str = MEMORY_JOB_TEMPLATE,
-    skill_template: str = SKILL_JOB_TEMPLATE,
+    skill_template: str | None = SKILL_JOB_TEMPLATE,
 ) -> None:
     """Write per-session job-instruction files under ``job_dir``.
 
@@ -371,6 +371,7 @@ def prepare_instruction_jobs(
     ``memory_template``/``skill_template`` default to the embedded constants and
     are overridden by :func:`~memu.hosts.bridging.pipeline.prepare` with the
     server's current copy when it is reachable (:mod:`memu.hosts.templates`).
+    Pass ``skill_template=None`` to generate only the memory jobs.
     """
     resolved_read_memory = memory_dir if read_memory_dir is None else read_memory_dir
     resolved_read_skill = skill_dir if read_skill_dir is None else read_skill_dir
@@ -406,6 +407,8 @@ def prepare_instruction_jobs(
         )
         (job_dir / f"{idx}.txt").write_text(instruction, encoding="utf-8")
 
+    if skill_template is None:
+        return
     for idx in range(1, num_sessions + 1):
         instruction = skill_template.format(
             input_path=session_dir / f"{idx}_full.jsonl",

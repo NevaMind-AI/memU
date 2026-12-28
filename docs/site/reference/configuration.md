@@ -94,6 +94,8 @@ memU rejects plain SQLite file paths containing `?` on all platforms. Use a path
 | Postgres | `postgresql://...` or `postgres://...` DSN | Concurrent access; install `memu-cli[postgres]` |
 | In-memory | `:memory:` or `inmemory` | Disposable testing; no persistence across CLI processes |
 
+Pass `--only memory` to `memu memorize prepare` to update user memory without generating skill or resource jobs. Commit uses the selection saved during preparation. Omit the option to run all three stages.
+
 When you pass a SQLite file path or a plain `sqlite:///...` URL to `memu memorize prepare --db`, the returned commit command reuses that file even from another directory. An explicit `--db` at commit takes precedence. For PostgreSQL connection strings, SQLite `file:` URIs and SQLite URLs with query parameters, repeat `--db` at commit. memU keeps these values out of the run files and the printed command.
 
 Host adapters require an explicit local store. Keep the same database, provider and model for recording and retrieval. Remote embedding services receive the text being embedded and may charge for usage; fully offline operation requires local embeddings.

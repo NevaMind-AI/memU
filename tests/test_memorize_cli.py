@@ -210,8 +210,13 @@ def test_prepare_next_command_targets_allocated_run(
 
 
 @pytest.mark.parametrize("as_json", [True, False])
+@pytest.mark.parametrize("selection", [[], ["--only", "memory"]])
 def test_prepare_commit_uses_the_prepared_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    as_json: bool,
+    selection: list[str],
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MEMU_MEMORY_MODE", "local")
@@ -226,7 +231,7 @@ def test_prepare_commit_uses_the_prepared_database(
 
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO(json.dumps(_payload())))
     target = chosen.name if as_json else f"sqlite:///{chosen.name}"
-    assert cli.main(["memorize", "prepare", "-", "--db", target, *(["--json"] if as_json else [])]) == 0
+    assert cli.main(["memorize", "prepare", "-", "--db", target, *selection, *(["--json"] if as_json else [])]) == 0
     output = capsys.readouterr().out
     command = json.loads(output)["next_command"] if as_json else output.splitlines()[-1]
     note = next((tmp_path / "developer" / "runs").glob("*/memory/note.md"))
