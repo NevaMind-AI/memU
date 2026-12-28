@@ -1,6 +1,7 @@
+"""Offline: uv run --no-project --with packaging .github/scripts/test_release_cli.py"""
+
 import io
 import unittest
-from typing import Any
 from unittest.mock import patch
 
 import release_cli as cli
@@ -61,7 +62,7 @@ class ReleaseTest(unittest.TestCase):
         files = {"wheel": "abc", "sdist": "def"}
         ref = {"ref": f"refs/tags/{tag}", "object": {"type": "commit", "sha": "built"}}
         asset = {"name": "wheel", "digest": "sha256:abc"}
-        draft: dict[str, Any] = {"tag_name": tag, "draft": True, "assets": [asset]}
+        draft = {"tag_name": tag, "draft": True, "assets": [asset]}
         with (
             patch.dict(cli.os.environ, GITHUB_SHA="built"),
             patch.object(cli, "gh") as gh,
@@ -91,3 +92,7 @@ class ReleaseTest(unittest.TestCase):
             with patch.dict(cli.os.environ, GITHUB_SHA="different"), self.assertRaises(SystemExit):
                 cli.github(version, files, publish=True)
             gh.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
