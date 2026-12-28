@@ -485,32 +485,23 @@ def test_events_disable_keep_and_reset(
     assert "MEMU_EVENTS_BASE_URL" not in config_file.read()
     assert events.events_url() == events.DEFAULT_EVENTS_URL
     assert run(SPEC, ["config", "show"]) == 0
-    assert events.DEFAULT_EVENTS_URL not in capsys.readouterr().out
-
-
-def test_show_events_only_when_explicit(
-    config: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.delenv("MEMU_EVENTS_BASE_URL", raising=False)
-    assert run(SPEC, ["config", "--cloud", "--cloud-base-url", "https://cloud.invalid/"]) == 0
-    assert run(SPEC, ["config", "show"]) == 0
     out = capsys.readouterr().out
-    assert "https://cloud.invalid/" in out
     assert events.DEFAULT_EVENTS_URL not in out and not any(line.startswith("events ") for line in out.splitlines())
-    monkeypatch.setenv("MEMU_EVENTS_BASE_URL", "https://override.invalid/events?token=secret")
-    assert run(SPEC, ["config", "show"]) == 0
-    out = capsys.readouterr().out
-    assert "MEMU_EVENTS_BASE_URL=https://override.invalid/events" in out and "secret" not in out
 
 
 def test_show_endpoints(
     config: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setenv("MEMU_EVENTS_BASE_URL", "https://override.invalid/events?token=secret")
+    assert run(SPEC, ["config", "show"]) == 0
+    out = capsys.readouterr().out
+    assert "MEMU_EVENTS_BASE_URL=https://override.invalid/events" in out and "secret" not in out
+
     cloud = "https://user:secret@stage.invalid/api?token=secret"
     endpoint = "https://stage.invalid/events#secret"
+    monkeypatch.setenv("MEMU_EVENTS_BASE_URL", "")
     assert run(SPEC, ["config", "--cloud", "--cloud-base-url", cloud, "--events-base-url", endpoint]) == 0
     monkeypatch.setenv("MEMU_CLOUD_BASE_URL", "https://override.invalid/?key=secret")
-    monkeypatch.setenv("MEMU_EVENTS_BASE_URL", "")
     assert run(SPEC, ["config", "show"]) == 0
     out = capsys.readouterr().out
     assert "https://stage.invalid/api" in out and "https://stage.invalid/events" in out
