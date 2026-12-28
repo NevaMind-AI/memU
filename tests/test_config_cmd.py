@@ -14,10 +14,12 @@ import codecs
 import locale
 import os
 import pathlib
+import subprocess
+import sys
 
 import pytest
 
-from memu import config_file
+from memu import config_file, events
 from memu import env as env_module
 from memu.hosts.claude_code.cli import SPEC
 from memu.hosts.host_cli import run
@@ -435,6 +437,65 @@ def test_config_persists_a_non_default_endpoint(config: pathlib.Path) -> None:
     assert run(SPEC, ["config", "--cloud", "--cloud-api-key", "sk-1", "--cloud-base-url", "https://staging/api/"]) == 0
 
     assert config_file.read()["MEMU_CLOUD_BASE_URL"] == "https://staging/api/"
+
+
+def test_first_init_uses_configured_endpoints(config: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("MEMU_EVENTS_BASE_URL", "MEMU_CLOUD_BASE_URL", "DO_NOT_TRACK"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("MEMU_TELEMETRY", "1")
+    cloud = "https://stage.invalid/api/"
+    endpoint = "https://stage.invalid/analytics/events"
+    assert run(SPEC, ["config", "--cloud", "--cloud-base-url", cloud, "--events-base-url", endpoint]) == 0
+    subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from unittest.mock import patch
+from memu import env, events
+from memu.hosts.claude_code.cli import SPEC
+from memu.hosts.host_cli import run
+
+assert env.cloud_base_url() == sys.argv[1]
+with patch.object(events, '_post', return_value=events.ACCEPTED) as post:
+    assert run(SPEC, ['init', '--cloud-api-key', 'test-key']) == 0
+    post.assert_called_once()
+    url, event = post.call_args.args
+    assert url == sys.argv[2]
+    assert event['event_name'] == events.CLI_INSTALL_STARTED
+""",
+            cloud,
+            endpoint,
+        ],
+        check=True,
+    )
+
+
+def test_events_disable_keep_and_reset(config: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MEMU_EVENTS_BASE_URL", raising=False)
+    assert run(SPEC, ["config", "--local", "--events-base-url", ""]) == 0
+    assert run(SPEC, ["config", "--local"]) == 0
+    assert events.events_url() is None
+    assert run(SPEC, ["config", "--local", "--events-base-url", "default"]) == 0
+    assert "MEMU_EVENTS_BASE_URL" not in config_file.read()
+    assert events.events_url() == events.DEFAULT_EVENTS_URL
+
+
+def test_show_endpoints(
+    config: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cloud = "https://user:secret@stage.invalid/api?token=secret"
+    endpoint = "https://stage.invalid/events#secret"
+    assert run(SPEC, ["config", "--cloud", "--cloud-base-url", cloud, "--events-base-url", endpoint]) == 0
+    monkeypatch.setenv("MEMU_CLOUD_BASE_URL", "https://override.invalid/?key=secret")
+    monkeypatch.setenv("MEMU_EVENTS_BASE_URL", "")
+    assert run(SPEC, ["config", "show"]) == 0
+    out = capsys.readouterr().out
+    assert "https://stage.invalid/api" in out and "https://stage.invalid/events" in out
+    assert "MEMU_CLOUD_BASE_URL=https://override.invalid/" in out
+    assert "MEMU_EVENTS_BASE_URL=disabled" in out
+    assert "secret" not in out
 
 
 def test_embed_api_key_writes_the_embedding_variable(config: pathlib.Path) -> None:

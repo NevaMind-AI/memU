@@ -179,7 +179,7 @@ def read() -> dict[str, str]:
     return {**values, **_state_values()}
 
 
-def write_values(updates: Mapping[str, str], *, comments: str = "") -> tuple[Path, bool]:
+def write_values(updates: Mapping[str, str], *, comments: str = "", unset: tuple[str, ...] = ()) -> tuple[Path, bool]:
     """Merge under a lock; preserve TOML comments, unknown tables and identity."""
     # Keep the existing signature for command callers; TOML ships its own template.
     del comments
@@ -191,6 +191,13 @@ def write_values(updates: Mapping[str, str], *, comments: str = "") -> tuple[Pat
             document = _load(path)
         except FileNotFoundError:
             document = _new_document({})
+        for key in unset:
+            *sections, field = KEYS[key].split(".")
+            table: Any = document
+            for section in sections:
+                table = table.get(section, {})
+            table.pop(field, None)
+            document.get("legacy", {}).pop(key, None)
         for key, value in updates.items():
             if key == "MEMU_CLIENT_ID":
                 _write_state(value)

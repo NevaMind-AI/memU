@@ -28,7 +28,16 @@ api_key = "YOUR_MEMU_KEY"
 # base_url = "https://api.memu.so/api/v4/memory/"
 ```
 
-Use `--cloud-base-url "URL"` for a custom Cloud endpoint. Cloud currently stores memory and skill recall files; workspace resources can be submitted but are not yet persisted or retrieved by Cloud.
+To route the first `init` event to staging, set both endpoints **before** running `init`:
+
+```sh
+memu-pi config --cloud --cloud-base-url https://stage.example/api/ --events-base-url https://stage.example/analytics/events
+memu-pi config show
+```
+
+Use a trusted, complete Events URL: requests include the Cloud key when set. Check both URLs and any environment overrides in `config show` (userinfo, queries and fragments are hidden). In either mode, omit `--events-base-url` to keep `telemetry.base_url`, use `--events-base-url=` to disable delivery, or `--events-base-url default` to remove the override. An empty `MEMU_EVENTS_BASE_URL` still disables delivery.
+
+Cloud currently stores memory and skill recall files; workspace resources can be submitted but are not yet persisted or retrieved by Cloud.
 
 ## Local {#local}
 
