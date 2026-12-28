@@ -17,6 +17,7 @@ from uuid import uuid4
 from memu.config_schema import typed_value
 from memu.env import LONG_QUERY_CHARS, env
 from memu.hosts.bridging import self_sessions
+from memu.hosts.cursor import submissions
 from memu.hosts.retrieval import QueryKind, render_context, retrieve
 
 MAX_DIRECT_QUERY_CHARS = 800
@@ -50,33 +51,35 @@ async def prompt_hook(args: argparse.Namespace) -> int:
         trace["conversation_id"] = event.get("conversation_id")
         if os.environ.get(self_sessions.BRIDGING_RUN_ENV, "").strip() or not prompt.strip():
             trace["status"] = "input_skipped"
-        elif not trace["recall_sync"]:
-            trace["status"] = "sync_disabled"
         else:
-            query = prompt[:MAX_DIRECT_QUERY_CHARS].strip()
-            kind: QueryKind = "long" if sum(not char.isspace() for char in prompt) >= LONG_QUERY_CHARS else "short"
-            trace.update(
-                query=query,
-                query_kind=kind,
-                query_source="prefix" if len(prompt) > MAX_DIRECT_QUERY_CHARS else "prompt",
-                prompt_chars=len(prompt),
-                query_chars=len(query),
-                prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
-            )
-            remaining = max(0.001, 40 - (time.monotonic() - started))
-            memories = await asyncio.wait_for(retrieve(query, query_kind=kind), timeout=remaining)
-            counts = {layer: len(memories.get(layer, [])) for layer in ("hits", "resources")}
-            trace.update(
-                status="context_returned" if any(counts.values()) else "empty_result",
-                retrieve_result=memories,
-                counts=counts,
-                returned_counts=counts,
-                omitted_counts=dict.fromkeys(counts, 0),
-            )
-            if any(counts.values()):
-                context = render_context(memories)
-                trace["additional_context"] = context
-                output["additional_context"] = context
+            submissions.record_prompt(Path(args.base_dir).expanduser(), event, prompt)
+            if not trace["recall_sync"]:
+                trace["status"] = "sync_disabled"
+            else:
+                query = prompt[:MAX_DIRECT_QUERY_CHARS].strip()
+                kind: QueryKind = "long" if sum(not char.isspace() for char in prompt) >= LONG_QUERY_CHARS else "short"
+                trace.update(
+                    query=query,
+                    query_kind=kind,
+                    query_source="prefix" if len(prompt) > MAX_DIRECT_QUERY_CHARS else "prompt",
+                    prompt_chars=len(prompt),
+                    query_chars=len(query),
+                    prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                )
+                remaining = max(0.001, 40 - (time.monotonic() - started))
+                memories = await asyncio.wait_for(retrieve(query, query_kind=kind), timeout=remaining)
+                counts = {layer: len(memories.get(layer, [])) for layer in ("hits", "resources")}
+                trace.update(
+                    status="context_returned" if any(counts.values()) else "empty_result",
+                    retrieve_result=memories,
+                    counts=counts,
+                    returned_counts=counts,
+                    omitted_counts=dict.fromkeys(counts, 0),
+                )
+                if any(counts.values()):
+                    context = render_context(memories)
+                    trace["additional_context"] = context
+                    output["additional_context"] = context
     except Exception as exc:
         trace.update(status="failed", error=str(exc), error_type=type(exc).__name__)
     trace["elapsed_ms"] = round((time.monotonic() - started) * 1000)

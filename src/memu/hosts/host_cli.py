@@ -282,6 +282,7 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace, *, automatic: b
         return 2
 
     layout = _layout(spec, args)
+    source.bind_workspace(layout.base)
     _mark_cycle_start(spec, layout)
     # This run is itself a host session, and the host is logging it where we are
     # about to look. Remember it now — before the scan — so it is skipped by this

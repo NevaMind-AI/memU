@@ -25,6 +25,7 @@ from memu.hosts.install_language import text
 
 HOOK_EVENTS = {
     "beforeSubmitPrompt": "prompt-hook",
+    "afterAgentResponse": "memorize-hook",
     "stop": "memorize-hook",
 }
 _PS_TOKEN_RE = re.compile(r"""'((?:[^']|'')*)'|"([^"]*)"|([^\s'"]+)""")
@@ -128,6 +129,17 @@ def definitions(base: Path) -> dict[str, dict[str, str]]:
     python = str(Path(sys.executable)).replace("\\", "/")
     resolved_base = str(base.expanduser().resolve()).replace("\\", "/")
     resolved_sessions = str(Path(SESSION_DIR).expanduser().resolve()).replace("\\", "/")
+    memorize = _format_command([
+        python,
+        "-I",
+        "-m",
+        "memu.hosts.cursor.cli",
+        "memorize-hook",
+        "--base-dir",
+        resolved_base,
+        "--session-dir",
+        resolved_sessions,
+    ])
     return {
         "beforeSubmitPrompt": {
             "command": _format_command([
@@ -140,19 +152,8 @@ def definitions(base: Path) -> dict[str, dict[str, str]]:
                 resolved_base,
             ]),
         },
-        "stop": {
-            "command": _format_command([
-                python,
-                "-I",
-                "-m",
-                "memu.hosts.cursor.cli",
-                "memorize-hook",
-                "--base-dir",
-                resolved_base,
-                "--session-dir",
-                resolved_sessions,
-            ]),
-        },
+        "afterAgentResponse": {"command": memorize},
+        "stop": {"command": memorize},
     }
 
 

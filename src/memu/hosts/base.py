@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -64,6 +64,10 @@ class TranscriptRead:
     offset: int = 0
     prior_records: tuple[str, ...] = ()
     prior_compaction_summary: str | None = None
+    checkpoint_only: bool = False
+    retry_later: bool = False
+    # Sources that reorder records can checkpoint a prefix separately from the final read.
+    partial_cursor: Callable[[int], dict[str, object]] | None = None
 
     @property
     def total_lines(self) -> int:
@@ -89,6 +93,9 @@ class TranscriptSource(ABC):
 
     name: ClassVar[str]
     """Short host id. Names the binary (``memu-codex``) and scopes the cursor file."""
+
+    def bind_workspace(self, base: Path) -> None:  # noqa: B027
+        """Allow a source to read host-specific working state during prepare."""
 
     @abstractmethod
     def root(self) -> Path:
@@ -233,6 +240,10 @@ class TranscriptSource(ABC):
     def key(self, path: Path) -> str:
         """The cursor-file key for a session — its path relative to :meth:`root`."""
         return path.relative_to(self.root()).as_posix()
+
+    def previous_cursor(self, path: Path, manifest: dict[str, dict[str, object]]) -> dict[str, object] | None:
+        """Find the committed cursor, including any source-owned key migration."""
+        return manifest.get(self.key(path))
 
     def scan_region(self, path: Path) -> str:
         """The independently newest-first discovery region containing ``path``.

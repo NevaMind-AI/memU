@@ -68,8 +68,9 @@ class PreparedWindow:
         return _lines_bytes(self.skill_lines)
 
     def cursor_at_end(self) -> dict[str, Any]:
-        cursor: dict[str, Any] = {**self.base_cursor, "lines": self.end_line, "last_timestamp": self.last_timestamp}
+        cursor: dict[str, Any] = {"lines": self.end_line, **self.base_cursor, "last_timestamp": self.last_timestamp}
         if self.is_partial:
+            cursor["lines"] = self.end_line
             cursor["partial"] = True
         else:
             cursor.pop("partial", None)
@@ -303,7 +304,7 @@ def split_session_windows(
                 start_line=chunk[0].abs_line,
                 end_line=end_line,
                 total_source_lines=read.total_lines,
-                base_cursor=base_cursor,
+                base_cursor=read.partial_cursor(end_line) if not is_last and read.partial_cursor else base_cursor,
                 memory_lines=mem_lines,
                 skill_lines=skill_lines,
                 last_timestamp=chunk_ts,
