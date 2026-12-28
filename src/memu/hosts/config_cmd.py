@@ -23,6 +23,7 @@ import os
 import sys
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from memu import config_file, events
 from memu import env as env_module
@@ -120,7 +121,7 @@ def _short(client_id: str) -> str:
     return f"{client_id[:4]}…" if len(client_id) > 4 else client_id
 
 
-def _write(updates: dict[str, str]) -> None:
+def _write(updates: dict[str, str], *, unset: tuple[str, ...] = ()) -> None:
     """Persist, re-resolve so anything later in this process sees it, and report.
 
     The report is a decisive summary, not a diff, and it comes *after* the caller's
@@ -129,7 +130,7 @@ def _write(updates: dict[str, str]) -> None:
     """
     if "MEMU_QUERY_EXTRACT_ENABLED" not in config_file.read():
         updates.setdefault("MEMU_QUERY_EXTRACT_ENABLED", "false")
-    path, _ = config_file.write_values(updates)
+    path, _ = config_file.write_values(updates, unset=unset)
     env_module.reload()
     _row("config", f"{path} ({config_file.permission_note()})")
 
@@ -312,7 +313,12 @@ async def _cmd_config(args: argparse.Namespace) -> int:
     updates.update(_client_id(values)[0])
     _row("mode", target + (" (forced)" if args.force else ""))
     _report_backend(target, values, updates)
-    _write(updates)
+    unset: tuple[str, ...] = ()
+    if args.events_base_url in ("default", events.DEFAULT_EVENTS_URL):
+        unset = ("MEMU_EVENTS_BASE_URL",)
+    elif args.events_base_url is not None:
+        updates["MEMU_EVENTS_BASE_URL"] = args.events_base_url
+    _write(updates, unset=unset)
     print(f"ready — verify with `{args.binary} doctor`")
     return 0
 
@@ -350,7 +356,7 @@ def _updates_for(target: str, args: argparse.Namespace) -> dict[str, str]:
 def _report_backend(target: str, values: dict[str, str], updates: dict[str, str]) -> None:
     """The one line that says whether this backend can actually work."""
     if target == "local":
-        _row("store", updates.get("MEMU_DB") or values.get("MEMU_DB") or "unset — set one with --db before `doctor`")
+        _show_store(updates.get("MEMU_DB") or values.get("MEMU_DB") or "unset — set one with --db before `doctor`")
         return
     stored, new = values.get("MEMU_CLOUD_API_KEY", ""), updates.get("MEMU_CLOUD_API_KEY", "")
     if new and stored and new != stored:
@@ -376,6 +382,43 @@ def _collect(updates: dict[str, str], args: argparse.Namespace, pairs: tuple[tup
             updates[key] = value
 
 
+def _safe_url(url: str) -> str:
+    if not url:
+        return "disabled"
+    try:
+        parts = urlsplit(url)
+        if parts.scheme == "sqlite" and not parts.netloc:
+            return url.split("?", 1)[0].split("#", 1)[0]
+        if not parts.hostname or "\\" in url or not url.isprintable():
+            return "[redacted]"
+        return parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1], query="", fragment="").geturl()
+    except ValueError:
+        return "[redacted]"
+
+
+def _show_store(store: str) -> None:
+    _row("store", _safe_url(store) if "://" in store else store)
+
+
+def _show_endpoints(values: dict[str, str]) -> None:
+    from memu.cloud import DEFAULT_CLOUD_BASE_URL
+
+    for label, key, default in (
+        ("cloud", "MEMU_CLOUD_BASE_URL", DEFAULT_CLOUD_BASE_URL),
+        ("events", "MEMU_EVENTS_BASE_URL", events.DEFAULT_EVENTS_URL),
+    ):
+        stored = values.get(key)
+        override = os.environ.get(key)
+        if key == "MEMU_CLOUD_BASE_URL":
+            stored, override = stored or None, override or None
+        elif stored is None and override is None:
+            continue
+        text = _safe_url(stored) if stored is not None else f"{default} (default)"
+        if override is not None:
+            text += f" (environment override: {key}={_safe_url(override)})"
+        _row(label, text)
+
+
 def _show() -> int:
     """Report the file's settings after the shared one-time upgrade, if needed.
 
@@ -386,6 +429,7 @@ def _show() -> int:
     """
     values = config_file.read()
     path = config_file.active_path()
+    _show_endpoints(values)
     if not path.is_file():
         _row("config", f"{path} (not created yet)")
         _row("mode", "local (default; nothing configured)")
@@ -396,9 +440,8 @@ def _show() -> int:
     _row("mode", declared or "local (undeclared; local for backward compatibility)")
     if _effective_mode(values) == "cloud":
         _row("key", "set" if values.get("MEMU_CLOUD_API_KEY") else "unset")
-        _row("endpoint", values.get("MEMU_CLOUD_BASE_URL") or "default")
     else:
-        _row("store", values.get("MEMU_DB") or "unset")
+        _show_store(values.get("MEMU_DB") or "unset")
         _row("provider", values.get("MEMU_EMBED_PROVIDER") or values.get("MEMU_LLM_PROVIDER") or "openai (default)")
         _row("model", values.get("MEMU_EMBED_MODEL") or "provider default")
         _row("embed key", "set" if values.get("MEMU_API_KEY") else "unset")
@@ -460,6 +503,10 @@ def register(sub: Any, *, binary: str, host: str = "", session_id_env: str = "")
     mode.add_argument("--local", action="store_true", help="Select local memory on this device")
     configure.add_argument("--cloud-api-key", default="", help="memU Cloud key (cloud mode)")
     configure.add_argument("--cloud-base-url", default="", help="Override the memU Cloud endpoint (cloud mode)")
+    configure.add_argument(
+        "--events-base-url",
+        help="Full Events URL (receives the Cloud key); 'default' restores it, empty disables delivery",
+    )
     configure.add_argument("--db", default="", help="Local store: an absolute path, a sqlite:// or a postgres:// DSN")
     configure.add_argument("--embed-provider", default="", help="Embedding provider id (openai, jina, voyage, …)")
     configure.add_argument("--embed-model", default="", help="Embedding model id")
