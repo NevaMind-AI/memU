@@ -2,8 +2,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["packaging==26.0"]
 # ///
-"""Populate a fresh VitePress build with a HEAD preview and published CLI skills."""
+"""Stage raw CLI skills and their version index for VitePress."""
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -41,39 +42,11 @@ def archive(releases: list[dict[str, Any]], output: Path) -> None:
         (output / channel).mkdir(exist_ok=True)
         (output / channel / "SKILL.md").write_bytes((output / str(version) / "SKILL.md").read_bytes())
 
-    latest = "\n".join(
-        f'<li>Latest {channel.title()}: <a href="{channel}/SKILL.md">{channels[channel]} SKILL.md</a></li>'
-        for channel in ("stable", "beta")
-        if channel in channels
-    )
-    releases_html = "\n".join(
-        f'<li><a href="{version}/SKILL.md">{version} SKILL.md</a></li>' for version in sorted(versions, reverse=True)
-    )
-    (output / "index.html").write_text(
-        f"""<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>memu-cli SKILL.md archive</title>
-<style>body {{ max-width: 42rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.7 system-ui }}</style>
-<main>
-<h1>memu-cli SKILL.md archive</h1>
-<p>For installation, use <a href="https://memu.pro/SKILL.md">memu.pro/SKILL.md</a>.</p>
-<ul>
-{latest}
-<li><a href="main/SKILL.md">main SKILL.md</a> — development preview only</li>
-</ul>
-<h2>All published versions</h2>
-<p>These links pin the original instructions. The commands may install a newer package.</p>
-<ul>
-{releases_html}
-</ul>
-</main>
-</html>
-""",
+    (output / "versions.json").write_text(
+        json.dumps({"channels": channels, "versions": sorted(versions, reverse=True)}, default=str),
         encoding="utf-8",
     )
 
 
 if __name__ == "__main__":
-    archive(api("releases?per_page=100"), Path("docs/.vitepress/dist/skills"))
+    archive(api("releases?per_page=100"), Path("docs/site/public/skills"))

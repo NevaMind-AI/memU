@@ -63,9 +63,9 @@ The existing `docs/sqlite.md` contains legacy examples. Use the [current configu
 
 ## CLI skill archives {#cli-skill-archives}
 
-After `pnpm --dir docs build`, the Pages workflow runs `uv run .github/scripts/archive_skills.py` from the repository root. To reproduce it, use a checkout with the release tags and authenticated `gh` targeting `NevaMind-AI/memU`. Every build copies the root `SKILL.md` byte for byte from each published `memu-cli-v<version>` tag to `docs/.vitepress/dist/skills/<version>/SKILL.md`. A successful CLI publish triggers a rebuild. `stable` and `beta` select the highest published final and Beta versions respectively, independent of deployment environment.
+Before `pnpm --dir docs build`, the Pages workflow runs `uv run .github/scripts/archive_skills.py` from the repository root. To reproduce it, use a checkout with the release tags and authenticated `gh` targeting `NevaMind-AI/memU`. Every build copies the root `SKILL.md` byte for byte from each published `memu-cli-v<version>` tag to `docs/.vitepress/dist/skills/<version>/SKILL.md`. A successful CLI publish triggers a rebuild. `stable` and `beta` select the highest published final and Beta versions respectively, independent of deployment environment.
 
-The same script builds the [version index](https://docs.memu.pro/skills/). When adding a stable release to both changelogs, link its PyPI page, GitHub Release and `/skills/<version>/SKILL.md` if archived.
+VitePress uses `docs/site/public/skills/versions.json` to render the [version index](../skills/index.md) in both languages. When adding a stable release to both changelogs, link its PyPI page, GitHub Release and `/skills/<version>/SKILL.md` if archived.
 
 `/skills/main/SKILL.md` previews the build's exact `HEAD:SKILL.md`. Changes to the root skill trigger a build on PRs and publication on `main`. The preview never supplies a release alias, even when no releases exist.
 

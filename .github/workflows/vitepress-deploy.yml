@@ -50,7 +50,6 @@ jobs:
           cache: true
           cache_dependency_path: docs/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: '3.13'
@@ -60,6 +59,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: uv run .github/scripts/archive_skills.py
+      - run: pnpm build
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
         with:

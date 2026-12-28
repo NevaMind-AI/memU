@@ -63,9 +63,9 @@ uv run python -m pytest tests/test_agentic.py
 
 ## CLI 安装指南归档 {#cli-skill-archives}
 
-Pages 工作流在 `pnpm --dir docs build` 后，从仓库根目录运行 `uv run .github/scripts/archive_skills.py`。本地复现需要获取发布标签，并让已登录的 `gh` 指向 `NevaMind-AI/memU`。每次构建都从已发布的 `memu-cli-v<version>` 标签逐字节复制根目录 `SKILL.md` 到 `docs/.vitepress/dist/skills/<version>/SKILL.md`。CLI 发布成功后自动重建。`stable` 和 `beta` 分别指向已发布的最高正式版和 Beta 版，与部署环境无关。
+Pages 工作流在 `pnpm --dir docs build` 前，从仓库根目录运行 `uv run .github/scripts/archive_skills.py`。本地复现需要获取发布标签，并让已登录的 `gh` 指向 `NevaMind-AI/memU`。每次构建都从已发布的 `memu-cli-v<version>` 标签逐字节复制根目录 `SKILL.md` 到 `docs/.vitepress/dist/skills/<version>/SKILL.md`。CLI 发布成功后自动重建。`stable` 和 `beta` 分别指向已发布的最高正式版和 Beta 版，与部署环境无关。
 
-同一脚本会生成[版本索引](https://docs.memu.pro/skills/)。在中英文更新日志中添加已归档的稳定版时，并列链接其 PyPI 页面、GitHub Release 和 `/skills/<version>/SKILL.md`。
+VitePress 根据 `docs/site/public/skills/versions.json` 生成双语[版本索引](../skills/index.md)。在中英文更新日志中添加已归档的稳定版时，并列链接其 PyPI 页面、GitHub Release 和 `/skills/<version>/SKILL.md`。
 
 `/skills/main/SKILL.md` 是本次构建的 `HEAD:SKILL.md` 逐字节副本，供开发预览。根目录指南变更在 PR 中只触发构建，合入 `main` 后自动发布。预览不参与发布渠道选择，即使没有发布版也不作兜底。
 

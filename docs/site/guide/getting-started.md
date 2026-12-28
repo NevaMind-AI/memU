@@ -10,7 +10,7 @@ Send this message to the agent you use:
 
 Supply your Cloud API key or Local model settings when prompted. Cloud / Local determines where memory lives; both installation approaches support either option.
 
-To check the instructions for a specific release, [browse SKILL.md by version](https://docs.memu.pro/skills/).
+To check the instructions for a specific release, [browse SKILL.md by version](../skills/index.md).
 
 ## Run the commands yourself
 
