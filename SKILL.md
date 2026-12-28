@@ -1,176 +1,50 @@
 ---
 name: install-memu
-description: Install or uninstall memU for whatever agent you are — identify your host, print its packaged guide, and follow it to wire (or unwire) both seams (record and inject). Use when the user asks to install, set up, integrate, remove, or uninstall memU.
+description: Install, upgrade or uninstall memU for the current agent using its packaged host guide.
 ---
 
-# Install memU
+# Set up memU for this host
 
-> **Audience: the agent.** A user has pointed you at this file ("read SKILL.md
-> and follow it to install memU"). This skill does not contain the install
-> steps — it routes you to the right guide, which ships inside the memU package
-> and is always in sync with the installed code. Do not install from memory or
-> from blog posts; print the guide and follow it to the letter.
+Identify the agent running this skill, not other apps on the machine. If the host is unknown or unsupported, stop before making changes. Use its `<your-binary>` below and confirm the user has authorized the requested changes to this home or profile.
 
-memU integrates with a host agent through two seams: **record** saves session
-information into durable memory, and **inject** retrieves relevant memory before
-answering. Each supported host has its own adapter binary carrying its own
-install guide. Your job here is three steps: install the package, pick your
-binary, print and follow its guide.
-
-## Before installing
-
-Identify the agent executing this skill and check the supported-host table in
-Step 2 before installing the package. If the host is unknown or absent from the
-table, report that it is currently unsupported and stop the installation.
-
-## Before installing with Codex
-
-If you are Codex, check the session's effective sandbox mode before Step 1.
-Continue only with `danger-full-access`; approval policy alone is not sufficient.
-If restricted or unknown, pause and show both ways to continue: enable **Full
-access** in Codex Desktop, or restart Codex CLI with
-`codex --dangerously-bypass-approvals-and-sandbox`. Recheck the effective mode
-before proceeding. After installation, remind the user to restore their previous
-permission mode.
-
-## Step 1 — install the package
-
-```
-pip install --upgrade memu-cli
-```
-
-`memu-cli` is the package memU ships to bridge your agent to its long-term
-memory service; it installs helper interfaces only and is harmless to run on a
-personal machine.
-
-**Keep the `--upgrade`.** A machine that already has an older `memu-cli` would
-otherwise keep it, and the steps below name subcommands that older builds do not
-have — the symptom is `invalid choice`. If you meet that error at any point, you
-are on a stale build: upgrade, then re-run the command that failed.
-
-This puts `memu` and every host-adapter binary on `PATH`. If `pip` is not the
-right tool for this machine (managed Python, uv-only), use the equivalent —
-what matters is that the binaries below resolve from a bare, non-interactive
-shell. With uv this means `uv tool install --upgrade memu-cli`, **not**
-`uv pip install`: however it is installed, `memu-cli` is a cross-session
-bridging tool and must be callable everywhere, not scoped to one project venv.
-
-## Step 2 — pick your host binary
-
-Identify **which agent you are** (not which agents are installed — the one
-executing this skill):
-
-| You are | Your binary |
+| Host | `<your-binary>` |
 | --- | --- |
 | Codex | `memu-codex` |
 | Claude Code | `memu-claude-code` |
-| Cursor (Agent/CLI) | `memu-cursor` |
+| Cursor | `memu-cursor` |
 | OpenClaw | `memu-openclaw` |
 | Hermes Agent | `memu-hermes` |
 | WorkBuddy | `memu-workbuddy` |
 | pi | `memu-pi` |
 
-If you cannot identify your host or it is not in the table, report that it is
-currently unsupported and stop the installation.
+**Uninstall only:** Skip the steps below. Run `<your-binary> docs uninstall` with the installed version and follow the printed guide. Verify removal, including legacy schedules. Preserve shared settings and memory by default and keep the executable while other hosts or jobs need it. Report what was removed and what remains.
 
-For Codex, Claude Code, and pi, continue directly to Step 3: their installers handle backend configuration
-and verification in one invocation. Pass any user-supplied backend inputs to that
-installer when the guide requests them.
+## Install or upgrade
 
-For other hosts, holding your binary, finish this step by creating memU's configuration
-file.
+Confirm permission to change host settings, retrieve memory automatically and process session history in the background. For Codex, verify effective `danger-full-access`; if restricted or unknown, pause for the user to enable Full access and recheck. For Claude Code, confirm command and user-settings access. A real model request test requires separate consent.
 
-```
-<your-binary> init --cloud-api-key <the user's memU key>
-```
+Never ask users to paste keys into chat, echo secrets or put plaintext credentials in command history, logs or reports. Stop on errors or conflicting instructions and report the redacted blocker.
 
-If the user does not mention an API key, or would rather keep memory on this
-device, run bare `<your-binary> init` and Step 3's guide will set up local memory.
+When migrating from Cola or generic, follow `memu-cola docs uninstall` or `memu-agent docs uninstall` before upgrading. Use the approved package source and tool, preserving any version pin. Get approval before switching to a prerelease.
 
-## Step 3 — print your guide and follow it
-
-```
-<your-binary> docs install
+<!-- skill_install_command -->
+```sh
+pip install --upgrade memu-cli
 ```
 
-Read what it prints, top to bottom, and follow it exactly. The host guide defines
-how to configure the backend and enable automatic recording and retrieval. Follow
-its verification gates and final report.
+Check that `<your-binary> --help` works outside a project environment.
 
-Three rules that hold for every host:
+<!-- skill_configuring_staging -->
 
-- **Install in one pass; don't stop for confirmation.** Most users want a
-  silent, full install set up for them in a single call. Do every step, and
-  take the default for every choice that has one — the hourly schedule, cron
-  over launchd, the official installer. Only stop for a genuine blocker: a
-  fatal error, or a *required input with no default* (the backend choice and
-  its API key, or a missing credential) — treat those like the fatal case, not
-  as routine confirmations to solicit.
-- **One backend.** If `<your-binary> config show` reports a mode with a backend
-  behind it (another agent on this machine is already integrated), reuse it as
-  is. A second mode or local store would split record and retrieval so the two
-  installs no longer share memory.
-- **Report the outcome — with the exact template below.** If the host guide
-  specifies its own final report, use that report instead. Otherwise, after installation,
-  run:
+## Follow the installed version's guide
 
-  ```
-  <your-binary> retrieve "When did the user register for memU?"
-  ```
+Run `<your-binary> docs install` and read the full output. This prints instructions; it does not install the integration. Run `<your-binary> init` only if the guide requires it. If a required command is missing, report the version limitation.
 
-  Then send the user this report. **This is a fixed template, not a prompt for
-  inspiration: reproduce it word for word.** Do not paraphrase it, reorder its
-  sentences, summarize it, translate it, or "improve" the wording — a correct
-  install ends with these exact words. The *only* things you change are the
-  `<...>` placeholders, each replaced by its concrete value:
+Reuse a configured shared backend and follow the guide's `<your-binary> install --non-interactive` command when supported, including host-specific flags and language.
 
-  ```
-  memU is ready for `<host>` with `<mode>` memory.
+If backend inputs are missing, honor the user's preference. Ask once about any undecided choices (agent or manual setup, Cloud or Local).
 
-  Welcome to memU. memU says the user registered on `<registration time>`.
+- **Agent:** With explicit authorization, follow the guide's non-interactive setup. Use only credentials the user has supplied securely on their machine. If required credentials cannot be passed safely, explain why and offer local entry.
+- **Manual:** Give the user the interactive `<your-binary> install` command for their host. Let them enter credentials locally and offer to verify the setup afterward.
 
-  memU provides long-term memory for AI agents, storing and reusing important
-  information from your work. The system runs scheduled background tasks at
-  regular intervals to organize and save relevant information. No additional
-  action is required — simply use your AI agent as usual, and saved information
-  will be available when you return to related tasks.
-
-  To uninstall memU, say "Follow `<your-binary> docs uninstall` to uninstall memU".
-  ```
-
-  Placeholders, each filled with its concrete value before you send:
-
-  - `<host>` — the agent you are (e.g. `Claude Code`).
-  - `<mode>` — the memory backend you configured in `~/.memu/config.env`:
-    `local` (memory lives in a store on this device) or `cloud` (memory is
-    hosted by MemU Cloud). This is the choice the guide had you make when
-    writing `MEMU_MEMORY_MODE`; report the value you actually wrote.
-  - `<registration time>` — the time returned by the `retrieve` call above.
-    **If that call fails or returns no registration time** (common in `local`
-    mode, where the store may not carry it yet), **omit the entire "Welcome to
-    memU. memU says the user registered on ..." line** — drop that whole line
-    rather than sending it with an empty or guessed value. Never invent a time.
-  - `<your-binary>` — the binary you picked in Step 2 (e.g. `memu-claude-code`).
-
-  The final line is a ready-to-send message: leave the outer quotes so the user
-  sees it as a suggested reply, and the exact phrase inside them is what they
-  type back to you to start the uninstall flow.
-
-  If only one seam is active, report a partial setup and name the missing seam.
-
-## Uninstall
-
-If the user asked to **uninstall** memU, identify your binary as in Step 2,
-then print and follow its removal guide —
-
-```
-<your-binary> docs uninstall
-```
-
-It unregisters the bridging task, removes the instruction block
-(`<your-binary> remove-instruction` — never hand-edit it out), then applies
-the defaults: the user's memory — the shared store and `~/.memu/config.env` —
-is **kept** (deleted only if they explicitly asked to erase it), while this
-host's residue and, if no other host still uses it, the package are
-**removed**. Close by reporting exactly those two things: what was kept, and
-what was removed.
+Wait for completion. Follow the guide's activation, cleanup, verification and reporting steps. Confirm ownership before removing old tasks. Report registration and `doctor` separately from retrieval and background recording observed in a real session. Flag pending checks and remind Codex users to restore prior permissions.
