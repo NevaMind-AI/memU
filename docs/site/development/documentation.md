@@ -61,6 +61,12 @@ The site source directory is intentionally `docs/site/`. Existing ADRs and commu
 
 The existing `docs/sqlite.md` contains legacy examples. Use the [current configuration](../reference/configuration.md) and [MemoryService](../reference/service.md) pages for the supported constructor and storage setup.
 
+## CLI skill archives {#cli-skill-archives}
+
+After `pnpm --dir docs build`, the Pages workflow runs `uv run .github/scripts/archive_skills.py` from the repository root. To reproduce it, use a checkout with the release tags and authenticated `gh` targeting `NevaMind-AI/memU`. Every build copies the root `SKILL.md` byte for byte from each published `memu-cli-v<version>` tag to `docs/.vitepress/dist/skills/<version>/SKILL.md`. A successful CLI publish triggers a rebuild. `stable` and `beta` select the highest published final and Beta versions respectively, independent of deployment environment.
+
+Docs serves static files. For `memu.so/SKILL.md`, Dashboard owns package selection, environment settings and access statistics. Before using the two-placeholder renderer, an adapter must replace the command in the fenced block following `<!-- skill_install_command -->` with `{{skill_install_command}}` and the `<!-- skill_configuring_staging -->` comment with `{{skill_configuring_staging}}`, each exactly once. This puts configuration after package installation and before initialization or the host guide. Files without these markers (including 0.10.0 and 0.11.0b4) are archives only: their install commands do not pin the tagged package.
+
 ## Before submitting
 
 1. Update the page that owns the behavior and its translation.

@@ -27,11 +27,14 @@ Only the user enters credentials, locally in their terminal. Never request keys 
 
 When migrating from Cola or generic, follow `memu-cola docs uninstall` or `memu-agent docs uninstall` before upgrading. Use the approved package source and tool, preserving any version pin. Get approval before switching to a prerelease.
 
+<!-- skill_install_command -->
 ```sh
 pip install --upgrade memu-cli
 ```
 
-Check that `<your-binary> --help` works outside a project environment. If custom endpoints are required, configure them before initialization or reading the install guide. Check `<your-binary> config --help` for support, use the CLI only and verify both endpoints with `<your-binary> config show`. If this cannot be done first, stop.
+Check that `<your-binary> --help` works outside a project environment.
+
+<!-- skill_configuring_staging -->
 
 ## Follow the installed version's guide
 

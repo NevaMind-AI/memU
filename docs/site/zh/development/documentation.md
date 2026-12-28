@@ -61,6 +61,12 @@ uv run python -m pytest tests/test_agentic.py
 
 现有 `docs/sqlite.md` 包含旧示例。受支持的构造函数与存储配置见[当前配置参考](../reference/configuration.md)和 [MemoryService](../reference/service.md)。
 
+## CLI 安装指南归档 {#cli-skill-archives}
+
+Pages 工作流在 `pnpm --dir docs build` 后，从仓库根目录运行 `uv run .github/scripts/archive_skills.py`。本地复现需要获取发布标签，并让已登录的 `gh` 指向 `NevaMind-AI/memU`。每次构建都从已发布的 `memu-cli-v<version>` 标签逐字节复制根目录 `SKILL.md` 到 `docs/.vitepress/dist/skills/<version>/SKILL.md`。CLI 发布成功后自动重建。`stable` 和 `beta` 分别指向已发布的最高正式版和 Beta 版，与部署环境无关。
+
+Docs 只分发静态文件。用户入口 `memu.so/SKILL.md` 的选包、环境配置和访问统计由 Dashboard 负责。调用双占位符渲染器前，适配层需将 `<!-- skill_install_command -->` 后代码块中的命令替换为 `{{skill_install_command}}`，将 `<!-- skill_configuring_staging -->` 注释替换为 `{{skill_configuring_staging}}`，各一次。这样环境配置位于包安装之后、初始化和读取宿主指南之前。没有这些标记的旧文件（包括 0.10.0 和 0.11.0b4）只作归档，其安装命令未锁定标签对应的包版本。
+
 ## 提交前
 
 1. 更新行为所属页面及其翻译。
