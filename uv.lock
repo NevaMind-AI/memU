@@ -521,6 +521,7 @@ postgres = [
 dev = [
     { name = "deptry" },
     { name = "mypy" },
+    { name = "packaging" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -536,6 +537,7 @@ lint = [
     { name = "types-defusedxml" },
 ]
 test = [
+    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -561,6 +563,7 @@ provides-extras = ["postgres"]
 dev = [
     { name = "deptry", specifier = ">=0.23.1" },
     { name = "mypy", specifier = ">=1.18.2" },
+    { name = "packaging", specifier = ">=26.0" },
     { name = "pre-commit", specifier = ">=4.3.0" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "pytest-asyncio", specifier = ">=0.24.0" },
@@ -576,6 +579,7 @@ lint = [
     { name = "types-defusedxml", specifier = ">=0.7.0" },
 ]
 test = [
+    { name = "packaging", specifier = ">=26.0" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "pytest-asyncio", specifier = ">=0.24.0" },
     { name = "pytest-cov", specifier = ">=7.0.0" },

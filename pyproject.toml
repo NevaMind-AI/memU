@@ -51,6 +51,7 @@ lint = [
     "types-defusedxml>=0.7.0",
 ]
 test = [
+    "packaging>=26.0",
     "pytest>=8.4.2",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=7.0.0",
@@ -77,6 +78,7 @@ memu-pi = "memu.hosts.pi.cli:main"
 "Documentation" = "https://github.com/NevaMind-AI/MemU#readme"
 
 [tool.mypy]
+mypy_path = ".github/scripts"
 files = ["src", "tests"]
 python_version = "3.11"
 disallow_untyped_defs = true
@@ -164,6 +166,7 @@ source = ["memu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = [".github/scripts"]
 log_cli = true
 log_cli_level = "INFO"
 asyncio_mode = "auto"

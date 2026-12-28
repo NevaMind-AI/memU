@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from packaging.version import Version
 from release_cli import PREFIX, api, published_versions, valid_release
 
 
@@ -19,7 +20,7 @@ def copy_skill(ref: str, directory: Path) -> None:
 
 def archive(releases: list[dict[str, Any]], output: Path) -> None:
     copy_skill("HEAD", output / "main")
-    channels = {}
+    channels: dict[str, Version] = {}
     for version, release in published_versions(releases):
         tag = release["tag_name"]
         if not valid_release(tag.removeprefix(PREFIX), version):

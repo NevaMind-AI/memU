@@ -1,5 +1,3 @@
-"""Offline: uv run --no-project --with packaging .github/scripts/test_archive_skills.py"""
-
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,7 +34,3 @@ class ArchiveTest(unittest.TestCase):
                 expected = f"refs/tags/memu-cli-v{version}:SKILL.md\r\n".encode()
                 for name in (version, alias):
                     self.assertEqual((root / name / "SKILL.md").read_bytes(), expected)
-
-
-if __name__ == "__main__":
-    unittest.main()
