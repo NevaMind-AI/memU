@@ -23,7 +23,7 @@ Identify the agent running this skill, not other apps on the machine. If the hos
 
 Confirm permission to change host settings, retrieve memory automatically and process session history in the background. For Codex, verify effective `danger-full-access`; if restricted or unknown, pause for the user to enable Full access and recheck. For Claude Code, confirm command and user-settings access. A real model request test requires separate consent.
 
-Only the user enters credentials, locally in their terminal. Never request keys in chat or include them in commands, logs or reports. Stop on errors or conflicting instructions and report the redacted blocker.
+Never ask users to paste keys into chat, echo secrets or put plaintext credentials in command history, logs or reports. Stop on errors or conflicting instructions and report the redacted blocker.
 
 When migrating from Cola or generic, follow `memu-cola docs uninstall` or `memu-agent docs uninstall` before upgrading. Use the approved package source and tool, preserving any version pin. Get approval before switching to a prerelease.
 
@@ -38,8 +38,13 @@ Check that `<your-binary> --help` works outside a project environment.
 
 ## Follow the installed version's guide
 
-Run `<your-binary> docs install` and read the full output. This prints instructions; it does not install the integration. Reuse the existing shared backend. Run `<your-binary> init` only if the guide requires it. If a required command is missing, report the version limitation.
+Run `<your-binary> docs install` and read the full output. This prints instructions; it does not install the integration. Run `<your-binary> init` only if the guide requires it. If a required command is missing, report the version limitation.
 
-When supported, follow the guide's `<your-binary> install --non-interactive` command with its host-specific flags and language. If a backend choice or credentials are missing, have the user run the interactive `<your-binary> install` locally to choose Cloud or Local and enter credentials.
+Reuse a configured shared backend and follow the guide's `<your-binary> install --non-interactive` command when supported, including host-specific flags and language.
+
+If backend inputs are missing, honor the user's preference. Ask once about any undecided choices (agent or manual setup, Cloud or Local).
+
+- **Agent:** With explicit authorization, follow the guide's non-interactive setup. Use only credentials the user has supplied securely on their machine. If required credentials cannot be passed safely, explain why and offer local entry.
+- **Manual:** Give the user the interactive `<your-binary> install` command for their host. Let them enter credentials locally and offer to verify the setup afterward.
 
 Wait for completion. Follow the guide's activation, cleanup, verification and reporting steps. Confirm ownership before removing old tasks. Report registration and `doctor` separately from retrieval and background recording observed in a real session. Flag pending checks and remind Codex users to restore prior permissions.
