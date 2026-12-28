@@ -2,7 +2,9 @@
 
 Stable `memu-cli` releases by first PyPI upload (UTC). [Downloads, announcements and pre-releases](https://github.com/NevaMind-AI/memU/releases) · [Legacy `memu-py`](#memu-py)
 
-## [0.10.0](https://pypi.org/project/memu-cli/0.10.0/) · <time>2026-08-05</time>
+## 0.10.0 · <time>2026-08-05</time>
+
+[PyPI](https://pypi.org/project/memu-cli/0.10.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.10.0) · [SKILL.md](https://docs.memu.pro/skills/0.10.0/SKILL.md)
 
 - Fixed silent loss of client events. CLI commands and configuration are unchanged.
 - **If you process raw events**, update parsers and dashboards for the new event names and read environment and session fields from `context` ([#621](https://github.com/NevaMind-AI/memU/pull/621)). Each action and outcome now has a distinct name.

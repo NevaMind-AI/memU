@@ -2,7 +2,9 @@
 
 `memu-cli` 稳定版按 PyPI 首次上传日期（UTC）倒序排列。[下载、完整公告和预发布版](https://github.com/NevaMind-AI/memU/releases) · [旧版 `memu-py`](#memu-py)
 
-## [0.10.0](https://pypi.org/project/memu-cli/0.10.0/) · <time>2026-08-05</time>
+## 0.10.0 · <time>2026-08-05</time>
+
+[PyPI](https://pypi.org/project/memu-cli/0.10.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.10.0) · [SKILL.md](https://docs.memu.pro/skills/0.10.0/SKILL.md)
 
 - 修复客户端事件静默丢失的问题。CLI 命令和配置无需调整。
 - **使用原始事件数据的用户**请更新解析器和仪表盘以识别新事件名，并从 `context` 读取环境和会话字段（[#621](https://github.com/NevaMind-AI/memU/pull/621)）。每种操作及其结果现在都有独立的事件名。

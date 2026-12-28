@@ -2,8 +2,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["packaging==26.0"]
 # ///
-"""Populate a fresh VitePress build with a HEAD preview and published CLI skills."""
+"""Stage raw CLI skills and their version index for VitePress."""
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -19,12 +20,14 @@ def copy_skill(ref: str, directory: Path) -> None:
 
 def archive(releases: list[dict[str, Any]], output: Path) -> None:
     copy_skill("HEAD", output / "main")
+    versions = []
     channels = {}
     for version, release in published_versions(releases):
         tag = release["tag_name"]
         if not valid_release(tag.removeprefix(PREFIX), version):
             continue
         copy_skill(f"refs/tags/{tag}", output / str(version))
+        versions.append(version)
 
         if not version.is_prerelease and not release["prerelease"]:
             channel = "stable"
@@ -39,6 +42,11 @@ def archive(releases: list[dict[str, Any]], output: Path) -> None:
         (output / channel).mkdir(exist_ok=True)
         (output / channel / "SKILL.md").write_bytes((output / str(version) / "SKILL.md").read_bytes())
 
+    (output / "versions.json").write_text(
+        json.dumps({"channels": channels, "versions": sorted(versions, reverse=True)}, default=str),
+        encoding="utf-8",
+    )
+
 
 if __name__ == "__main__":
-    archive(api("releases?per_page=100"), Path("docs/.vitepress/dist/skills"))
+    archive(api("releases?per_page=100"), Path("docs/site/public/skills"))
