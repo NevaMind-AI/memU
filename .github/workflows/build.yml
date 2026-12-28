@@ -76,6 +76,9 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Validate SKILL.md rendering contract
+        run: uv run --no-project .github/scripts/test_skill.py
+
       # Same build + smoke test the publish workflow runs, so a broken wheel is
       # caught before merge rather than at release time. The output goes to a
       # fresh directory under RUNNER_TEMP, not the checkout's dist/: self-hosted
