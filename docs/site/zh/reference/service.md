@@ -73,6 +73,8 @@ async def example():
 
 默认用户模型包含 `user_id` 和 `agent_id`，需要时通过 `user_config` 配置自定义模型。写入传入对应 `user`，读取传入 `where`。未知过滤字段会抛出 `ValueError`；省略 scope 不会提供租户隔离。
 
-`commit_results` 中的 Embedding 失败发生在写入之前。存储失败则可能留下部分写入，整个调用不构成原子的存储事务。应用推进处理状态前应明确处理错误。
+`commit_results` 中的 Embedding 失败发生在写入之前。如果服务商返回空向量（`[]`），调用会抛出 `ValueError`，整批数据都不会写入。如果已存储的文本片段缺少向量或向量为空，待服务恢复后重新提交受影响的召回文件即可修复，无需修改正文。
+
+存储失败则可能留下部分写入，整个调用不构成原子的存储事务。应用推进处理状态前应明确处理错误。
 
 检索配置位于 `progressive_retrieve_config.file` 和 `.resource`，包括启用开关和 top-k；file 还支持 tracks。宿主适配器使用另一种紧凑的结果展示，见[宿主接入](../hosts/index.md)。
