@@ -59,7 +59,7 @@ Integrate memU with your preferred AI agent. Follow the [installation guide](htt
 | Backend | Storage | Best for |
 | --- | --- | --- |
 | ☁️ **Cloud** | Managed by memU | Getting started quickly and sharing memories across devices |
-| 🏠 **Local** | SQLite or PostgreSQL | Managing your own storage and embedding infrastructure |
+| 🏠 **Local** | SQLite or PostgreSQL | Managing your own storage and choosing a local or hosted embedding provider |
 
 ## How It Works
 
