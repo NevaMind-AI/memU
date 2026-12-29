@@ -4,7 +4,7 @@ import { data } from '../../skills/archive.data.js'
 
 # SKILL.md 版本归档
 
-安装时请让 Agent 阅读 [memu.pro/SKILL.md](https://memu.pro/SKILL.md)。这里保留各版本发布时的说明原文，其中的命令可能会安装较新的软件包。
+安装时请让 Agent 阅读 [https://memu.so/SKILL.md](https://memu.so/SKILL.md)。这里保留各版本发布时的说明原文，其中的命令可能会安装较新的软件包。
 
 <div v-if="data" class="vp-raw">
   <ul>
