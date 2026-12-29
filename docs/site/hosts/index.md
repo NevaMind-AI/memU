@@ -73,7 +73,7 @@ Codex uses an asynchronous submit hook; Claude Code uses `asyncRewake`; pi uses 
 
 The host can use a model to prepare memory or optionally extract a query. `MemoryService` itself remains embedding-only. Recording and retrieval have separate lifecycles; registration does not prove memory processing or context delivery.
 
-After installing pi, run `/reload` or open a new session. After installing Claude Code hooks or changing standing instructions, open a new session. Verify actual host execution separately from local registration. Capabilities vary by host, OS, and version; check the [repository support matrix](https://github.com/XnneHangLab-Mirror/memU/blob/main/README.md#agent-support) for recorded platform limitations.
+After installing pi, run `/reload` or open a new session. After installing Claude Code hooks or changing standing instructions, open a new session. Verify actual host execution separately from local registration. Capabilities vary by host, OS, and version.
 
 ## Manual retrieval
 
