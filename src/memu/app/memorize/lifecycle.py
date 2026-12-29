@@ -31,6 +31,10 @@ class MemorizeWorkspace:
         return self.base / "input"
 
     @property
+    def mirror(self) -> Path:
+        return self.base / "mirror"
+
+    @property
     def jobs(self) -> Path:
         return self.base / "jobs"
 
@@ -89,12 +93,19 @@ def _numeric_path_key(path: Path) -> int:
 
 
 async def _mirror_recall_files(backend: AgenticMemoryBackend, workspace: MemorizeWorkspace) -> None:
+    # Jobs list both directories even when the store is empty.
+    for track_dir in workspace.track_dirs:
+        (workspace.base / track_dir).mkdir(exist_ok=True)
+        (workspace.mirror / track_dir).mkdir(parents=True, exist_ok=True)
+
     cursor: str | None = None
     while True:
         result = await backend.list_all_recall_files(cursor=cursor)
         for recall_file in result["recall_files"]:
             subdir = TRACK_DIRS.get(recall_file.get("track"))
             if subdir is not None:
+                # Preserve the original for reference while callers edit the working copy in place.
+                write_recall_file(workspace.mirror, subdir, recall_file)
                 write_recall_file(workspace.base, subdir, recall_file)
         cursor = result.get("next_cursor")
         if not cursor:
@@ -146,6 +157,8 @@ async def prepare_memorize(
         session_dir=workspace.input,
         memory_dir=workspace.memory,
         skill_dir=workspace.skill,
+        read_memory_dir=workspace.mirror / TRACK_DIRS["memory"],
+        read_skill_dir=workspace.mirror / TRACK_DIRS["skill"],
         resource_log=workspace.resource_log,
         num_sessions=num_sessions,
         memory_template=templates.resolve(templates.MEMORY_JOB, MEMORY_JOB_TEMPLATE),
@@ -232,6 +245,9 @@ async def commit_memorize(workspace: MemorizeWorkspace, backend: AgenticMemoryBa
             stale.unlink()
         for stale in workspace.input.glob("*.jsonl"):
             stale.unlink()
+        for subdir in workspace.track_dirs:
+            for stale in (workspace.mirror / subdir).glob("*.md"):
+                stale.unlink()
         workspace.resource_log.unlink(missing_ok=True)
         if (
             workspace.resources.is_file()

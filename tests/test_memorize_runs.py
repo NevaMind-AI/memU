@@ -104,7 +104,6 @@ def test_failed_commit_preserves_every_file_and_can_retry(rig) -> None:
     assert cli.main(["memorize", "prepare", str(payload), "--json"]) == 0
     prepared = output[-1]
     workspace = Path(prepared["workspace"])
-    (workspace / "memory").mkdir()
     (workspace / "memory" / "note.md").write_text("---\nname: note\n---\nremember me", encoding="utf-8")
     before = {p.relative_to(workspace): p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
     backend.commit_results.side_effect = RuntimeError("store unavailable")
