@@ -46,18 +46,38 @@ Check `<your-binary> install --help`. If a required command or option is missing
 <your-binary> install --non-interactive --json --language en
 ```
 
-Use `zh` for Chinese. Honor custom `--base-dir` and executable paths (`--codex`, `--claude`, WorkBuddy `--agent`). Only Codex and Claude Code support `--install-missing`; add it if authorized to install the standalone CLI. For Claude Code, add `--test-cli` only with separate consent for a potentially billable request. Report `cli_request_verified` independently.
+Use `zh` for Chinese. Check `install --help` for host options. Only use `--install-missing` with approval. Claude Code's `--test-cli` requires separate consent for a potentially billable request.
 
-Wait for the same process to exit. As JSON events arrive, show a short status emoji and `stage/total_stages title` using the actual `status` and stage fields. If the tool only returns a final result, summarize it once.
+### Choose storage
 
-**Only if blocked by missing backend inputs**, explain that Cloud is managed, works across devices and needs a key from [memu.so](https://memu.so), while Local uses self-managed storage and requires an embedding provider. Ask once about undecided choices: which backend to use, and whether the agent or the user should configure it.
+Only if blocked on backend inputs, ask once about undecided choices in the user's language:
 
-- **Agent:** Only with authorization and securely available local credentials, rerun the same command with `--backend cloud --cloud-api-key KEY` or `--backend local --db ABSOLUTE_PATH_OR_DSN --embed-provider PROVIDER --embed-api-key KEY` (optional `--embed-model MODEL --embed-base-url URL`). Keys are stored in shared config and command arguments may be visible to other processes.
-- **Manual or unsafe to pass credentials:** Give the user `<your-binary> install` to run interactively in their terminal. Offer to verify afterward.
+> 🧠 **Where would you like to store your memories?**\
+> ☁️ **Cloud** — managed, cross-device, key from [memu.so](https://memu.so)\
+> 💻 **Local** — self-managed, needs embeddings
 
-For any other failure, stop and report the redacted diagnostic. Earlier changes may remain. Remind Codex users to restore prior permissions.
+If undecided, offer agent setup or manual entry. With approval and safe local credentials, rerun with `--backend cloud` or `--backend local` and the inputs listed in `install --help`. Otherwise offer `<your-binary> install` in the user's terminal.
 
-Report configuration complete only on exit 0 with final `complete: true` in JSON mode. Give the [activation step](#apply-the-change) and distinguish backend checks and registration from retrieval and background recording observed in a real session. Cursor needs a signed-in IDE or `cursor-agent login`; WorkBuddy needs authenticated `codebuddy` for background work.
+### Progress
+
+Use the user's language and actual JSON events (`status`, `stage`, `total_stages`, `title`). Step counts here are illustrative:
+
+> 🚀 **Installing memU for …**\
+> ✅ 1/5 Check prerequisites\
+> ⏳ 2/5 Configure memory
+
+Wait for the same process. If only the final result is available, summarize once. On other failures, stop and report the redacted diagnostic. Remind Codex users to restore prior permissions.
+
+### Result
+
+Require exit 0 and final `complete: true` for JSON installs. Fill in verified results and the [activation step](#apply-the-change):
+
+> ✅ **memU configured for …**\
+> 🧠 Memory: …\
+> 🔗 Integration: …\
+> 💡 Next: …
+
+Report live retrieval, background recording and Claude's `cli_request_verified` separately from registration. Cursor needs a signed-in IDE or `cursor-agent login`; WorkBuddy needs authenticated `codebuddy` for background work.
 
 ## Uninstall
 
