@@ -4,7 +4,7 @@ import { data } from './archive.data.js'
 
 # SKILL.md archive
 
-For installation, give your agent [memu.pro/SKILL.md](https://memu.pro/SKILL.md). The archive preserves the original instructions for each release. Its commands may install a newer package.
+For installation, give your agent [https://memu.so/SKILL.md](https://memu.so/SKILL.md). The archive preserves the original instructions for each release. Its commands may install a newer package.
 
 <div v-if="data" class="vp-raw">
   <ul>

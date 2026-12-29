@@ -6,7 +6,7 @@ memU shares memory and reusable skills between agent sessions. Ask your agent to
 
 Send this message to the agent you use:
 
-> Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md), use uv to install or upgrade memu-cli, and run the current host's installer.
+> Read [https://memu.so/SKILL.md](https://memu.so/SKILL.md), use uv to install or upgrade memu-cli, and run the current host's installer.
 
 Supply your Cloud API key or Local model settings when prompted. Cloud / Local determines where memory lives; both installation approaches support either option.
 

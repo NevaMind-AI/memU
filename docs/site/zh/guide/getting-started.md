@@ -6,7 +6,7 @@ memU 在 Agent 会话之间共享记忆和可复用技能。可以让 Agent 帮�
 
 将下面这段话发给你正在使用的 Agent：
 
-> 请阅读 [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md)，使用 uv 安装或升级 memu-cli，并运行当前宿主的安装命令。
+> 请阅读 [https://memu.so/SKILL.md](https://memu.so/SKILL.md)，使用 uv 安装或升级 memu-cli，并运行当前宿主的安装命令。
 
 按 Agent 提示提供 Cloud API key 或 Local 模型配置即可。Cloud / Local 决定记忆存在哪里，两种安装方式都支持。
 
