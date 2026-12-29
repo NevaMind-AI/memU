@@ -115,7 +115,7 @@ def _parse_recall_file(path: Path, track: str) -> dict[str, Any]:
     if text.startswith("---\n"):
         # Delimiters occupy a whole line; metadata may itself end in '---'.
         # maxsplit=2 keeps any delimiter lines inside the body intact.
-        _, frontmatter, content = re.split(r"^---\n", text, maxsplit=2, flags=re.MULTILINE)
+        _, frontmatter, content = re.split(r"^---(?:\n|\Z)", text, maxsplit=2, flags=re.MULTILINE)
         name, description, updated_at, empty_markers = _parse_frontmatter(frontmatter)
     if not name:
         msg = f"recall file {path.name!r} requires a non-empty name in frontmatter"
