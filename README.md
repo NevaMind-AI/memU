@@ -20,27 +20,37 @@
 
 ---
 
-memU gives your agents a shared wiki of your preferences, project decisions, and workflows. Pick up a task in a new session or switch agents without explaining the same context again.
+## Why memU?
+
+memU gives your agents a shared wiki of preferences, project decisions, and workflows. When you switch agents, you can build on earlier work without repeating the whole conversation.
 
 ## Get started
 
 **[Getting started](https://docs.memu.pro/guide/getting-started.html)** · [English docs](https://docs.memu.pro/) · [中文文档](https://docs.memu.pro/zh/)
 
-Choose **Cloud** to share memories across devices through [memu.so](https://memu.so), or **Local** to use your own SQLite or Postgres database and embedding provider.
+- **Cloud:** Share memories across devices through [memu.so](https://memu.so).
+- **Local:** Use your own SQLite or Postgres database and embedding provider.
 
 Choose your host: [Codex](https://docs.memu.pro/hosts/codex.html) · [Claude Code](https://docs.memu.pro/hosts/claude-code.html) · [Cursor](https://docs.memu.pro/hosts/cursor.html) · [OpenClaw](https://docs.memu.pro/hosts/openclaw.html) · [Hermes](https://docs.memu.pro/hosts/hermes.html) · [WorkBuddy](https://docs.memu.pro/hosts/workbuddy.html) · [pi](https://docs.memu.pro/hosts/pi.html)
 
 ## How it works
 
-- **Remember decisions.** Your agent [reviews recent conversations in the background](https://docs.memu.pro/hosts/memorize.html) and saves useful context, such as why your team chose a database.
-- **Reuse workflows.** Your agent can turn a procedure that worked, such as a release checklist, into a Markdown skill and refine it over time.
-- **Recall relevant context.** Agents that share a memory backend can [retrieve memories and skills](https://docs.memu.pro/hosts/retrieval.html) for similar tasks. Each host determines when retrieval runs.
+Suppose you work through a database migration with Claude Code. Your host agent [reviews the session in the background](https://docs.memu.pro/hosts/memorize.html) and decides what to save:
+
+- **Memory — the constraint:** Migrations must stay backward compatible because two versions of the app run side by side during deployment.
+- **Skill — the procedure:** Add the new column, backfill it, and test both app versions against the updated schema. The agent can reuse and refine this Markdown checklist.
+
+Later, you ask Codex to rename a column. If it shares the same memory backend, Codex can [retrieve the constraint and checklist](https://docs.memu.pro/hosts/retrieval.html) and propose a staged migration instead of renaming the column in place. Retrieval timing varies by host.
+
+The host agent writes the memories and skills. `MemoryService` stores, embeds, and retrieves them without calling a chat model.
 
 ![memU memory system architecture](assets/structure-v2.png)
 
 ## For developers
 
-Use `memu memorize` to turn conversations from your application into memories and skills. For direct Python integration, see the [MemoryService API](https://docs.memu.pro/reference/service.html) and [configuration reference](https://docs.memu.pro/reference/configuration.html).
+- **Host integrations:** [Host adapters](https://docs.memu.pro/hosts/) connect your agent to a [memory backend](https://docs.memu.pro/reference/configuration.html).
+- **CLI:** Use `memu memorize` to turn conversations from your application into memories and skills.
+- **Python API:** Call [MemoryService](https://docs.memu.pro/reference/service.html) directly to store and retrieve content your application prepares.
 
 ## Community contributions
 
