@@ -28,6 +28,9 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Validate SKILL.md rendering contract
+        run: uv run --no-project .github/scripts/test_skill.py
+
       - name: Validate and stamp the build version
         run: uv run .github/scripts/release_cli.py stamp
 

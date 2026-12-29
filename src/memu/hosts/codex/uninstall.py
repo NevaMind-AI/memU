@@ -214,9 +214,7 @@ def register(sub: Any) -> None:
         cleaned = instruction.cleanup([home / "AGENTS.md"], "memu-codex", skills_dir=home / "skills")
         print(f"✅ Removed {removed} memU hook(s)." if removed else "✅ No memU hooks to remove.")
         print(f"✅ Removed {len(cleaned)} managed retrieval artifact(s).")
-        print(
-            "💡 Inspect historical schedules with memu-codex docs uninstall; memory and other integrations are preserved."
-        )
+        print("💡 Check historical schedules separately; memory and other integrations are preserved.")
         return 0
 
     parser.set_defaults(handler=handler)

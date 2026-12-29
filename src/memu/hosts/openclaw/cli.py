@@ -26,7 +26,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="OpenClaw",
-    package="memu.hosts.openclaw",
     task_name="memu-bridging-openclaw",
     former_task_names=("memu-remember", "memu-bridging"),
     source_factory=OpenClawTranscriptSource,

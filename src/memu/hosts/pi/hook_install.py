@@ -81,7 +81,7 @@ async def _remove(args: argparse.Namespace) -> int:
         )
     notice = "Run /reload or open a new pi session to unload the memU extension."
     if full:
-        notice += " Inspect historical schedules with memu-pi docs uninstall."
+        notice += " Check historical schedules separately."
     if getattr(args, "json", False):
         print(
             json.dumps({

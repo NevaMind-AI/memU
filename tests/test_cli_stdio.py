@@ -1,7 +1,7 @@
 """Both CLI entries force UTF-8 stdio before anything prints.
 
 Piped stdio on Windows falls back to the ANSI code page (gbk on zh-CN, cp1252
-on en-US), which cannot encode the packaged guides' ✅ or stored memory content
+on en-US), which cannot encode installer progress or stored memory content
 — and agents read every command through a pipe. These tests hand each entry the
 exact stream a Chinese-locale Windows pipe provides and expect UTF-8 bytes out;
 like the rest of the CLI tests, they never construct a MemoryService.
@@ -24,12 +24,15 @@ def _gbk_pipe() -> tuple[io.TextIOWrapper, io.BytesIO]:
     return io.TextIOWrapper(buffer, encoding="gbk"), buffer
 
 
-def test_host_docs_install_survives_gbk_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Without the entry-point reconfigure this is the field failure: the guide's
-    # first ✅ raises UnicodeEncodeError and the agent gets zero lines of it.
+def test_host_progress_survives_gbk_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def progress(spec, args):
+        print("✅")
+        return 0
+
+    monkeypatch.setattr("memu.hosts.host_cli._cmd_doctor", progress)
     stdout, buffer = _gbk_pipe()
     monkeypatch.setattr(sys, "stdout", stdout)
-    assert run(SPEC, ["docs", "install"]) == 0
+    assert run(SPEC, ["doctor"]) == 0
     stdout.flush()
     assert "✅" in buffer.getvalue().decode("utf-8")
 

@@ -25,4 +25,4 @@ memu-pi retrieve "已保存的主题"
 
 重载扩展，发送真实输入，再检查 `~/.memu/hosts/pi/log/hooks/retrieve/`（或自定义 base 目录）。核对查询来源、状态及返回上下文。注入消息设置 `display: false`，因此聊天界面不显示该消息是正常行为；应检查上下文实际使用和诊断。请保密追踪内容。
 
-配置见[配置参考](../reference/configuration.md)，安装细节通过 `memu-pi docs install` 查看。
+配置见[配置参考](../reference/configuration.md)，安装细节通过 `memu-pi install --help` 查看。

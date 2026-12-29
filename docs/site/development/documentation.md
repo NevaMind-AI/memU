@@ -55,11 +55,23 @@ Keep internal links relative and point to Markdown sources. Add new pages to the
 
 ## Reuse existing sources
 
-Host installation, task, and uninstall guides remain under `src/memu/hosts/<host>/` because the CLI loads them as package resources. Update those sources when installation behavior changes; the website should explain the entry point and link to the CLI guide rather than duplicate the complete procedure.
+Update the root `SKILL.md` and the relevant host pages when installation or removal changes. The host CLI's `install --help` and `uninstall --help` list supported options.
 
 The site source directory is intentionally `docs/site/`. Existing ADRs and community tasks remain at their established paths and are linked through the repository. They are not copied into the site. ADRs describe historical decisions; verify current behavior against implementation. Research notes outside the site directory are not published by the site build.
 
 The existing `docs/sqlite.md` contains legacy examples. Use the [current configuration](../reference/configuration.md) and [MemoryService](../reference/service.md) pages for the supported constructor and storage setup.
+
+## CLI skill archives {#cli-skill-archives}
+
+Before `pnpm --dir docs build`, the Pages workflow runs `uv run .github/scripts/archive_skills.py` from the repository root. To reproduce it, use a checkout with the release tags and authenticated `gh` targeting `NevaMind-AI/memU`. Every build copies the root `SKILL.md` byte for byte from each published `memu-cli-v<version>` tag to `docs/.vitepress/dist/skills/<version>/SKILL.md`. A successful CLI publish triggers a rebuild. `stable` and `beta` select the highest published final and Beta versions respectively, independent of deployment environment.
+
+VitePress uses `docs/site/public/skills/versions.json` to render the [version index](../skills/index.md) in both languages. When adding a stable release to both changelogs, link its PyPI page, GitHub Release and `/skills/<version>/SKILL.md` if archived.
+
+`/skills/main/SKILL.md` previews the build's exact `HEAD:SKILL.md`. Changes to the root skill trigger a build on PRs and publication on `main`. The preview never supplies a release alias, even when no releases exist.
+
+Keep the root skill usable as published: put one install command in a `sh` fence immediately below the install marker. `make test` checks `HEAD:SKILL.md` locally and on pushes and PRs. Before stamping the version, the CLI release workflow runs the same check independently with `uv run --no-project .github/scripts/test_skill.py`. Historical tags are not checked.
+
+Docs serves static files. For `memu.so/SKILL.md`, Dashboard owns package selection, environment settings and access statistics. Before using the two-placeholder renderer, an adapter must replace the command in the fenced block following `<!-- skill_install_command -->` with `{{skill_install_command}}` and the `<!-- skill_configuring_staging -->` comment with `{{skill_configuring_staging}}`, each exactly once. This puts configuration after package installation and before the host installer runs. Files without these markers (including 0.10.0 and 0.11.0b4) are archives only: their install commands do not pin the tagged package.
 
 ## Before submitting
 

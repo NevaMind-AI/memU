@@ -16,8 +16,6 @@ Usage:
     memu-hermes verify-resources      # filter the touched-file log (run by a job)
     memu-hermes commit                # submit what the agent produced back to memU
     memu-hermes doctor                # check config + store before relying on them
-    memu-hermes docs install          # print the agent-facing install guide
-    memu-hermes docs uninstall        # print the agent-facing removal guide
 """
 
 from __future__ import annotations
@@ -79,7 +77,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="Hermes",
-    package="memu.hosts.hermes",
     task_name="memu-bridging-hermes",
     source_factory=HermesTranscriptSource,
     session_dir=str(state_db_path()),

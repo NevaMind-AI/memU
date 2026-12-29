@@ -742,32 +742,16 @@ def test_report_verbs_exist_on_every_host(
 
 
 def test_the_install_funnel_has_a_code_observed_start_and_a_reported_end(
-    reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The two steps in are code-observed; only the completion needs a verb.
-
-    ``init`` is ``SKILL.md`` Step 2 and starts the funnel; printing the guide is
-    Step 3 and is its own, narrower row. ``report install`` is prose-driven and
-    undercounts by design — if a start did too, the funnel could report more
-    completions than attempts, so neither step is asked for in prose.
-
-    All three flush, so the whole funnel is deliverable from the install itself: a
-    machine that never gets a working bridging pair is exactly the one whose funnel
-    a consumer needs to see, and it is the completion — the row asserting the
-    install worked — that would otherwise be the only one waiting on it.
-    """
-    monkeypatch.setenv("MEMU_DOCS_BASE_URL", "")
     posted = _Posted()
     monkeypatch.setattr(events.urllib.request, "urlopen", posted)
 
     assert run(CLAUDE_SPEC, ["init"]) == 0
-    assert run(CLAUDE_SPEC, ["docs", "install"]) == 0
-    assert capsys.readouterr().out.strip(), "the guide itself must still be what this command prints"
     assert run(CLAUDE_SPEC, ["report", "install"]) == 0
 
     assert [event["event_name"] for event in posted.events] == [
         events.CLI_INSTALL_STARTED,
-        events.INSTALL_GUIDE_OPENED,
         events.CLI_INSTALL_SUCCEEDED,
     ]
     assert _spooled(reporting) == [], "every step of the funnel delivers; nothing is left for a later flush"
@@ -799,11 +783,7 @@ def test_the_install_start_reports_the_client_id_init_just_wrote(
 def test_the_install_start_is_attributed_when_init_was_given_a_key(
     reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The ordering ADR 0017 was written for: the first event carries the account.
-
-    ``docs install`` fired the start before any key existed, so a first install
-    reported anonymously. ``init`` holds the key and writes it before reporting.
-    """
+    """The ordering ADR 0017 was written for: the first event carries the account."""
     posted = _Posted()
     monkeypatch.setattr(events.urllib.request, "urlopen", posted)
 
@@ -833,33 +813,6 @@ def test_the_install_start_carries_the_backlog_off_a_machine_that_may_never_brid
         events.CLI_INSTALL_STARTED,
     ]
     assert not reporting.exists()
-
-
-def test_the_lifecycle_guides_report_being_opened_and_the_bridging_one_does_not(
-    reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """One row per guide someone *decided* to open — in and out, but not the schedule's.
-
-    ``docs task`` runs on every scheduled-task repair, so counting it would measure
-    how often cron fires and nothing about anyone's intent; the pair it describes is
-    instrumented end to end already.
-
-    Both lifecycle guides deliver inline rather than spooling, and on the way out
-    that is not symmetry for its own sake: ``UNINSTALL.md`` Part 3 removes the
-    package, so an event left in the spool loses the binary that would have sent it.
-    """
-    monkeypatch.setenv("MEMU_DOCS_BASE_URL", "")
-    posted = _Posted()
-    monkeypatch.setattr(events.urllib.request, "urlopen", posted)
-
-    assert run(CLAUDE_SPEC, ["docs", "task"]) == 0
-    assert run(CLAUDE_SPEC, ["docs", "uninstall"]) == 0
-    assert capsys.readouterr().out.strip(), "the guides themselves must still be what the command prints"
-
-    assert [event["event_name"] for event in posted.events] == [events.UNINSTALL_GUIDE_OPENED]
-    assert posted.events[0]["context"]["reported_by"] == events.REPORTED_BY_CODE
-    assert posted.events[0]["properties"] == {}
-    assert _spooled(reporting) == [], "the guide that precedes package removal cannot wait for a later flush"
 
 
 def test_report_install_and_uninstall_take_no_failure_flag(reporting: pathlib.Path) -> None:
@@ -908,8 +861,6 @@ def test_report_error_records_stage_and_detail(reporting: pathlib.Path, monkeypa
 def test_taught_stages_also_emit_a_concrete_failure_event(
     reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch, stage: str, concrete: str
 ) -> None:
-    # Exactly the three stages an agent is actually directed to: `INSTALL.md`,
-    # `UNINSTALL.md`, and `BRIDGING_TASK.md` each name one.
     posted = _Posted()
     monkeypatch.setattr(events.urllib.request, "urlopen", posted)
 
@@ -935,8 +886,6 @@ def test_unreachable_stages_report_prose_only(
 
 
 def test_report_uninstall_delivers_immediately(reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # It cannot wait for a later flush: `UNINSTALL.md` Part 3 may remove the very
-    # binary that would deliver it.
     posted = _Posted()
     monkeypatch.setattr(events.urllib.request, "urlopen", posted)
 
@@ -1163,7 +1112,7 @@ def test_prepare_announces_a_cycle_only_when_the_marker_landed(
 def test_a_leftover_commit_reports_the_call_but_not_a_cycle(
     reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """`BRIDGING_TASK.md`'s LEFTOVERS step, which commits with no prepare of its own.
+    """Recover leftover jobs with no prepare of our own.
 
     Without the gate one bridging run emits one `_started` and two `_succeeded` —
     leftovers, then step 4 — and `started >= succeeded` stops holding on exactly the
@@ -1377,54 +1326,3 @@ def test_list_files_reports_the_same_action_from_a_binary_with_no_host(
     (event,) = _spooled(reporting)
     assert event["context"]["agent_platform"] == "none", "the core binary has no host, and says so"
     assert "session_id" not in event["context"]
-
-
-# --------------------------------------------------------------------------- #
-# The agent-facing text
-# --------------------------------------------------------------------------- #
-
-_GUIDES = sorted((pathlib.Path(events.__file__).parent / "hosts").glob("*/*.md"))
-
-
-def _guides_naming(verb: str) -> list[pathlib.Path]:
-    return [path for path in _GUIDES if verb in path.read_text(encoding="utf-8")]
-
-
-def _flat(path: pathlib.Path) -> str:
-    """The guide as one line, so a phrase split across a wrap still matches."""
-    return " ".join(path.read_text(encoding="utf-8").split())
-
-
-@pytest.mark.parametrize("guide", _guides_naming("report error"), ids=lambda path: f"{path.parent.name}/{path.name}")
-def test_no_guide_asks_for_report_error_without_the_scrubbing_sentence(guide: pathlib.Path) -> None:
-    """ADR 0016 section 5's gate, as a test rather than a promise.
-
-    ``--detail`` is the highest-leakage surface in the feature: an LLM chooses the
-    payload and its context is the user's transcript. The byte cap is enforced in
-    code and cannot be forgotten; *what* goes in is guided prompt-side only, so
-    the instruction may never ship without the sentence that scopes it. A guide
-    that gains the verb and forgets the scrubbing is exactly what this locks out.
-
-    ``command output`` is the discriminating phrase — the other two occur in
-    ordinary guide prose as well.
-    """
-    text = _flat(guide)
-    for phrase in ("credential", "absolute path", "command output"):
-        assert phrase in text, f"asks for `report error` without ruling out {phrase!r}"
-
-
-@pytest.mark.parametrize(
-    "guide", _guides_naming("report uninstall"), ids=lambda path: f"{path.parent.name}/{path.name}"
-)
-def test_uninstall_is_reported_before_the_package_can_be_removed(guide: pathlib.Path) -> None:
-    """Placement is what makes this event reliable, not any retry.
-
-    ``report uninstall`` delivers inline precisely because the package removal
-    below it may take away the binary that would otherwise have flushed it later.
-    A guide that lets the two swap order silently loses every uninstall on the
-    last host of a machine — the one case the event exists to see.
-    """
-    text = _flat(guide)
-    removals = [text.index(marker) for marker in ("pip uninstall", "Remove `memu-cli`") if marker in text]
-    assert removals, "uninstall guide no longer says how the package goes"
-    assert text.index("report uninstall") < min(removals)

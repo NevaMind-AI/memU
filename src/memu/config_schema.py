@@ -31,7 +31,6 @@ KEYS = {
     "MEMU_WORKBUDDY_RECALL_SYNC": "hosts.workbuddy.recall_sync",
     "MEMU_HERMES_RECALL_SYNC": "hosts.hermes.recall_sync",
     "MEMU_COWORK_ROOTS": "hosts.cowork.roots",
-    "MEMU_DOCS_BASE_URL": "sources.docs",
     "MEMU_TEMPLATE_BASE_URL": "sources.templates",
 }
 for _backend in ("cloud", "local"):
