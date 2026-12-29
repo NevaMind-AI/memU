@@ -16,6 +16,8 @@ An empty result still returns completion metadata. A failed retrieval logs the e
 
 The second submit hook starts detached background memorization, subject to admission checks, a workspace lock and cooldown. It processes conversation history independently of retrieval; the prompt being answered is not guaranteed to be saved or searchable immediately. User-managed legacy schedules should be checked to avoid duplicate processing.
 
+When you revert a turn in a paginated Codex thread, subsequent memory and skill jobs skip the discarded history. A separate fork can still retain turns from that history. Reverting does not undo memories already saved by earlier jobs.
+
 ## Activate and verify {#verify}
 
 ```sh

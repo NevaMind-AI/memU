@@ -229,6 +229,97 @@ def _codex_user(*texts: object) -> str:
     return _line({"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}})
 
 
+def _codex_rollout(
+    root: pathlib.Path,
+    thread: str,
+    messages: list[str],
+    *,
+    revision: str = "",
+    parent: str = "",
+    start: int = 0,
+) -> pathlib.Path:
+    suffix = f"{thread}_{revision}" if revision else thread
+    path = root / f"rollout-2026-09-01T12-00-00-{suffix}.jsonl"
+    meta: dict[str, object] = {"id": thread, "history_mode": "paginated"}
+    if parent:
+        meta["history_base"] = {"thread_id": parent, "end_ordinal_exclusive": start}
+    rows = [_line({"ordinal": start, "type": "session_meta", "payload": meta})]
+    rows.extend(_line({"ordinal": i, **json.loads(_codex_user(text))}) for i, text in enumerate(messages, start + 1))
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
+def test_codex_revert_keeps_uncommitted_prefix_and_replacement(tmp_path: pathlib.Path) -> None:
+    thread = "019a0000-0000-7000-8000-000000000001"
+    revision = "019a0000-0000-7000-8000-000000000002"
+    source = CodexTranscriptSource(tmp_path / "sessions")
+    source.root().mkdir()
+    out, manifest, pending = tmp_path / "out", tmp_path / "manifest", tmp_path / "pending"
+    original = _codex_rollout(source.root(), thread, ["committed"])
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 1
+    pending.replace(manifest)
+    _codex_rollout(source.root(), thread, ["committed", "retained", "withdrawn"])
+    replacement = _codex_rollout(source.root(), thread, ["replacement"], revision=revision, parent=thread, start=3)
+    # Touching the stale file must not make it the active revision.
+    os.utime(original, (1, 1))
+    os.utime(replacement, (0, 0))
+    assert prepare_transcripts(source, out, manifest, 10, pending, include_prior_context=True) == 2
+    for suffix in (".jsonl", "_full.jsonl"):
+        text = "".join((out / f"{i}{suffix}").read_text() for i in (1, 2))
+        assert text.count("retained") == text.count("replacement") == 1
+        assert "withdrawn" not in text and "committed" not in text
+    assert "withdrawn" not in (out / ".windows.json").read_text()
+    assert source.session_id(replacement) == thread
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 0
+    assert prepare_transcripts(source, out, tmp_path / "empty", 10, pending, skip_sessions={thread}) == 0
+
+
+def test_codex_revert_follows_live_branches_across_repeated_reverts(tmp_path: pathlib.Path) -> None:
+    thread, rev1, rev2, fork, rev3 = [f"019a0000-0000-7000-8000-{i:012d}" for i in range(5)]
+    source = CodexTranscriptSource(tmp_path)
+    _codex_rollout(tmp_path, thread, ["first", "second", "removed"])
+    _codex_rollout(tmp_path, thread, ["third", "removed"], revision=rev1, parent=thread, start=3)
+    _codex_rollout(tmp_path, thread, ["fourth"], revision=rev2, parent=rev1, start=5)
+
+    def messages() -> list[str]:
+        return sorted(
+            json.loads(record)["payload"]["content"][0]["text"]
+            for path in source.discover()
+            for record in source.read_records(path)
+            if source.classify(record) is RecordKind.MESSAGE
+        )
+
+    assert messages() == ["first", "fourth", "second", "third"]
+    _codex_rollout(tmp_path, fork, ["fork"], parent=rev1, start=5)
+    _codex_rollout(tmp_path, thread, ["new"], revision=rev3, parent=thread, start=2)
+    assert messages() == ["first", "fork", "new", "second", "third"]
+
+
+def test_codex_revert_does_not_lose_new_turn_after_committed_history(tmp_path: pathlib.Path) -> None:
+    thread, revision = (f"019a0000-0000-7000-8000-{i:012d}" for i in range(2))
+    root = tmp_path / "sessions"
+    root.mkdir()
+    source = CodexTranscriptSource(root)
+    out, manifest, pending = tmp_path / "out", tmp_path / "manifest", tmp_path / "pending"
+    _codex_rollout(root, thread, ["first", "withdrawn"])
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 1
+    pending.replace(manifest)
+    _codex_rollout(root, thread, ["replacement"], revision=revision, parent=thread, start=2)
+    assert prepare_transcripts(source, out, manifest, 10, pending, include_prior_context=True) == 1
+    assert "replacement" in (out / "1.jsonl").read_text()
+    assert "withdrawn" not in (out / ".windows.json").read_text()
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 0
+
+
+def test_codex_revert_to_start_drops_old_history(tmp_path: pathlib.Path) -> None:
+    thread, revision = (f"019a0000-0000-7000-8000-{i:012d}" for i in range(2))
+    _codex_rollout(tmp_path, thread, ["withdrawn"])
+    replacement = _codex_rollout(tmp_path, thread, ["fresh"], revision=revision)
+    assert CodexTranscriptSource(tmp_path).discover() == [replacement]
+
+
 def test_codex_classify_drops_injected_user_records() -> None:
     """Codex has no isMeta flag: environment context, abort markers, and
     AGENTS.md dumps are logged as ordinary user messages, distinguishable from

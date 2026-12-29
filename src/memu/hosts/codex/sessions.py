@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
-from uuid import UUID
 
 from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_codex_record
+from memu.hosts.codex.rollouts import rollout_ids, rollout_limits
 
 SESSION_DIR = "~/.codex/sessions"
 
@@ -67,16 +68,39 @@ class CodexTranscriptSource(TranscriptSource):
 
     def __init__(self, session_dir: str | Path = SESSION_DIR) -> None:
         self._root = Path(os.path.expanduser(str(session_dir)))
+        self._limits: dict[Path, int] = {}
 
     def root(self) -> Path:
         return self._root
 
     def session_id(self, path: Path) -> str:
-        """Match rollout filenames to the thread UUID emitted by ``codex exec``."""
-        try:
-            return str(UUID(path.stem[-36:]))
-        except ValueError:
-            return path.stem
+        return rollout_ids(path)[0]
+
+    def discover(self) -> list[Path]:
+        paths = super().discover()
+        self._limits = rollout_limits(paths)
+        return [path for path in paths if self._limits.get(path) != 0]
+
+    def scan_region(self, path: Path) -> str:
+        # A retained prefix can be older than an unrelated, already scanned session.
+        return self.key(path) if path in self._limits else super().scan_region(path)
+
+    def _iter_jsonl_records(self, path: Path) -> Iterator[str]:
+        records = super()._iter_jsonl_records(path)
+        end = self._limits.get(path)
+        if end is None:
+            yield from records
+            return
+        for record in records:
+            try:
+                ordinal = json.loads(record).get("ordinal")
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            if not isinstance(ordinal, int):
+                continue
+            if ordinal >= end:
+                break
+            yield record
 
     def sanitize(self, path: Path, record: str) -> str:
         """Remove known runtime metadata without projecting the response item."""
