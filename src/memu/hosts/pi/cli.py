@@ -23,7 +23,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="pi",
-    package="memu.hosts.pi",
     task_name="memu-bridging-pi",
     source_factory=PiTranscriptSource,
     session_dir=SESSION_DIR,

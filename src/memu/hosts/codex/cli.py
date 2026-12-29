@@ -83,7 +83,6 @@ def _register_extra(sub: object) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="Codex",
-    package="memu.hosts.codex",
     task_name="memu-bridging-codex",
     former_task_names=("memu-remember", "memu-bridging"),
     source_factory=CodexTranscriptSource,

@@ -27,7 +27,7 @@ upgraded, restore the previous package version to complete cleanup first.
 
 ## Install and uninstall
 
-**Breaking change in 0.11.0:** Refresh cached copies of `SKILL.md`. All seven hosts now use the following commands directly instead of printing installation or removal guides. These commands change host settings.
+**Breaking change in 0.11.0:** The host `docs` command group has been removed, including the empty task guide. Refresh cached copies of `SKILL.md`. The following commands change host settings; use `--help` to inspect options first.
 
 | Host | Install | Uninstall |
 | --- | --- | --- |

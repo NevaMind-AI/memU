@@ -185,18 +185,16 @@ def test_advanced_toml_settings_reach_their_consumers(legacy, tmp_path, monkeypa
     from memu.hosts import templates
     from memu.hosts.cowork.sessions import platform_data_roots
 
-    for key in ("MEMU_COWORK_ROOTS", "MEMU_DOCS_BASE_URL", "MEMU_TEMPLATE_BASE_URL", "MEMU_EVENTS_BASE_URL"):
+    for key in ("MEMU_COWORK_ROOTS", "MEMU_TEMPLATE_BASE_URL", "MEMU_EVENTS_BASE_URL"):
         monkeypatch.delenv(key, raising=False)
     config_file.write_values({
         "MEMU_COWORK_ROOTS": str(tmp_path),
-        "MEMU_DOCS_BASE_URL": "",
         "MEMU_TEMPLATE_BASE_URL": "",
         "MEMU_EVENTS_BASE_URL": "",
     })
     config_env.reload()
     assert platform_data_roots() == [tmp_path.resolve()]
     assert templates._base_url() is None
-    assert templates._docs_base_url() is None
     assert events.events_url() is None
 
 

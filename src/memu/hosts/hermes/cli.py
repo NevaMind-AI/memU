@@ -77,7 +77,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="Hermes",
-    package="memu.hosts.hermes",
     task_name="memu-bridging-hermes",
     source_factory=HermesTranscriptSource,
     session_dir=str(state_db_path()),

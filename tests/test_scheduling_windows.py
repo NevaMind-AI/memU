@@ -37,7 +37,6 @@ def test_task_names_are_declared_once_per_host() -> None:
     assert {spec.host: (spec.task_name, spec.former_task_names) for spec in SPECS} == EXPECTED_TASK_NAMES
     for spec in SPECS:
         assert spec.all_task_names == (spec.task_name, *spec.former_task_names)
-        assert spec.task_doc_name == f"create-{spec.task_name}-task"
         assert len(set(spec.all_task_names)) == len(spec.all_task_names)
 
 
@@ -124,9 +123,18 @@ def test_cleanup_script_escapes_single_quotes_in_paths() -> None:
     assert "O''Brien" in windows.cleanup_script(HERMES, Layout.default(HERMES.host, Path("C:\\O'Brien")), remove=False)
 
 
-def test_all_bridging_task_docs_are_disabled() -> None:
-    for spec in SPECS:
-        assert (files(spec.package) / "BRIDGING_TASK.md").read_text(encoding="utf-8") == ""
+@pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.host)
+def test_host_commands_replace_packaged_guides(spec: HostSpec) -> None:
+    parser = build_parser(spec)
+    for verb in ("install", "uninstall", "prepare", "commit"):
+        assert callable(parser.parse_args([verb]).handler)
+    for topic in ("install", "uninstall", "task"):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(["docs", topic])
+        assert exc.value.code == 2
+    package = files(f"memu.hosts.{spec.host.replace('-', '_')}")
+    for name in ("INSTALL.md", "UNINSTALL.md", "BRIDGING_TASK.md"):
+        assert not (package / name).is_file()
 
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.host)

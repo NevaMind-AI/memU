@@ -1112,7 +1112,7 @@ def test_prepare_announces_a_cycle_only_when_the_marker_landed(
 def test_a_leftover_commit_reports_the_call_but_not_a_cycle(
     reporting: pathlib.Path, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """`BRIDGING_TASK.md`'s LEFTOVERS step, which commits with no prepare of its own.
+    """Recover leftover jobs with no prepare of our own.
 
     Without the gate one bridging run emits one `_started` and two `_succeeded` —
     leftovers, then step 4 — and `started >= succeeded` stops holding on exactly the

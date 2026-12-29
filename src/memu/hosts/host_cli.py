@@ -1,13 +1,8 @@
 """One command surface, many host binaries.
 
-Every host adapter exposes the same verbs — ``retrieve``, ``install-instruction``,
-``remove-instruction``, ``prepare``, ``commit``, ``verify-resources``, ``doctor``,
-``docs`` — because the
-pipeline behind them is host-agnostic (ADR 0008/0009). What differs per host is
-data, not code: the binary's name, where the session log lives, which file the
-standing instruction lands in, and the packaged guides. So the parser is built
-once here from a :class:`HostSpec`, and each host's ``cli.py`` shrinks to that
-declaration plus a ``main``.
+The shared parser builds each host's commands from a :class:`HostSpec`.
+Host adapters register their own installers and hooks alongside the common
+retrieval and bridging commands (ADR 0008/0009).
 
 Working state is per host. Codex predates this module and keeps its original
 ``~/.memu`` working tree; every later host defaults to ``~/.memu/hosts/<host>``,
@@ -33,12 +28,11 @@ import time
 import urllib.request
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
 
 from memu import events
-from memu.hosts import config_cmd, hooks, instruction, retrieval, templates
+from memu.hosts import config_cmd, hooks, instruction, retrieval
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging import Layout, commit, prepare, self_sessions
 from memu.hosts.bridging.batching import WorkerBatch, batch_wall_budget_seconds, plan_worker_batches
@@ -49,19 +43,7 @@ from memu.hosts.bridging.resources import verify_resource_log
 ScheduleBackend = Literal["os", "native", "external", "hook"]
 """The existing scheduler arrangement a host documents; informational only."""
 
-DOCS = {"task": "BRIDGING_TASK.md"}
-
 _TASK_NAME_RE = re.compile(r"memu-bridging-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
-_DOC_TOKEN_RE = re.compile(r"\{\{([a-z_]+)\}\}")
-_DOC_TOKENS = frozenset({"task_name", "former_task_names", "all_task_names", "task_name_pattern", "task_doc_name"})
-
-
-def _task_names_text(names: tuple[str, ...]) -> str:
-    return ", ".join(f"`{name}`" for name in names) if names else "none"
-
-
-def _task_name_pattern(names: tuple[str, ...]) -> str:
-    return "|".join(re.escape(name) for name in names)
 
 
 @dataclass(frozen=True)
@@ -74,16 +56,8 @@ class HostSpec:
     display: str
     """Human name used in help text (``Codex``)."""
 
-    package: str
-    """Dotted package holding the host's ``BRIDGING_TASK.md``."""
-
     task_name: str
-    """Current cross-platform name for this host's recurring bridging task.
-
-    Every scheduler surface that supports a name uses this exact value. Guides
-    receive it through the controlled ``{{task_name}}`` token rather than copying
-    the literal, so registration code and prose cannot drift independently.
-    """
+    """Current cross-platform name for this host's bridging task."""
 
     source_factory: Callable[[str], TranscriptSource]
     """Builds the host's :class:`TranscriptSource` from the ``--session-dir`` value."""
@@ -208,30 +182,6 @@ class HostSpec:
     def all_task_names(self) -> tuple[str, ...]:
         """Current task name followed by every recognized historical alias."""
         return (self.task_name, *self.former_task_names)
-
-    @property
-    def task_doc_name(self) -> str:
-        """Agent-skill identifier rendered into ``BRIDGING_TASK.md`` frontmatter."""
-        return f"create-{self.task_name}-task"
-
-    def render_doc(self, text: str) -> str:
-        """Render the small, closed naming vocabulary used by host guides."""
-        values = {
-            "task_name": self.task_name,
-            "former_task_names": _task_names_text(self.former_task_names),
-            "all_task_names": _task_names_text(self.all_task_names),
-            "task_name_pattern": _task_name_pattern(self.all_task_names),
-            "task_doc_name": self.task_doc_name,
-        }
-        unknown = set(_DOC_TOKEN_RE.findall(text)) - _DOC_TOKENS
-        if unknown:
-            msg = f"unknown host-doc token(s): {', '.join(sorted(unknown))}"
-            raise ValueError(msg)
-        rendered = _DOC_TOKEN_RE.sub(lambda match: values[match.group(1)], text)
-        if "{{" in rendered or "}}" in rendered:
-            msg = "unresolved host-doc token"
-            raise ValueError(msg)
-        return rendered
 
 
 def _layout(spec: HostSpec, args: argparse.Namespace) -> Layout:
@@ -491,8 +441,8 @@ def _record_commit(
     it. ``memory_update_succeeded`` is the whole ``prepare`` → ``commit`` cycle,
     mostly the agent's self-evolve pass, carrying ``duration_ms`` instead.
 
-    **The cycle event is gated on the run marker.** ``BRIDGING_TASK.md``'s LEFTOVERS
-    step commits a crashed run's jobs with no ``prepare`` of its own, so that commit
+    **The cycle event is gated on the run marker.** Recovery can commit a crashed
+    run's jobs with no ``prepare`` of its own, so that commit
     closes no cycle and must not report one — otherwise a single bridging run emits
     one start and two successes, and ``started >= succeeded`` stops holding on
     exactly the runs already in trouble. Its counts are still reported, on the commit
@@ -654,19 +604,6 @@ async def _cmd_backend_doctor(spec: HostSpec, args: argparse.Namespace) -> int:
         print(f"store     {env('MEMU_DB')}")
         print(f"provider  {embedding_provider()}")
     print(f"retrieval ok ({found} hit(s) for a smoke-test query; 0 is fine on a new store)")
-    return 0
-
-
-async def _cmd_docs(spec: HostSpec, args: argparse.Namespace) -> int:
-    # Server-first, then last-good cache, then the embedded floor — the same
-    # self-updating shape ADR 0013 gives the instruction templates, applied to the
-    # host guides. `docs task` prints the guide named BRIDGING_TASK.md; the doc key
-    # ("task") and its filename differ, and both the URL and cache key off the
-    # filename so the server layout mirrors the package layout.
-    filename = DOCS[args.doc]
-    embedded = (files(spec.package) / filename).read_text(encoding="utf-8")
-    resolved = templates.resolve_doc(spec.host, filename, embedded)
-    print(spec.render_doc(resolved))
     return 0
 
 
@@ -907,7 +844,7 @@ def _register_report(sub: Any, handler: Any) -> None:
 def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=spec.binary,
-        description=f"memU's {spec.display} host adapter — memory hooks, bridging commands, and guides.",
+        description=f"memU's {spec.display} host adapter — memory hooks and bridging commands.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -984,14 +921,6 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
             "--backend-only", action="store_true", help="Check only the memory backend (installer preflight)"
         )
     p.set_defaults(handler=bind(_cmd_doctor))
-
-    p = sub.add_parser("docs", help="Print a packaged agent-facing guide")
-    p.add_argument(
-        "doc",
-        choices=sorted(DOCS),
-        help="task: the legacy bridging-task guide",
-    )
-    p.set_defaults(handler=bind(_cmd_docs))
 
     if spec.register_extra is not None:
         spec.register_extra(sub)

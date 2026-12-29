@@ -83,7 +83,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="Claude Code",
-    package="memu.hosts.claude_code",
     task_name="memu-bridging-claude-code",
     former_task_names=("memu-remember-claude-code",),
     source_factory=ClaudeDesktopTranscriptSource,

@@ -41,7 +41,6 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-import re
 import time
 import urllib.request
 from collections.abc import Iterable
@@ -112,8 +111,7 @@ def _valid(text: str, required_keys: Iterable[str]) -> bool:
 
 
 def _get(url: str) -> str | None:
-    """Raw GET of one small UTF-8 asset, fail-open — the shared transport for
-    both templates and docs. ``None`` on offline, non-200, oversize, or
+    """Fetch a UTF-8 template. Return ``None`` on offline, non-200, oversize, or
     undecodable; content trust is the *caller's* job, applied to what this returns.
 
     Never raises — which is exactly why it needs
@@ -218,111 +216,3 @@ def resolve(name: str, embedded: str) -> str:
             return remote
         _write_cache(attempt_path, str(now))
     return _read_cache(cache_path, name) or embedded
-
-
-# --------------------------------------------------------------------------- #
-# Host-facing docs (``<binary> docs task``)
-#
-# Same server-first / cache / embedded shape as the templates above, but for the
-# per-host task guides the SDK ships in each host package. Two
-# differences drive the separate code path:
-#
-#   * **Host-scoped, not host-agnostic.** Each host has its own copy, so the URL
-#     and cache carry a ``<host>`` segment: ``<base>/<host>/<filename>`` and
-#     ``~/.memu/cache/docs/<host>/<filename>``. (The templates share one flat
-#     namespace precisely because they are host-agnostic.)
-#   * **Rendered after selection.** Host guides carry a closed ``{{token}}``
-#     naming contract. The resolver validates that contract but leaves rendering
-#     to ``HostSpec``, the sole source of current and former task names.
-#
-# Duty cycle is interactive and one-off (like ``install-instruction``), and a user
-# may re-run ``docs`` offline, so this keeps the cached :func:`resolve`-style
-# fallback rather than the uncached :func:`fetch` shape.
-# --------------------------------------------------------------------------- #
-
-DEFAULT_DOCS_BASE_URL = "https://memu.pro/sdk/docs"
-"""Server root for the host guides. Override with ``MEMU_DOCS_BASE_URL``; set it
-empty to switch remote doc refresh off (air-gapped installs, offline CI, tests).
-Kept distinct from ``MEMU_TEMPLATE_BASE_URL`` so the two can be steered — and
-disabled — independently."""
-
-
-def _docs_base_url() -> str | None:
-    """The docs server root, or ``None`` when remote doc refresh is off. Read live
-    (not captured at import) so a test or air-gapped install can steer it."""
-    value = env_declared("MEMU_DOCS_BASE_URL", DEFAULT_DOCS_BASE_URL)
-    return value or None
-
-
-def _docs_cache_dir(host: str) -> Path:
-    """Last-good docs for one host. Host-scoped, since the guides differ per host."""
-    return Path(os.path.expanduser(BASE_DIR)) / "cache" / "docs" / host
-
-
-DOC_REQUIRED_TOKENS = frozenset({"task_name", "former_task_names", "all_task_names"})
-_DOC_TOKEN_RE = re.compile(r"\{\{([a-z_]+)\}\}")
-_DOC_ALLOWED_TOKENS = DOC_REQUIRED_TOKENS | {"task_doc_name", "task_name_pattern"}
-
-
-def _valid_doc(text: str) -> bool:
-    """True when a host guide keeps the closed scheduler-name contract.
-
-    Server and cache copies without these tokens predate the single naming source
-    and are rejected, preventing an old hard-coded task name from overriding the
-    SDK's current ``HostSpec`` declaration.
-    """
-    if not text.strip():
-        return False
-    matches = list(_DOC_TOKEN_RE.finditer(text))
-    tokens = {match.group(1) for match in matches}
-    if not DOC_REQUIRED_TOKENS.issubset(tokens) or not tokens.issubset(_DOC_ALLOWED_TOKENS):
-        return False
-    stripped = _DOC_TOKEN_RE.sub("", text)
-    return "{{" not in stripped and "}}" not in stripped
-
-
-def fetch_doc(host: str, filename: str) -> str | None:
-    """The server's current ``<host>/<filename>`` guide, validated — or ``None``.
-
-    Never raises; a valid fetch refreshes the host-scoped last-good cache.
-    """
-    base = _docs_base_url()
-    if base is None:
-        return None
-    text = _get(f"{base}/{host}/{filename}")
-    if text is None or not _valid_doc(text):
-        return None
-    _write_doc_cache(host, filename, text)
-    return text
-
-
-def _write_doc_cache(host: str, filename: str, text: str) -> None:
-    """Refresh a host's last-good doc, atomically. Best-effort (see :func:`_write_cache`)."""
-    try:
-        cache_dir = _docs_cache_dir(host)
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp = cache_dir / f"{filename}.tmp"
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, cache_dir / filename)
-    except OSError:
-        pass
-
-
-def _read_doc_cache(host: str, filename: str) -> str | None:
-    """The last server doc we saw for this host, re-validated on read."""
-    try:
-        text = (_docs_cache_dir(host) / filename).read_text(encoding="utf-8")
-    except OSError:
-        return None
-    return text if _valid_doc(text) else None
-
-
-def resolve_doc(host: str, filename: str, embedded: str) -> str:
-    """The best guide available: server, then host-scoped cache, then ``embedded``.
-
-    An empty packaged guide disables that document, including remote/cache copies.
-    Otherwise ``embedded`` is the guaranteed floor for an unavailable server.
-    """
-    if not embedded.strip():
-        return embedded
-    return fetch_doc(host, filename) or _read_doc_cache(host, filename) or embedded

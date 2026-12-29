@@ -44,8 +44,7 @@ that adding a leak takes a deliberate edit rather than an oversight.
 
 Switching it off: ``[telemetry] enabled = false`` in ``~/.memu/config.toml``,
 ``MEMU_TELEMETRY=0`` in the environment, the conventional ``DO_NOT_TRACK=1``, or an empty
-``MEMU_EVENTS_BASE_URL`` — the same escape hatch ``MEMU_TEMPLATE_BASE_URL`` and
-``MEMU_DOCS_BASE_URL`` already offer.
+``MEMU_EVENTS_BASE_URL`` — the same escape hatch ``MEMU_TEMPLATE_BASE_URL`` offers.
 
 Delivery stays silent by default. Set ``MEMU_EVENTS_DEBUG=1`` to print the
 exception type or HTTP status for each failure on stderr; messages are never
@@ -111,7 +110,7 @@ memU's own work. ``memory_commit_*`` above is the single store call inside it.
 
 Three things follow from the span being wider than one process, and each is
 load-bearing. ``_started`` is recorded by ``prepare``. ``_succeeded`` is recorded by
-``commit`` **only when the run marker exists**, so a ``BRIDGING_TASK.md`` LEFTOVERS
+``commit`` **only when the run marker exists**, so a recovery
 commit — which runs on a crashed run's jobs with no preceding ``prepare`` — reports
 ``memory_commit_succeeded`` and no cycle at all; without that gate one bridging run
 emits one start and two successes and ``started >= succeeded`` stops holding. And
