@@ -6,7 +6,7 @@ memU 在 Agent 会话之间共享记忆和可复用技能。可以让 Agent 帮�
 
 将下面这段话发给你正在使用的 Agent：
 
-> 请阅读 [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md)，使用 uv 安装或升级 memu-cli，并按照当前宿主的指南完成配置和安装。
+> 请阅读 [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md)，使用 uv 安装或升级 memu-cli，并运行当前宿主的安装命令。
 
 按 Agent 提示提供 Cloud API key 或 Local 模型配置即可。Cloud / Local 决定记忆存在哪里，两种安装方式都支持。
 
@@ -14,7 +14,7 @@ memU 在 Agent 会话之间共享记忆和可复用技能。可以让 Agent 帮�
 
 ## 自己运行命令
 
-按下面四步操作。支持直接安装的宿主运行 `install`；其他宿主的指南入口见[宿主接入](../hosts/index.md)。
+使用对应宿主的 CLI，按下面四步操作。
 
 ## 1. 安装软件包
 
@@ -56,12 +56,15 @@ memu-pi --help
 | Claude Code | `memu-claude-code install` |
 | pi | `memu-pi install` |
 | Hermes | `memu-hermes install` |
+| Cursor | `memu-cursor install` |
+| OpenClaw | `memu-openclaw install` |
+| WorkBuddy | `memu-workbuddy install` |
 
 按终端提示选择后端并填入配置，安装器会保存设置；已有配置会复用。安装报错时按诊断处理。
 
 安装成功后，pi 运行 `/reload` 或开启新会话；Claude Code 和 Hermes 开启新会话。Hermes 提示重启时，重启正在运行的 Hermes 进程。
 
-其他 Agent 的安装入口见[宿主接入](../hosts/index.md)。
+OpenClaw 请运行 `openclaw gateway restart` 重启网关。
 
 ## 4. 验证连接
 
@@ -82,6 +85,6 @@ memu-pi retrieve "这个项目有什么需要记住的？"
 memu-pi uninstall
 ```
 
-Codex、Claude Code、Hermes 分别使用 `memu-codex uninstall`、`memu-claude-code uninstall`、`memu-hermes uninstall`。卸载完成后，按终端提示重载或重启所用的 Agent。
+各宿主卸载命令见[宿主接入](../hosts/index.md)。卸载完成后，按终端提示重载或重启所用的 Agent。
 
 这些命令移除宿主集成，保留共享配置和记忆数据。其他宿主见[宿主接入](../hosts/index.md)。

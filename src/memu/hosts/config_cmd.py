@@ -1,11 +1,6 @@
 """``init`` and ``config`` — shared TOML configuration commands (ADR 0026).
 
-Two verbs over one writer, because they have different *policies* and are named
-on surfaces with different update rates. ``init`` is the inferring front door,
-named in ``SKILL.md`` — the least updatable surface memU has, so its contract is
-one optional flag and is expected to hold for years. ``config`` is the explicit
-one, driven by ``INSTALL.md``, which *is* server-refreshable (ADR 0013) and can
-therefore grow flags at the server's pace.
+``init`` infers the backend; ``config`` selects it explicitly.
 
 What they share is :mod:`memu.config_file`: neither owns a code path for
 ``MEMU_CLOUD_API_KEY``, or the two drift within a release.
@@ -138,11 +133,6 @@ def _write(updates: dict[str, str], *, unset: tuple[str, ...] = ()) -> None:
 def _report_install_started(args: argparse.Namespace) -> None:
     """The install funnel's start (ADR 0016 §4, ADR 0017), recorded by ``init``.
 
-    ``SKILL.md`` Step 2 is the first command on the install path, so it is the
-    earliest point that proves ``memu-cli`` is installed and resolving — earlier
-    than ``docs install``, which now reports the narrower
-    :data:`memu.events.INSTALL_GUIDE_OPENED`.
-
     **Called after :func:`_write`, never before**, and that is the whole reason
     this is a function rather than a line at the top of ``init``. The id every
     envelope carries comes from :func:`memu.events.client_instance_id`, which
@@ -159,7 +149,7 @@ def _report_install_started(args: argparse.Namespace) -> None:
     buys no durability, costs a second read-modify-write, and prints the ``config``
     row twice.
 
-    Flushed rather than left spooled, for the reason ``docs install`` flushes: an
+    Flushed rather than left spooled: an
     install that stops before the bridging pair ever runs has no other flush point,
     and that run is exactly the one the funnel exists to show. Both calls are
     fail-open, so an unreachable endpoint costs this command its timeout and
@@ -201,7 +191,7 @@ async def _cmd_init(args: argparse.Namespace) -> int:
         _row("client", f"{_short(client_id)}{' (generated)' if generated else ''}")
         _write(updates)
         _report_install_started(args)
-        print(f"ready — continue with `{args.binary} docs install`")
+        print(f"ready — continue with `{args.binary} install`")
         return 0
 
     # A key *is* the choice of cloud, and `init` acts on it even over a configured
@@ -244,7 +234,7 @@ async def _cmd_init(args: argparse.Namespace) -> int:
     # Below the warning rather than beside the write, unlike the branch above:
     # this one blocks on a POST, and the warning is the line a user has to read.
     _report_install_started(args)
-    print(f"ready — continue with `{args.binary} docs install`")
+    print(f"ready — continue with `{args.binary} install`")
     return 0
 
 
@@ -286,7 +276,7 @@ def _refuse_identity(values: dict[str, str], updates: dict[str, str]) -> int | N
 
 
 async def _cmd_config(args: argparse.Namespace) -> int:
-    """Set the backend explicitly. The verb ``INSTALL.md`` drives."""
+    """Set the backend explicitly."""
     if args.show:
         return _show()
     if not args.cloud and not args.local:
@@ -477,7 +467,7 @@ def register(sub: Any, *, binary: str, host: str = "", session_id_env: str = "")
     """
     initialiser = sub.add_parser(
         "init",
-        help="Create or update ~/.memu/config.toml — the one command SKILL.md names before `docs install`",
+        help="Create or update ~/.memu/config.toml",
     )
     initialiser.add_argument(
         "--cloud-api-key",

@@ -414,9 +414,7 @@ def test_config_requires_a_backend(config: pathlib.Path, capsys: pytest.CaptureF
 
 
 def test_config_local_without_a_store_is_allowed(config: pathlib.Path) -> None:
-    """The refusal would land in the wrong place: this verb runs inside INSTALL.md,
-    where the agent is already talking to the user about the store. Part 1's verify
-    gate is what catches a mode with nothing behind it."""
+    """Backend verification, not mode selection, catches missing storage."""
     assert run(SPEC, ["config", "--local"]) == 0
 
     assert config_file.read()["MEMU_MEMORY_MODE"] == "local"

@@ -27,7 +27,7 @@ upgraded, restore the previous package version to complete cleanup first.
 
 ## Install and uninstall
 
-Codex, Claude Code, pi, and Hermes provide direct commands:
+**Breaking change in 0.11.0:** The host `docs` command group has been removed, including the empty task guide. Refresh cached copies of `SKILL.md`. The following commands change host settings; use `--help` to inspect options first.
 
 | Host | Install | Uninstall |
 | --- | --- | --- |
@@ -35,17 +35,11 @@ Codex, Claude Code, pi, and Hermes provide direct commands:
 | Claude Code | `memu-claude-code install` | `memu-claude-code uninstall` |
 | pi | `memu-pi install` | `memu-pi uninstall` |
 | Hermes | `memu-hermes install` | `memu-hermes uninstall` |
+| Cursor | `memu-cursor install` | `memu-cursor uninstall` |
+| OpenClaw | `memu-openclaw install` | `memu-openclaw uninstall` |
+| WorkBuddy | `memu-workbuddy install` | `memu-workbuddy uninstall` |
 
 The installer configures the backend and host integration. Uninstall preserves settings and memory. Follow the terminal prompts to complete each operation.
-
-For other hosts, ask an agent to follow their guides. For example, Cursor:
-
-```sh
-memu-cursor docs install
-memu-cursor docs uninstall
-```
-
-`docs install` / `docs uninstall` only print instructions; they do not install or remove the integration. Ask your agent to read and execute those steps, including any scheduling setup the guide requires.
 
 ## Retrieval cleanup guarantees {#retrieval-cleanup}
 
@@ -59,7 +53,7 @@ diagnostic. Older skills without a record are removed automatically only when
 recognized as the packaged content; other old copies need ownership review. Do
 not delete an ambiguous directory to bypass this check.
 
-Historical schedules still need the checks in `docs uninstall`. The command alone
+Check historical schedules separately. The uninstall command alone
 does not enumerate all OS/native schedulers or discover every project/profile.
 Report unresolved entries before claiming complete removal. Memory, shared
 configuration and unrelated integrations are preserved. Start a fresh session,

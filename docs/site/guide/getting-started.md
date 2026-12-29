@@ -6,7 +6,7 @@ memU shares memory and reusable skills between agent sessions. Ask your agent to
 
 Send this message to the agent you use:
 
-> Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md), use uv to install or upgrade memu-cli, and follow the current host's guide to configure and install the integration.
+> Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md), use uv to install or upgrade memu-cli, and run the current host's installer.
 
 Supply your Cloud API key or Local model settings when prompted. Cloud / Local determines where memory lives; both installation approaches support either option.
 
@@ -14,7 +14,7 @@ To check the instructions for a specific release, [browse SKILL.md by version](.
 
 ## Run the commands yourself
 
-Follow the four steps below. Hosts with a direct installer use `install`; see [Host adapters](../hosts/index.md) for the guide entry points for other hosts.
+Follow the four steps below using your host's CLI.
 
 ## 1. Install the package
 
@@ -56,12 +56,15 @@ Run the command for your agent:
 | Claude Code | `memu-claude-code install` |
 | pi | `memu-pi install` |
 | Hermes | `memu-hermes install` |
+| Cursor | `memu-cursor install` |
+| OpenClaw | `memu-openclaw install` |
+| WorkBuddy | `memu-workbuddy install` |
 
 Follow the terminal prompts to choose and configure a backend. The installer saves your settings and reuses existing configuration. If installation fails, follow its diagnostic.
 
 After installation, run `/reload` in pi or open a new session. Open a new session in Claude Code and Hermes. Restart running Hermes processes when the installer requests it.
 
-See [Host adapters](../hosts/index.md) for other agents.
+For OpenClaw, restart the gateway with `openclaw gateway restart`.
 
 ## 4. Verify the connection
 
@@ -82,6 +85,6 @@ Run your host's uninstall command. For pi:
 memu-pi uninstall
 ```
 
-For Codex, Claude Code, and Hermes, use `memu-codex uninstall`, `memu-claude-code uninstall`, and `memu-hermes uninstall`, respectively. After uninstalling, follow the terminal instructions to reload or restart your agent.
+See [Host adapters](../hosts/index.md) for all uninstall commands. After uninstalling, follow the terminal instructions to reload or restart your agent.
 
 These commands remove the host integration and preserve shared settings and memory data. See [Host adapters](../hosts/index.md) for other hosts.

@@ -25,4 +25,4 @@ memu-codex retrieve "a known saved topic"
 
 Send another message after installation and inspect `~/.memu/hosts/codex/log/hooks/retrieve/` (or your custom base directory). Check the query, `extraction_status`, counts and `additional_context`; keep trace contents private. Installer trust checks and manual retrieval do not prove delivery in a running session. If the current client has not loaded the hooks, start a fresh session and verify an actual submit event.
 
-See [Configuration](../reference/configuration.md) for backend and query options, and `memu-codex docs install` for the packaged installation guide.
+See [Configuration](../reference/configuration.md) for backend and query options, and `memu-codex install --help` for installer options.

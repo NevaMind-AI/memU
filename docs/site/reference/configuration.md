@@ -147,11 +147,11 @@ extracted = 0.58
 | `hosts.cowork.roots` | `MEMU_COWORK_ROOTS` (TOML uses an array of paths) |
 | `hosts.hermes.recall_sync` | `MEMU_HERMES_RECALL_SYNC` (defaults to `false`: async next-turn prefetch; set `true` for sync per-turn) |
 | `hosts.{pi,cursor,openclaw,workbuddy}.recall_sync` | `MEMU_{PI,CURSOR,OPENCLAW,WORKBUDDY}_RECALL_SYNC` |
-| `sources.docs` / `sources.templates` | `MEMU_DOCS_BASE_URL` / `MEMU_TEMPLATE_BASE_URL` |
+| `sources.templates` | `MEMU_TEMPLATE_BASE_URL` |
 | — (workspace paths) | `MEMU_MIRROR_DIR` / `MEMU_RUNS_DIR` (override shared `~/.memu` mirror and `~/.memu/runs` staging roots) |
 | — (batch wall budget) | `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS` (soft per-run wall-clock budget in seconds across streaming micro-commit batches; defaults to `1200`) |
 
-Use native TOML booleans, numbers and arrays. Empty `sources.docs` / `sources.templates` disable remote refresh; an empty `telemetry.base_url` disables event delivery. The legacy `MEMU_LLM_PROVIDER` alias remains readable; new configuration uses `embedding.provider`.
+Use native TOML booleans, numbers and arrays. An empty `sources.templates` disables remote template refresh; an empty `telemetry.base_url` disables event delivery. The legacy `MEMU_LLM_PROVIDER` alias remains readable; new configuration uses `embedding.provider`.
 
 ## Verify and change safely {#verify}
 
