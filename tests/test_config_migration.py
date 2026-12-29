@@ -34,6 +34,7 @@ def test_upgrade_preserves_settings_identity_and_original_bytes(legacy, capsys, 
         "MEMU_EMBED_MODEL=custom-model\nMEMU_EMBED_BATCH_SIZE=10\n"
         "MEMU_CLIENT_ID=existing-id\nMEMU_TELEMETRY=0\n"
         "MEMU_CLOUD_RETRIEVE_MIN_SCORE_LONG=0.71\n"
+        "MEMU_DOCS_BASE_URL=https://old.invalid/docs\n"
         "MEMU_EVENTS_BASE_URL=\nCUSTOM_SETTING=preserved\n"
     )
     original = codecs.BOM_UTF16_LE + text.encode("utf-16-le")
@@ -48,6 +49,7 @@ def test_upgrade_preserves_settings_identity_and_original_bytes(legacy, capsys, 
     assert document["telemetry"]["enabled"] is False
     assert document["telemetry"]["base_url"] == ""
     assert document["retrieval"]["cloud"]["min_score"]["long"] == 0.71
+    assert document["legacy"]["MEMU_DOCS_BASE_URL"] == "https://old.invalid/docs"
     assert document["legacy"]["CUSTOM_SETTING"] == "preserved"
     assert values["MEMU_CLIENT_ID"] == "existing-id"
     assert "client_id" not in document
@@ -63,14 +65,22 @@ def test_upgrade_preserves_settings_identity_and_original_bytes(legacy, capsys, 
 def test_existing_toml_is_authoritative_and_merges_preserve_comments(legacy):
     legacy.write_text("MEMU_DB=/old\n")
     target = config_file.config_path()
-    original = '# user comment\n[local]\ndb = "/new" # keep here\n\n[custom]\nvalue = 3\n'
+    original = (
+        '# user comment\n[local]\ndb = "/new" # keep here\n\n[custom]\nvalue = 3\n'
+        '[sources]\ndocs = "https://old.invalid/docs"\ntemplates = ""\n'
+    )
     target.write_text(original)
-    assert config_file.read()["MEMU_DB"] == "/new"
+    values = config_file.read()
+    assert values["MEMU_DB"] == "/new"
+    assert values["MEMU_TEMPLATE_BASE_URL"] == ""
+    assert "MEMU_DOCS_BASE_URL" not in values
     config_file.write_values({"MEMU_DB": "/edited"})
     text = target.read_text()
     assert 'db = "/edited" # keep here' in text
     assert "# user comment" in text
-    assert tomllib.loads(text)["custom"] == {"value": 3}
+    document = tomllib.loads(text)
+    assert document["custom"] == {"value": 3}
+    assert document["sources"] == {"docs": "https://old.invalid/docs", "templates": ""}
     assert legacy.read_text() == "MEMU_DB=/old\n"
 
 
