@@ -4,7 +4,7 @@
 
 # memU
 
-### Some things deserve to outlive a conversation.
+### Personal memory for AI agents.
 
 **Across Sessions. Across Agents. Across Devices.**
 
@@ -16,70 +16,82 @@
 
 <a href="https://trendshift.io/repositories/17374" target="_blank"><img src="https://trendshift.io/api/badge/repositories/17374" alt="NevaMind-AI%2FmemU | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
+[Get Started](https://docs.memu.pro/guide/getting-started.html) · [Documentation](https://docs.memu.pro/) · [中文文档](https://docs.memu.pro/zh/) · [memU Cloud](https://memu.so)
+
 </div>
 
 ---
 
-**memU is an open-source personal memory system for AI.** It helps you build a shared wiki from your conversations, so you can carry what matters to you from one session, agent, or device to another.
+## What is memU?
 
-**[Get started →](https://docs.memu.pro/guide/getting-started.html)** · [English docs](https://docs.memu.pro/) · [中文文档](https://docs.memu.pro/zh/) · [memu.so](https://memu.so)
+**memU is an open-source personal memory system that helps AI agents remember your preferences, accumulate knowledge, and learn from experience.**
 
-## 🌙 The long way home
+It organizes information from your conversations into an evolving wiki of memories and reusable skills. Agents connected to the same memory backend can draw on what you've learned across sessions, tools, and devices.
 
-Imagine two conversations, months apart.
+Whether you're exploring a new subject, writing a novel, or building software, you can pick up where you left off.
 
-**One evening in September**
+## Why memU?
 
-> **You:** I heard that song again today. I used to take the long way home from school just so I could hear it all the way through. Headphones on, the whole city was my music video.
+| Feature | Description |
+| --- | --- |
+| 🧠 **Long-term Memory** | Retain personal preferences, experiences, knowledge, and decisions beyond individual conversations. |
+| 📚 **Memory as a Wiki** | Organize and refine knowledge over time as new information becomes available. |
+| 🛠️ **Skill Extraction** | Turn successful workflows and past experience into reusable Markdown skills. |
+| 🔄 **Cross-Agent Memory** | Share memories and skills across supported agents through a common backend. |
+| ⚡ **Agent-Driven Architecture** | Use your existing agent to curate memories, with an embedding-only local memory service. |
+| 🏠 **Flexible Storage** | Choose managed Cloud storage or your own SQLite or PostgreSQL database. |
 
-**The following spring**
+## Use Cases
 
-> **You:** I went back to my hometown today. Everything looked smaller than I remembered.
->
-> **AI:** Did you take the long way home?
->
-> **You:** I did. It used to take a whole song. This time I was at the door before the second verse.
+- **Personal AI Assistants** — Remember your interests, routines, preferences, and ongoing plans.
+- **Learning & Research** — Build on previous discussions, connect related concepts, and keep track of open questions.
+- **Creative Writing** — Maintain character backgrounds, narrative decisions, and writing preferences across drafts.
+- **Software Engineering** — Carry architecture decisions, debugging experience, and development workflows across coding agents.
 
-A playlist can tell you which song you loved. We want AI to remember why you took the long way home.
+## 🚀 Quick Start
 
-## What carries over
+Integrate memU with your preferred AI agent. Follow the [installation guide](https://docs.memu.pro/guide/getting-started.html) for agent-assisted or manual setup.
 
-Sometimes it’s a line in a book and the reason you underlined it. Sometimes it’s the ending you tried three times before you put the story away.
-
-At work, it might be the reason you ruled out a perfectly good design, or the one test that finally exposed an intermittent bug. When you pick up the thread in another tool, those details can save you a long trip back through old conversations.
-
-## 🚀 Get started
-
-**[Follow the installation guide](https://docs.memu.pro/guide/getting-started.html)** to set up memU with your agent or from the terminal.
+**Supported Agents**
 
 [Codex](https://docs.memu.pro/hosts/codex.html) · [Claude Code](https://docs.memu.pro/hosts/claude-code.html) · [Cursor](https://docs.memu.pro/hosts/cursor.html) · [OpenClaw](https://docs.memu.pro/hosts/openclaw.html) · [Hermes](https://docs.memu.pro/hosts/hermes.html) · [WorkBuddy](https://docs.memu.pro/hosts/workbuddy.html) · [pi](https://docs.memu.pro/hosts/pi.html)
 
-Choose where your memories live:
-
-- ☁️ **Cloud** — Share memories across devices and browse them at [memu.so](https://memu.so).
-- 🏠 **Local** — Use your own SQLite or PostgreSQL database and embedding provider.
-
-## 🧠 How it works
-
-Your agent [reviews recent conversations in the background](https://docs.memu.pro/hosts/memorize.html). It decides what’s worth keeping and can turn a workflow that worked well into a reusable Markdown skill.
-
-| | Memory · What matters to you | Skill · How to put it into practice |
+| Backend | Storage | Best for |
 | --- | --- | --- |
-| Writing | You like endings that leave a little unsaid. | Read the last paragraph aloud. Try cutting the sentence that explains the image. |
-| Research | You prefer to read the original study. | Trace a claim back to the paper and check it against the authors’ data. |
-| Engineering | Two versions of your app run side by side during deployments. | Add the new column, backfill it, and test both versions before retiring the old one. |
+| ☁️ **Cloud** | Managed by memU | Getting started quickly and sharing memories across devices |
+| 🏠 **Local** | SQLite or PostgreSQL | Managing your own storage and embedding infrastructure |
 
-Agents connected to the same memory backend can [retrieve relevant memories and skills](https://docs.memu.pro/hosts/retrieval.html). A checklist you worked out with Claude Code can help Codex plan the next migration.
+## How It Works
 
-Your agent does the writing and revising. `MemoryService` stores, embeds, and retrieves the results without calling a chat model.
+memU builds long-term memory around two complementary concepts: **Memory** and **Skill**.
+
+| | Memory | Skill |
+| --- | --- | --- |
+| **Purpose** | What to remember | How to do something |
+| **Personal** | Your dietary preferences | How to prepare your weekly meal plan |
+| **Writing** | Your preferred writing style | How to revise a draft in that style |
+| **Research** | Your research interests and findings | How to evaluate and organize sources |
+| **Engineering** | Your project's architecture decisions | How to perform a safe database migration |
+
+### Agent-driven Memory
+
+Your agent handles the reasoning. memU handles the memory infrastructure.
+
+- **Memorize** — Your agent reviews recent conversations and organizes relevant information into memories and skills.
+- **Retrieve** — memU finds relevant memories and skills for your agent to use in future interactions.
+- **Refine** — Your agent can update existing knowledge as preferences, decisions, and experience evolve.
+
+The local `MemoryService` handles storage, embeddings, and retrieval without requiring a separate chat model for generation.
 
 ![memU memory system architecture](assets/structure-v2.png)
 
-## For developers
+[Memorization](https://docs.memu.pro/hosts/memorize.html) · [Retrieval](https://docs.memu.pro/hosts/retrieval.html) · [Configuration](https://docs.memu.pro/reference/configuration.html)
 
-- **Host integrations:** See how [host adapters](https://docs.memu.pro/hosts/) connect agents to a [shared memory backend](https://docs.memu.pro/reference/configuration.html).
-- **CLI:** Use `memu memorize` to prepare conversations from your application for processing by an agent and commit the results.
-- **Python API:** Use [MemoryService](https://docs.memu.pro/reference/service.html) to store and retrieve content your application prepares.
+## For Developers
+
+- **Host Integrations** — Connect AI agents through [host adapters](https://docs.memu.pro/hosts/).
+- **CLI** — Build custom memorization workflows with `memu memorize`.
+- **Python API** — Integrate [MemoryService](https://docs.memu.pro/reference/service.html) into your own applications.
 
 ## Community contributions
 
