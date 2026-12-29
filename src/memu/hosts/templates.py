@@ -221,10 +221,10 @@ def resolve(name: str, embedded: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Host-facing docs (``<binary> docs install|task|uninstall``)
+# Host-facing docs (``<binary> docs task``)
 #
 # Same server-first / cache / embedded shape as the templates above, but for the
-# per-host guides the SDK ships in each host package (``INSTALL.md`` etc). Two
+# per-host task guides the SDK ships in each host package. Two
 # differences drive the separate code path:
 #
 #   * **Host-scoped, not host-agnostic.** Each host has its own copy, so the URL
@@ -281,26 +281,6 @@ def _valid_doc(text: str) -> bool:
     return "{{" not in stripped and "}}" not in stripped
 
 
-def _valid_host_doc(host: str, filename: str, text: str) -> bool:
-    """Keep lifecycle guides compatible with the installed record entry point."""
-    if not _valid_doc(text):
-        return False
-    if filename == "UNINSTALL.md" and "<!-- memu-cleanup: owned-artifacts -->" not in text:
-        return False
-    if host == "codex" and filename in {"INSTALL.md", "UNINSTALL.md"}:
-        if "<!-- memu-codex-record: submit-v1 -->" not in text:
-            return False
-        if filename == "INSTALL.md":
-            return "<!-- memu-codex-permissions: v22 -->" in text and "<!-- memu-codex-install: cli-v2 -->" in text
-    if host == "claude-code" and filename in {"INSTALL.md", "UNINSTALL.md"}:
-        return "<!-- memu-claude-install: cli-v1 -->" in text
-    if host == "hermes" and filename in {"INSTALL.md", "UNINSTALL.md"}:
-        return "<!-- memu-hermes-install: hook-v1 -->" in text
-    if host == "pi" and filename in {"INSTALL.md", "UNINSTALL.md"}:
-        return "<!-- memu-pi-install: extension-v1 -->" in text
-    return True
-
-
 def fetch_doc(host: str, filename: str) -> str | None:
     """The server's current ``<host>/<filename>`` guide, validated — or ``None``.
 
@@ -310,7 +290,7 @@ def fetch_doc(host: str, filename: str) -> str | None:
     if base is None:
         return None
     text = _get(f"{base}/{host}/{filename}")
-    if text is None or not _valid_host_doc(host, filename, text):
+    if text is None or not _valid_doc(text):
         return None
     _write_doc_cache(host, filename, text)
     return text
@@ -334,7 +314,7 @@ def _read_doc_cache(host: str, filename: str) -> str | None:
         text = (_docs_cache_dir(host) / filename).read_text(encoding="utf-8")
     except OSError:
         return None
-    return text if _valid_host_doc(host, filename, text) else None
+    return text if _valid_doc(text) else None
 
 
 def resolve_doc(host: str, filename: str, embedded: str) -> str:

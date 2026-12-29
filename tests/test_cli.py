@@ -46,7 +46,7 @@ def test_database_config_dispatch(tmp_path: pathlib.Path) -> None:
 
     # A full SQLite URL passes through untouched; treating it as a bare path
     # would double-prefix it into sqlite:///sqlite:////... and silently split
-    # the store in two. INSTALL.md's example MEMU_DB is exactly this shape.
+    # the store in two.
     url = database_config("sqlite:////Users/x/.memu/memu.sqlite3")
     assert url["metadata_store"]["dsn"] == "sqlite:////Users/x/.memu/memu.sqlite3"
     uri = "sqlite:///file:notes.db?mode=ro&uri=true"

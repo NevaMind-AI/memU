@@ -139,35 +139,13 @@ install is attributable to the account paying for it.
 
 Two caveats for whoever reads these. ``init`` is idempotent and gets re-run on
 repairs and on a second host, so this counts attempts-as-observed and is not a
-count of distinct machines — the same reading its predecessor at ``docs install``
-carried. And ``deployment_mode`` is the mode ``init`` inferred, which
-``INSTALL.md``'s own ``config`` step may still change: never join a start to a
-completion on that field."""
-
-INSTALL_GUIDE_OPENED = "install_guide_opened"
-"""A host printed its install guide — ``docs install``, ``SKILL.md`` Step 3.
-
-This is what ``cli_install_started`` used to mean. Renamed rather than dropped
-when the start moved one step earlier into ``init``: what it observes is
-unchanged and still worth a row, but it is the funnel's *second* step now, and a
-second name ending in ``_started`` beside the real one is the pair a consumer
-sums by accident.
-
-Between them, ``cli_install_started`` counts agents that got as far as writing a
-config and this counts the ones that went on to ask for the guide — so the gap is
-installs abandoned before they had begun. A guide re-printed mid-run — a
-compaction, a restarted agent — counts twice, so like the start it is
-attempts-as-observed."""
+count of distinct machines. A later ``config`` invocation can change the inferred
+``deployment_mode``: never join a start to a completion on that field."""
 
 CLI_INSTALL_SUCCEEDED = "cli_install_succeeded"
-"""The agent reached the guide's final gate. Formerly ``cli_install_completed``,
-before ``cli_install_failed`` gave it a counterpart to be symmetrical with."""
+"""The installer completed or an agent reported successful installation."""
 
 CLI_INSTALL_FAILED = "cli_install_failed"
-
-UNINSTALL_GUIDE_OPENED = "uninstall_guide_opened"
-""":data:`INSTALL_GUIDE_OPENED`'s mirror on the way out — ``docs uninstall``
-printed ``UNINSTALL.md``"""
 
 CLI_UNINSTALL_SUCCEEDED = "cli_uninstall_succeeded"
 CLI_UNINSTALL_FAILED = "cli_uninstall_failed"
@@ -310,10 +288,8 @@ _ALLOWED_PROPERTIES: dict[str, frozenset[str]] = {
     MEMORY_UPDATE_STARTED: frozenset(),
     MEMORY_UPDATE_FAILED: frozenset(),
     CLI_INSTALL_STARTED: frozenset(),
-    INSTALL_GUIDE_OPENED: frozenset(),
     CLI_INSTALL_SUCCEEDED: frozenset(),
     CLI_INSTALL_FAILED: frozenset(),
-    UNINSTALL_GUIDE_OPENED: frozenset(),
     CLI_UNINSTALL_SUCCEEDED: frozenset(),
     CLI_UNINSTALL_FAILED: frozenset(),
     AGENT_ERROR_REPORTED: frozenset({"stage", "detail"}),
@@ -353,8 +329,7 @@ STAGE_FAILURE_EVENTS: dict[str, str] = {
 """``--stage`` values that also emit a concrete failure event beside
 :data:`AGENT_ERROR_REPORTED` (ADR 0016 §4).
 
-Exactly the three stages an agent is actually taught to use — ``INSTALL.md``,
-``UNINSTALL.md``, and ``BRIDGING_TASK.md`` each name one. ``retrieve`` and ``other``
+``retrieve`` and ``other``
 are reachable but deliberately unmentioned, so a concrete event for either would be
 a name that is almost always zero; and for ``retrieve`` it would be worse than
 useless, because :data:`MEMORY_SEARCH_FAILED` means "the command raised" while an
@@ -845,12 +820,8 @@ def _module_of(filename: str) -> str:
 def flush() -> tuple[int, int]:
     """Deliver everything spooled, as ``(accepted, rejected)``.
 
-    Called from the latency-tolerant places only: ``prepare`` and ``commit``;
-    every step of the install funnel (``init``, ``docs install``, ``report
-    install``), whose runs may never reach the bridging pair at all; ``report
-    uninstall`` (which cannot wait — ``UNINSTALL.md`` Part 3 may remove the very
-    binary that would flush later); ``report error``, for the same reason as the
-    funnel; the explicit ``report flush``; and the CLI's error handler.
+    Called from latency-tolerant paths: ``prepare``, ``commit``, ``init``,
+    explicit reports and the CLI's error handler.
 
     **Never from ``retrieve``.** This drains the whole spool one POST at a time, so
     its cost scales with how far behind the machine has fallen — bounded only by

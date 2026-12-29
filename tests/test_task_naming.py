@@ -12,7 +12,7 @@ from memu.hosts.claude_code.cli import SPEC as CLAUDE
 from memu.hosts.codex.cli import SPEC as CODEX
 from memu.hosts.cursor.cli import SPEC as CURSOR
 from memu.hosts.hermes.cli import SPEC as HERMES
-from memu.hosts.host_cli import DOCS, HostSpec
+from memu.hosts.host_cli import HostSpec, build_parser
 from memu.hosts.openclaw.cli import SPEC as OPENCLAW
 from memu.hosts.pi.cli import SPEC as PI
 from memu.hosts.workbuddy.cli import SPEC as WORKBUDDY
@@ -21,27 +21,14 @@ SPECS = (CLAUDE, CURSOR, HERMES, CODEX, OPENCLAW, WORKBUDDY, PI)
 
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.host)
-@pytest.mark.parametrize("filename", DOCS.values())
-def test_embedded_docs_render_names_only_from_host_spec(spec: HostSpec, filename: str) -> None:
-    source = (files(spec.package) / filename).read_text(encoding="utf-8")
-    if filename == "BRIDGING_TASK.md":
-        assert source == ""
-        return
-
-    assert templates._valid_doc(source)
-    assert "{{task_name}}" in source
-    assert "{{former_task_names}}" in source
-    assert "{{all_task_names}}" in source
-    assert all(name not in source for name in spec.all_task_names), "task-name literals belong only in HostSpec"
-    if filename == "BRIDGING_TASK.md":
-        assert source.startswith("---\nname: {{task_doc_name}}\n")
-
-    rendered = spec.render_doc(source)
-    assert spec.task_name in rendered
-    assert all(name in rendered for name in spec.former_task_names)
-    assert "{{" not in rendered and "}}" not in rendered
-    if filename == "BRIDGING_TASK.md":
-        assert rendered.startswith(f"---\nname: {spec.task_doc_name}\n")
+def test_lifecycle_commands_are_direct(spec: HostSpec) -> None:
+    parser = build_parser(spec)
+    for verb in ("install", "uninstall"):
+        assert callable(parser.parse_args([verb]).handler)
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(["docs", verb])
+        assert exc.value.code == 2
+        assert not (files(spec.package) / f"{verb.upper()}.md").is_file()
 
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.host)
@@ -66,43 +53,15 @@ def test_remote_doc_without_naming_contract_is_rejected(monkeypatch: pytest.Monk
 def test_valid_remote_doc_is_cached_then_rendered(monkeypatch: pytest.MonkeyPatch) -> None:
     source = (
         "---\nname: {{task_doc_name}}\ndescription: test\n---\n"
-        "<!-- memu-codex-record: submit-v1 -->\n"
-        "<!-- memu-codex-permissions: v22 -->\n"
-        "<!-- memu-codex-install: cli-v2 -->\n"
         "Current {{task_name}}; former {{former_task_names}}; all {{all_task_names}}.\n"
     )
     monkeypatch.setenv("MEMU_DOCS_BASE_URL", "https://example.test/docs")
     monkeypatch.setattr(templates, "_get", lambda url: source)
 
-    resolved = templates.resolve_doc(CODEX.host, "INSTALL.md", "unused")
+    resolved = templates.resolve_doc(CODEX.host, "BRIDGING_TASK.md", "unused")
 
     assert CODEX.task_name in CODEX.render_doc(resolved)
-    assert (templates._docs_cache_dir(CODEX.host) / "INSTALL.md").read_text(encoding="utf-8") == source
-
-
-@pytest.mark.parametrize("filename", ("INSTALL.md", "UNINSTALL.md"))
-def test_codex_record_guides_reject_old_remote_and_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str
-) -> None:
-    embedded = (files(CODEX.package) / filename).read_text(encoding="utf-8")
-    old = "Current {{task_name}}; former {{former_task_names}}; all {{all_task_names}}.\nCreate a scheduled task.\n"
-    if filename == "INSTALL.md":
-        old = "<!-- memu-codex-record: submit-v1 -->\n" + old
-    cache = tmp_path / filename
-    cache.write_text(old, encoding="utf-8")
-    monkeypatch.setattr(templates, "_docs_cache_dir", lambda _: tmp_path)
-    monkeypatch.setenv("MEMU_DOCS_BASE_URL", "https://example.test/docs")
-    monkeypatch.setattr(templates, "_get", lambda _: old)
-
-    assert templates._valid_doc(old)  # Naming tokens alone cannot detect the old flow.
-    assert templates.resolve_doc("codex", filename, embedded) == embedded
-    assert cache.read_text(encoding="utf-8") == old
-
-    monkeypatch.setattr(templates, "_get", lambda _: embedded)
-    assert templates.resolve_doc("codex", filename, "unused") == embedded
-    assert cache.read_text(encoding="utf-8") == embedded
-    monkeypatch.setattr(templates, "_get", lambda _: None)
-    assert templates.resolve_doc("codex", filename, "unused") == embedded
+    assert (templates._docs_cache_dir(CODEX.host) / "BRIDGING_TASK.md").read_text(encoding="utf-8") == source
 
 
 def test_codex_task_guide_stays_empty_without_remote_or_cache(
@@ -123,25 +82,3 @@ def test_codex_task_guide_stays_empty_without_remote_or_cache(
     assert main(["docs", "task"]) == 0
     assert capsys.readouterr().out.strip() == ""
     assert cache.read_text(encoding="utf-8") == old
-
-
-def test_hook_installation_guides_reject_obsolete_procedures() -> None:
-    old = "Current {{task_name}}; former {{former_task_names}}; all {{all_task_names}}."
-    assert not templates._valid_host_doc("claude-code", "INSTALL.md", old)
-    assert templates._valid_host_doc("claude-code", "INSTALL.md", "<!-- memu-claude-install: cli-v1 -->\n" + old)
-    assert not templates._valid_host_doc("codex", "INSTALL.md", old)
-
-
-@pytest.mark.parametrize(
-    ("current", "outdated"),
-    [
-        ("submit-v1", "notify-v1"),
-        ("memu-codex-permissions: v22", "memu-codex-permissions: v1"),
-        ("cli-v2", "cli-v1"),
-        ("cli-v2", "cli-v0"),
-    ],
-)
-def test_codex_install_rejects_outdated_contract_markers(current: str, outdated: str) -> None:
-    text = (files(CODEX.package) / "INSTALL.md").read_text(encoding="utf-8")
-    assert templates._valid_host_doc("codex", "INSTALL.md", text)
-    assert not templates._valid_host_doc("codex", "INSTALL.md", text.replace(current, outdated))

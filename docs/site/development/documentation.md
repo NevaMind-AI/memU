@@ -55,7 +55,7 @@ Keep internal links relative and point to Markdown sources. Add new pages to the
 
 ## Reuse existing sources
 
-Host installation, task, and uninstall guides remain under `src/memu/hosts/<host>/` because the CLI loads them as package resources. Update those sources when installation behavior changes; the website should explain the entry point and link to the CLI guide rather than duplicate the complete procedure.
+Update the root `SKILL.md` and the relevant host pages when installation or removal changes. The host CLI's `install --help` and `uninstall --help` list supported options.
 
 The site source directory is intentionally `docs/site/`. Existing ADRs and community tasks remain at their established paths and are linked through the repository. They are not copied into the site. ADRs describe historical decisions; verify current behavior against implementation. Research notes outside the site directory are not published by the site build.
 
@@ -71,7 +71,7 @@ VitePress uses `docs/site/public/skills/versions.json` to render the [version in
 
 Keep the root skill usable as published: put one install command in a `sh` fence immediately below the install marker. `make test` checks `HEAD:SKILL.md` locally and on pushes and PRs. Before stamping the version, the CLI release workflow runs the same check independently with `uv run --no-project .github/scripts/test_skill.py`. Historical tags are not checked.
 
-Docs serves static files. For `memu.so/SKILL.md`, Dashboard owns package selection, environment settings and access statistics. Before using the two-placeholder renderer, an adapter must replace the command in the fenced block following `<!-- skill_install_command -->` with `{{skill_install_command}}` and the `<!-- skill_configuring_staging -->` comment with `{{skill_configuring_staging}}`, each exactly once. This puts configuration after package installation and before initialization or the host guide. Files without these markers (including 0.10.0 and 0.11.0b4) are archives only: their install commands do not pin the tagged package.
+Docs serves static files. For `memu.so/SKILL.md`, Dashboard owns package selection, environment settings and access statistics. Before using the two-placeholder renderer, an adapter must replace the command in the fenced block following `<!-- skill_install_command -->` with `{{skill_install_command}}` and the `<!-- skill_configuring_staging -->` comment with `{{skill_configuring_staging}}`, each exactly once. This puts configuration after package installation and before the host installer runs. Files without these markers (including 0.10.0 and 0.11.0b4) are archives only: their install commands do not pin the tagged package.
 
 ## Before submitting
 

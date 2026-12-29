@@ -31,4 +31,4 @@ memu-hermes retrieve "已保存的主题"
 
 开启新会话，连续发送两条与已知记忆相关的消息（或开启 `MEMU_HERMES_RECALL_SYNC=true` 测试当轮同步注入），并检查 `~/.memu/hosts/hermes/log/hooks/retrieve/`（或自定义 `--base-dir`）。核对 `status`（`prefetch_scheduled`、`prefetched_context_returned` 或 `context_returned`）、`recall_sync`、`counts` 和 `turn_id`。如果移除了旧 memU 插件，需重启运行中的 Hermes 进程。
 
-配置见[配置参考](../reference/configuration.md)，profile、生命周期和迁移细节通过 `memu-hermes docs install` 查看。
+配置见[配置参考](../reference/configuration.md)，安装选项通过 `memu-hermes install --help` 查看。

@@ -24,7 +24,7 @@ class SkillTest(unittest.TestCase):
         self.assertNotRegex(
             before,
             r"(?:<your-binary>|\bmemu-[\w-]+)\s+(?:docs\s+install|init|install)\b",
-            f"Place {STAGING} before the first host docs install, init or install",
+            f"Place {STAGING} before the first host setup command",
         )
 
     def test_root_skill(self) -> None:
@@ -34,7 +34,7 @@ class SkillTest(unittest.TestCase):
 
     def test_invalid_edits(self) -> None:
         prefix = f"---\nname: install-memu\n---\n{INSTALL}\n```sh\npip install memu-cli\n```\n"
-        skill = f"{prefix}{STAGING}\n`<your-binary> docs install`\n"
+        skill = f"{prefix}{STAGING}\n`<your-binary> install`\n"
         self.check_skill(skill)
         for invalid in (
             skill.replace("install-memu", "other"),

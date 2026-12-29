@@ -25,4 +25,4 @@ memu-codex retrieve "已保存的主题"
 
 安装后再发送一条消息，检查 `~/.memu/hosts/codex/log/hooks/retrieve/`（或自定义 base 目录）。核对查询、`extraction_status`、数量和 `additional_context`，注意追踪内容的隐私。安装器的信任检查和手动检索不能证明运行中会话已经收到结果。如果当前客户端尚未加载 hooks，开启新会话，再验证真实 submit 事件。
 
-后端和查询选项见[配置](../reference/configuration.md)，包内安装指南通过 `memu-codex docs install` 查看。
+后端和查询选项见[配置](../reference/configuration.md)，安装选项通过 `memu-codex install --help` 查看。
