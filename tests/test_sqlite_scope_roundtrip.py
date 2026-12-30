@@ -4,6 +4,9 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
+from sqlalchemy import Column, Integer, MetaData, String, Table, inspect
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlmodel import SQLModel
 
 from memu.app import MemoryService
 from memu.app.settings import DefaultUserModel
@@ -23,6 +26,26 @@ def make_service(config: dict[str, Any], scope_model: type[BaseModel]) -> Memory
     result = MemoryService(database_config=config, user_config={"model": scope_model})
     result._embedding_pool._cache["embedding"] = Embedding()
     return result
+
+
+@pytest.mark.parametrize("payload_type", [String, JSONB])
+def test_sqlite_initializes_only_its_own_tables(monkeypatch, payload_type):
+    # Keep the application's table local to this test, including a type
+    # that SQLite cannot compile when the app uses PostgreSQL.
+    monkeypatch.setattr(SQLModel, "metadata", MetaData())
+    Table("storefront", SQLModel.metadata, Column("id", Integer, primary_key=True), Column("payload", payload_type))
+
+    config = {"metadata_store": {"provider": "sqlite", "dsn": "sqlite:///:memory:"}}
+    store = make_service(config, DefaultUserModel).database
+    try:
+        assert set(inspect(store._sessions.engine).get_table_names()) == {
+            "memu_resources",
+            "memu_recall_files",
+            "memu_recall_file_segments",
+        }
+        assert "storefront" in SQLModel.metadata.tables
+    finally:
+        store.close()
 
 
 @pytest.mark.parametrize("provider", ["inmemory", "sqlite"])
