@@ -31,9 +31,9 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_hermes_record
 
 # Historical plugin deliveries remain excluded when mining existing sessions.
@@ -69,6 +69,44 @@ def state_db_path() -> Path:
 _MESSAGE_ROLES = ("user", "assistant")
 
 _ROW_COLUMNS = ("role", "content", "tool_call_id", "tool_calls", "tool_name", "timestamp")
+
+
+def _branch_parent(conn: sqlite3.Connection, session: str) -> str | None:
+    """A parent link alone can also mean compression or delegation."""
+    columns = {info[1] for info in conn.execute("PRAGMA table_info(sessions)")}
+    if not {"id", "parent_session_id", "model_config"} <= columns:
+        return None
+    row = conn.execute("SELECT parent_session_id, model_config FROM sessions WHERE id = ?", (session,)).fetchone()
+    if not row:
+        return None
+    parent, config = row
+    if not isinstance(parent, str) or not parent or parent == session:
+        return None
+    try:
+        metadata = json.loads(config or "{}")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    if "_branched_from" in metadata:
+        return parent if metadata["_branched_from"] == parent else None
+
+    # Older Hermes versions and the session fork API mark the parent instead.
+    if {"started_at", "ended_at", "end_reason"} <= columns and conn.execute(
+        "SELECT 1 FROM sessions p JOIN sessions c ON c.parent_session_id = p.id "
+        "WHERE c.id = ? AND p.end_reason = 'branched' AND c.started_at >= p.ended_at",
+        (session,),
+    ).fetchone():
+        return parent
+    return None
+
+
+def _identity(row: tuple[Any, ...]) -> tuple[Any, ...]:
+    # Hermes trims text when restoring a conversation for /branch.
+    role, content, *tools_and_time = row
+    if role in _MESSAGE_ROLES and isinstance(content, str):
+        content = content.strip()
+    return role, content, *tools_and_time
 
 
 class HermesTranscriptSource(TranscriptSource):
@@ -136,6 +174,34 @@ class HermesTranscriptSource(TranscriptSource):
             )
             for row in rows
         ]
+
+    def read_for_prepare(self, path: Path, manifest: dict[str, dict[str, object]]) -> TranscriptRead:
+        read = super().read_for_prepare(path, manifest)
+        if not manifest or not read.changed:
+            return read
+
+        with self._connect() as conn:
+            parent = _branch_parent(conn, path.name)
+            cursor = manifest.get(parent) if parent else None
+            lines = cursor.get("lines") if isinstance(cursor, dict) else None
+            if not isinstance(lines, int) or lines <= 0:
+                return read
+            rows = conn.execute(
+                f"SELECT {', '.join(_ROW_COLUMNS)} FROM messages WHERE session_id = ? ORDER BY id LIMIT ?",  # noqa: S608
+                (parent, lines),
+            )
+            # Restored conversations can omit inactive rows. Match in order,
+            # including the original timestamp, and stop at the first new turn.
+            for index, record in enumerate(read.records):
+                message = json.loads(record)
+                if not isinstance(message.get("timestamp"), (float, int)):
+                    break
+                identity = _identity(tuple(message.get(column) for column in _ROW_COLUMNS))
+                if not any(_identity(row) == identity for row in rows):
+                    break
+                # Preserve physical offsets even for a branch containing only copies.
+                read.records[index] = "{}"
+        return read
 
     def classify(self, record: str) -> RecordKind:
         try:
