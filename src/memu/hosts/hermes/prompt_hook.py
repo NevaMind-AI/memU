@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from filelock import FileLock
+
 from memu.config_schema import typed_value
 from memu.env import LONG_QUERY_CHARS, env
 from memu.hosts.bridging import Layout, self_sessions
@@ -57,20 +59,27 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
-def _turn_seen_and_mark(base_dir: str | Path, session_id: str, turn_id: str) -> bool:
-    """Avoid repeating retrieval across tool-loop iterations within one Hermes ``turn_id``."""
-    if not turn_id:
-        return False
-    marker = _cache_dir(base_dir) / f"turn-{_session_key(session_id)}.json"
+def _current_turn(marker: Path) -> str | None:
     try:
-        existing = json.loads(marker.read_text(encoding="utf-8"))
-        if isinstance(existing, dict) and existing.get("turn_id") == turn_id:
-            return True
+        data = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        pass
-    with contextlib.suppress(OSError):
+        return None
+    turn = data.get("turn_id") if isinstance(data, dict) else None
+    return turn if isinstance(turn, str) else None
+
+
+def _begin_turn(base_dir: str | Path, session_id: str, turn_id: str) -> tuple[bool, dict[str, Any] | None]:
+    """Advance the session and consume only the preceding turn's result, once."""
+    marker = _cache_dir(base_dir) / f"turn-{_session_key(session_id)}.json"
+    with FileLock(str(marker) + ".lock", timeout=1):
+        previous = _current_turn(marker)
+        if previous == turn_id:
+            return True, None
         _atomic_write_json(marker, {"session_id": session_id, "turn_id": turn_id, "seen_at": time.time()})
-    return False
+        cached = _read_and_consume_prefetch(base_dir, session_id)
+        if previous and cached and cached.get("turn_id") == previous:
+            return False, cached
+        return False, None
 
 
 def _read_and_consume_prefetch(base_dir: str | Path, session_id: str) -> dict[str, Any] | None:
@@ -156,7 +165,12 @@ async def run_prefetch(base_dir: str | Path, payload: dict[str, Any]) -> dict[st
         "context": _format_context(memories, source_prompt=query, sync=False),
         "created_at": time.time(),
     }
-    _atomic_write_json(_cache_dir(base_dir) / f"result-{_session_key(session_id)}.json", entry)
+    # Only publish if the next turn has not started. Never lock during retrieval.
+    marker = _cache_dir(base_dir) / f"turn-{_session_key(session_id)}.json"
+    with FileLock(str(marker) + ".lock", timeout=1):
+        if _current_turn(marker) != turn_id:
+            return None
+        _atomic_write_json(_cache_dir(base_dir) / f"result-{_session_key(session_id)}.json", entry)
     return entry
 
 
@@ -228,6 +242,7 @@ async def prompt_hook(args: argparse.Namespace) -> int:
         prompt, session_id, turn_id = _extract_event_fields(event)
         trace.update(session_id=session_id, turn_id=turn_id)
 
+        cached = None
         known_workers = self_sessions.load(Layout.default("hermes", args.base_dir).self_sessions)
         if (
             os.environ.get(self_sessions.BRIDGING_RUN_ENV, "").strip()
@@ -235,9 +250,13 @@ async def prompt_hook(args: argparse.Namespace) -> int:
             or not prompt.strip()
         ):
             trace["status"] = "input_skipped"
-        elif _turn_seen_and_mark(args.base_dir, session_id, turn_id):
-            trace["status"] = "duplicate_turn_skipped"
         else:
+            # Hermes may omit the ID. Each such invocation still owns a distinct prefetch.
+            turn_id = turn_id or uuid4().hex
+            duplicate, cached = _begin_turn(args.base_dir, session_id, turn_id)
+            if duplicate:
+                trace["status"] = "duplicate_turn_skipped"
+        if trace["status"] == "started":
             query = prompt[:MAX_DIRECT_QUERY_CHARS].strip()
             kind: QueryKind = "long" if sum(not char.isspace() for char in prompt) >= LONG_QUERY_CHARS else "short"
             trace.update(
@@ -251,7 +270,7 @@ async def prompt_hook(args: argparse.Namespace) -> int:
             if trace["recall_sync"]:
                 await _handle_sync(trace, output, prompt=prompt, query=query, kind=kind, started=started)
             else:
-                if cached := _read_and_consume_prefetch(args.base_dir, session_id):
+                if cached:
                     output["context"] = cached["context"]
                     trace.update(
                         status="prefetched_context_returned",
