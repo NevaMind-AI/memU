@@ -64,6 +64,7 @@ class TranscriptRead:
     offset: int = 0
     prior_records: tuple[str, ...] = ()
     prior_compaction_summary: str | None = None
+    prior_cwd: str | None = None
 
     @property
     def total_lines(self) -> int:
@@ -89,6 +90,9 @@ class TranscriptSource(ABC):
 
     name: ClassVar[str]
     """Short host id. Names the binary (``memu-codex``) and scopes the cursor file."""
+
+    track_cwd_changes: ClassVar[bool] = False
+    """Group turns by working directory, including standalone sessions."""
 
     @abstractmethod
     def root(self) -> Path:
@@ -186,9 +190,12 @@ class TranscriptSource(ABC):
         tail: list[str] = []
         prior_ring: deque[str] = deque(maxlen=16)
         last_compaction: str | None = None
+        prior_cwd: str | None = None
         total = 0
         for record in self._iter_jsonl_records(path):
             if total < start:
+                if self.track_cwd_changes:
+                    prior_cwd = self.cwd(record) or prior_cwd
                 if (summary := self.compaction_summary(record)) is not None:
                     last_compaction = summary
                 elif self.classify(record) is RecordKind.MESSAGE:
@@ -206,6 +213,7 @@ class TranscriptSource(ABC):
             offset=start,
             prior_records=tuple(prior_ring),
             prior_compaction_summary=last_compaction,
+            prior_cwd=prior_cwd,
         )
 
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:

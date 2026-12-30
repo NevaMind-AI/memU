@@ -34,6 +34,7 @@ class _ProjectedItem:
     memory_line: str | None
     skill_line: str | None
     timestamp: str | None
+    cwd: str | None
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class PreparedWindow:
     cwd: str | None
     prior_memory_lines: tuple[str, ...] = ()
     prior_compaction_summary: str | None = None
+    standalone_cwd: bool = False
 
     @property
     def is_partial(self) -> bool:
@@ -170,12 +172,12 @@ def _project_delta_items(
     last_ts = last_timestamp(source, read.prior_records)
     if last_ts is None and read.offset == 0 and read.new_start > 0:
         last_ts = last_timestamp(source, read.records[: read.new_start])
-    cwd: str | None = None
+    cwd = read.prior_cwd
 
     for rel_idx, record in enumerate(read.records[read.new_start :]):
         abs_line = read.offset + read.new_start + rel_idx
-        if cwd is None:
-            cwd = source.cwd(record)
+        if cwd is None or source.track_cwd_changes:
+            cwd = source.cwd(record) or cwd
         if stamp := source.timestamp(record):
             last_ts = stamp
         if (comp := source.compaction_summary(record)) is not None:
@@ -200,6 +202,7 @@ def _project_delta_items(
                 memory_line=memory_line,
                 skill_line=skill_line,
                 timestamp=last_ts,
+                cwd=cwd if source.track_cwd_changes else None,
             )
         )
         pending_compaction = False
@@ -222,6 +225,8 @@ def _next_cut_index(
     for idx in range(win_start, len(items)):
         item = items[idx]
         if idx > win_start:
+            if item.cwd != items[win_start].cwd:
+                return idx
             if item.is_compaction_start:
                 last_compaction_idx = idx
             elif item.is_turn_start:
@@ -307,7 +312,8 @@ def split_session_windows(
                 memory_lines=mem_lines,
                 skill_lines=skill_lines,
                 last_timestamp=chunk_ts,
-                cwd=session_cwd,
+                cwd=chunk[0].cwd if source.track_cwd_changes else session_cwd,
+                standalone_cwd=source.track_cwd_changes,
                 prior_memory_lines=rolling_prior if include_prior_context else (),
                 prior_compaction_summary=comp_summary if include_prior_context else None,
             )
@@ -400,7 +406,7 @@ def _append_to_tracks(
 
 
 def _window_boundary_marker(window: PreparedWindow, *, idx: int, total: int, is_coalesced: bool) -> str | None:
-    if is_coalesced:
+    if is_coalesced or (window.total_parts == 1 and window.standalone_cwd and window.cwd):
         return build_session_boundary(
             boundary="session_start",
             segment=f"{idx}/{total}",
