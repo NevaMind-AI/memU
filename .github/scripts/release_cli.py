@@ -58,17 +58,21 @@ def distributions(version: Version) -> dict[str, str]:
     return files
 
 
-def check_pypi(version: Version, files: dict[str, str], *, complete: bool) -> None:
+def prepare_upload(version: Version, files: dict[str, str]) -> bool:
     try:
         with urlopen(f"https://pypi.org/pypi/memu-cli/{version}/json", timeout=30) as response:
             urls = json.load(response)["urls"]
     except HTTPError as error:
-        if error.code == 404 and not complete:
-            return
+        if error.code == 404:
+            return True
         raise
     published = {item["filename"]: item["digests"]["sha256"] for item in urls}
-    if not published.items() <= files.items() or (complete and published != files):
+    if not published.items() <= files.items():
         sys.exit("PyPI files do not match this build; retry failed jobs with the original artifact")
+    # Only prune the publish job's copy. Retries download the original pair again.
+    for name in published:
+        (Path("dist") / name).unlink()
+    return published != files
 
 
 def gh(*args: str) -> str:
@@ -145,28 +149,41 @@ def github(version: Version, files: dict[str, str], *, publish: bool) -> None:
 
     releases = api("releases?per_page=100")
     release = next((r for r in releases if r["tag_name"] == tag), None)
-    if release:
-        if not tagged and (not release["draft"] or release["target_commitish"] != sha):
-            sys.exit(f"Cannot verify release target for {tag}")
-        if not release["draft"] and release["prerelease"] != version.is_prerelease:
-            sys.exit(f"Conflicting prerelease status for {tag}")
     missing = missing_assets(files, release["assets"]) if release else files
+    if release and not release["draft"]:
+        if not tagged or missing or release["prerelease"] != version.is_prerelease:
+            sys.exit(f"Conflicting or incomplete public release for {tag}")
+        return
+    if release and release["target_commitish"] != sha:
+        sys.exit(f"Cannot verify draft target for {tag}")
+
+    prerelease = f"--prerelease={str(version.is_prerelease).lower()}"
     if not publish:
+        paths = [f"dist/{name}" for name in missing]
+        if not release:
+            gh(
+                "release",
+                "create",
+                tag,
+                *paths,
+                "--draft",
+                "--target",
+                sha,
+                "--title",
+                f"memu-cli {version}",
+                *release_notes(version, releases),
+                prerelease,
+            )
+        elif paths:
+            gh("release", "upload", tag, *paths)
         return
 
+    if not release or missing:
+        sys.exit(f"Missing or incomplete draft for {tag}")
     # Create-only: a concurrent tag creation must fail, not silently change the release target.
     if not tagged:
         gh("api", "repos/{owner}/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
-    paths = [f"dist/{name}" for name in missing]
-    flags = [f"--prerelease={str(version.is_prerelease).lower()}", f"--latest={str(latest(version, releases)).lower()}"]
-    if not release:
-        notes = release_notes(version, releases)
-        gh("release", "create", tag, *paths, "--verify-tag", "--title", f"memu-cli {version}", *notes, *flags)
-    else:
-        if paths:
-            gh("release", "upload", tag, *paths)
-        if release["draft"]:
-            gh("release", "edit", tag, "--draft=false", *flags)
+    gh("release", "edit", tag, "--draft=false", prerelease, f"--latest={str(latest(version, releases)).lower()}")
 
 
 if __name__ == "__main__":
@@ -174,9 +191,11 @@ if __name__ == "__main__":
     requested = validate(os.environ["MEMU_CLI_VERSION"])
     if command == "stamp":
         stamp(requested)
-    elif command in {"check", "release"}:
-        artifacts = distributions(requested)
-        check_pypi(requested, artifacts, complete=command == "release")
-        github(requested, artifacts, publish=command == "release")
+    elif command == "check":
+        upload = prepare_upload(requested, distributions(requested))
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print(f"upload={str(upload).lower()}", file=output)
+    elif command in {"draft", "release"}:
+        github(requested, distributions(requested), publish=command == "release")
     else:
-        sys.exit("Expected stamp, check or release")
+        sys.exit("Expected stamp, draft, check or release")

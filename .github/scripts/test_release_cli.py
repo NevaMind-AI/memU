@@ -49,12 +49,16 @@ class ReleaseTest(unittest.TestCase):
         version = cli.validate("0.11.0")
         data = b'{"urls":[{"filename":"wheel","digests":{"sha256":"abc"}}]}'
         files = {"wheel": "abc", "sdist": "def"}
-        with patch.object(cli, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(data)):
-            cli.check_pypi(version, files, complete=False)
+        with patch.object(cli.Path, "unlink", autospec=True) as unlink, patch.object(cli, "urlopen") as fetch:
+            fetch.side_effect = cli.HTTPError("url", 404, "not found", {}, None)
+            self.assertTrue(cli.prepare_upload(version, files))
+            unlink.assert_not_called()
+            fetch.side_effect = lambda *a, **kw: io.BytesIO(data)
+            self.assertTrue(cli.prepare_upload(version, files))
+            unlink.assert_called_once_with(cli.Path("dist/wheel"))
+            self.assertFalse(cli.prepare_upload(version, {"wheel": "abc"}))
             with self.assertRaises(SystemExit):
-                cli.check_pypi(version, files, complete=True)
-            with self.assertRaises(SystemExit):
-                cli.check_pypi(version, {"wheel": "different"}, complete=False)
+                cli.prepare_upload(version, {"wheel": "different"})
 
     def test_github_retry(self) -> None:
         version = cli.validate("0.11.0b5")
@@ -62,29 +66,43 @@ class ReleaseTest(unittest.TestCase):
         files = {"wheel": "abc", "sdist": "def"}
         ref = {"ref": f"refs/tags/{tag}", "object": {"type": "commit", "sha": "built"}}
         asset = {"name": "wheel", "digest": "sha256:abc"}
-        draft = {"tag_name": tag, "draft": True, "assets": [asset]}
+        draft = {"tag_name": tag, "draft": True, "target_commitish": "built", "assets": [asset]}
         with (
             patch.dict(cli.os.environ, GITHUB_SHA="built"),
             patch.object(cli, "gh") as gh,
             patch.object(cli, "api") as api,
+            patch.object(cli, "urlopen", side_effect=AssertionError("no PyPI lookup")),
         ):
             api.return_value = []
+            cli.github(version, files, publish=False)
+            self.assertEqual(gh.call_count, 1)
+            self.assertIn("--draft", gh.call_args.args)
+            self.assertIn("--target", gh.call_args.args)
+            self.assertIn("built", gh.call_args.args)
+            self.assertIn("--prerelease=true", gh.call_args.args)
+            self.assertIn("https://pypi.org/project/memu-cli/0.11.0b5/", gh.call_args.args)
+            self.assertNotIn("--generate-notes", gh.call_args.args)
+            refs = []
+            api.side_effect = lambda route: refs if route.startswith("git/") else [draft]
+            gh.reset_mock()
+            with self.assertRaises(SystemExit):
+                cli.github(version, files, publish=True)
+            cli.github(version, files, publish=False)
+            gh.assert_called_once_with("release", "upload", tag, "dist/sdist")
+            draft["assets"].append({"name": "sdist", "digest": "sha256:def"})
+            gh.reset_mock()
+            cli.github(version, files, publish=False)
+            gh.assert_not_called()
             cli.github(version, files, publish=True)
             self.assertIn("sha=built", gh.call_args_list[0].args)
             self.assertIn("--latest=false", gh.call_args.args)
             self.assertIn("--prerelease=true", gh.call_args.args)
-            self.assertIn("https://pypi.org/project/memu-cli/0.11.0b5/", gh.call_args.args)
-            self.assertNotIn("--generate-notes", gh.call_args.args)
-            api.side_effect = lambda route: [ref] if route.startswith("git/") else [draft]
-            gh.reset_mock()
-            cli.github(version, files, publish=True)
-            self.assertEqual(gh.call_args_list[0].args, ("release", "upload", tag, "dist/sdist"))
             self.assertIn("--draft=false", gh.call_args.args)
             self.assertNotIn("--notes", gh.call_args.args)
             self.assertNotIn("--generate-notes", gh.call_args.args)
             gh.reset_mock()
+            refs.append(ref)
             draft.update(draft=False, prerelease=True)
-            draft["assets"].append({"name": "sdist", "digest": "sha256:def"})
             cli.github(version, files, publish=True)
             asset["digest"] = "sha256:wrong"
             with self.assertRaises(SystemExit):

@@ -48,10 +48,32 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  draft:
+    name: prepare GitHub draft and assets
+    runs-on: [prod-access]
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v7
+        with:
+          name: memu-cli-dist
+          path: dist
+      - name: Stage this build without creating a tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run .github/scripts/release_cli.py draft
+
   publish:
     name: publish memu-cli to PyPI
     runs-on: [prod-access]
-    needs: build
+    needs: draft
     environment: pypi
     permissions:
       contents: read
@@ -68,16 +90,16 @@ jobs:
           name: memu-cli-dist
           path: dist
 
-      - name: Check existing files and tag before publishing
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Exclude only digest-verified PyPI files from this upload
+        id: check
         run: uv run .github/scripts/release_cli.py check
 
       - name: Publish to PyPI
+        if: steps.check.outputs.upload != 'false'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
-          skip-existing: true
+          skip-existing: false
 
   release:
     name: release verified PyPI files on GitHub
@@ -96,7 +118,7 @@ jobs:
         with:
           name: memu-cli-dist
           path: dist
-      - name: Verify PyPI hashes and complete GitHub Release
+      - name: Publish the verified GitHub draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run .github/scripts/release_cli.py release
