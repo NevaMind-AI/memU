@@ -400,8 +400,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     # Piped stdio on Windows falls back to the ANSI code page (gbk, cp1252, …),
     # which cannot encode retrieved memory content printed raw (ensure_ascii=False)
-    # — and agents read every command through a pipe. Force UTF-8; on UTF-8 stdio
-    # it's a no-op.
+    # — and agents read every command through a pipe. A payload piped in as "-"
+    # would be decoded with that page too, and stored garbled. Force UTF-8; on
+    # UTF-8 stdio it's a no-op.
+    reconfigure_input = getattr(sys.stdin, "reconfigure", None)
+    if reconfigure_input is not None:
+        reconfigure_input(encoding="utf-8", errors="strict")
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
