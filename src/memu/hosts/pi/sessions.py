@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_message_envelope
 
 AGENT_DIR = "~/.pi/agent"
@@ -52,6 +52,12 @@ class PiTranscriptSource(TranscriptSource):
     def session_id(self, path: Path) -> str:
         """Return the UUID Pi exports, without its filename timestamp prefix."""
         return path.stem.rsplit("_", 1)[-1]
+
+    def read_for_prepare(self, path: Path, manifest: dict[str, dict[str, object]]) -> TranscriptRead:
+        from memu.hosts.pi.forks import exclude_inherited
+
+        read = super().read_for_prepare(path, manifest)
+        return exclude_inherited(self, path, read, manifest)
 
     def sanitize(self, path: Path, record: str) -> str:
         """Remove known Pi runtime metadata from prepared transcript output."""
