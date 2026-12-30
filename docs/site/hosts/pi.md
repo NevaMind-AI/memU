@@ -14,6 +14,8 @@ On session shutdown, the extension stops tracked retrieval children and invalida
 
 ## Recording after settling {#recording}
 
+After you use `/tree` and continue from an earlier turn, memU follows the latest saved branch for memory and skill extraction. Switching branches does not undo memories that were already committed.
+
 A submitted user input marks memorization pending. `agent_settled` starts the memory hook only when pi is idle and all tracked retrievals have completed. Detached workers use a shared workspace lock and a 30-minute cooldown. This does not promise a memory commit after every response; admitted processing still needs working provider access.
 
 ## Activate and verify {#verify}

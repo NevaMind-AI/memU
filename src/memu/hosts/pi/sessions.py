@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 from typing import ClassVar
 
@@ -38,6 +40,33 @@ def _drop_known_fields(value: dict[object, object], fields: frozenset[str]) -> b
     return changed
 
 
+def _tree_links(records: Iterator[str]) -> list[int] | None:
+    """Index parent positions without retaining old message bodies. Require an intact Pi tree."""
+    positions: dict[str, int] = {}
+    parents: list[int] = []
+    root = -1
+    for index, record in enumerate(records):
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(entry, dict):
+            return None
+        if index == 0 and entry.get("type") == "session":
+            root = index
+            parents.append(-1)
+            continue
+        uid = entry.get("id")
+        if not isinstance(uid, str) or not uid or uid in positions or "parentId" not in entry:
+            return None
+        parent = entry["parentId"]
+        if parent is not None and (not isinstance(parent, str) or parent not in positions):
+            return None
+        positions[uid] = index
+        parents.append(root if parent is None else positions[parent])
+    return parents
+
+
 class PiTranscriptSource(TranscriptSource):
     """Split pi's parent-linked message entries into conversation and tool tracks."""
 
@@ -48,6 +77,27 @@ class PiTranscriptSource(TranscriptSource):
 
     def root(self) -> Path:
         return self._root
+
+    def _iter_jsonl_records(self, path: Path) -> Iterator[str]:
+        # /tree appends to the selected ancestor. Work backwards from the last
+        # persisted entry before sanitization removes id and parentId.
+        parents = _tree_links(super()._iter_jsonl_records(path))
+        records = super()._iter_jsonl_records(path)
+        if parents is None:
+            yield from records
+            return
+
+        # Leave the header and physical cursor positions intact. Only consume
+        # the indexed snapshot, deferring concurrent appends until the next run.
+        skipped: set[int] = set()
+        tip = len(parents) - 1
+        while tip >= 0:
+            parent = parents[tip]
+            if parent + 1 < tip:
+                skipped.update(range(parent + 1, tip))
+            tip = parent
+        for index, record in enumerate(islice(records, len(parents))):
+            yield "{}" if index in skipped else record
 
     def session_id(self, path: Path) -> str:
         """Return the UUID Pi exports, without its filename timestamp prefix."""
