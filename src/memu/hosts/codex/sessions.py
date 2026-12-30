@@ -1,4 +1,4 @@
-"""Codex's session log: ``~/.codex/sessions/**/*.jsonl``.
+"""Codex session logs and pending turns in previously tracked archived rollouts.
 
 The whole of what makes this host Codex. Everything the bridging task does with
 these records is host-agnostic and lives in :mod:`memu.hosts.bridging`.
@@ -8,14 +8,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from itertools import chain
 from pathlib import Path
 from typing import ClassVar
 from uuid import UUID
 
-from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptReadError, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_codex_record
 
 SESSION_DIR = "~/.codex/sessions"
+
+_ROLLOUT_DATE = re.compile(r"rollout-(\d{4})-(\d{2})-(\d{2})T")
 
 _MESSAGE_ROLES = ("user", "assistant")
 _TOOL_TYPES = ("function_call", "function_call_output")
@@ -67,9 +71,64 @@ class CodexTranscriptSource(TranscriptSource):
 
     def __init__(self, session_dir: str | Path = SESSION_DIR) -> None:
         self._root = Path(os.path.expanduser(str(session_dir)))
+        self._archive = self._root.with_name("archived_sessions") if self._root.name == "sessions" else None
 
     def root(self) -> Path:
         return self._root
+
+    def exists(self) -> bool:
+        return super().exists() or (self._archive is not None and self._archive.is_dir())
+
+    def discover(self) -> list[Path]:
+        if self._archive is None:
+            return super().discover()
+        # Prefer the live file if both paths are visible during a move.
+        paths: dict[str, tuple[int, Path]] = {}
+        for path in chain(self._root.rglob("*.jsonl"), self._archive.glob("rollout-*.jsonl")):
+            if path.parent == self._archive and (not _ROLLOUT_DATE.match(path.name) or path.is_symlink()):
+                continue
+            key = self.key(path)
+            if key in paths or not path.is_file():
+                continue
+            try:
+                paths[key] = (path.stat().st_mtime_ns, path)
+            except FileNotFoundError:
+                continue  # Codex moved the file during discovery.
+        return [path for _, path in sorted(paths.values(), key=lambda item: item[0], reverse=True)]
+
+    def key(self, path: Path) -> str:
+        # Codex flattens the path on archive and restores the original date on unarchive.
+        if path.parent == self._archive:
+            match = _ROLLOUT_DATE.match(path.name)
+            if match:
+                return "/".join((*match.groups(), path.name))
+        return super().key(path)
+
+    def scan_region(self, path: Path) -> str:
+        # A move may preserve mtime. An unchanged log cannot rule out another moved tail.
+        if path.parent == self._archive:
+            return self.key(path)
+        return super().scan_region(path)
+
+    def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
+        if self._archive is None or not _ROLLOUT_DATE.match(path.name):
+            return super().read_incremental(path, previous)
+        archived = path.parent == self._archive
+        if archived and not previous:
+            # Follow ongoing conversations only. Do not backfill old archives on installation.
+            return TranscriptRead(records=[], start=0, cursor={})
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise TranscriptReadError(path, exc) from exc
+        # Avoid streaming the entire archive every pass. Partial windows still have unread turns.
+        if archived and previous and not previous.get("partial") and previous.get("rollout_bytes") == size:
+            lines = previous.get("lines")
+            if isinstance(lines, int) and lines >= 0:
+                return TranscriptRead(records=[], start=lines, cursor=previous, offset=lines)
+        read = super().read_incremental(path, previous)
+        read.cursor["rollout_bytes"] = size
+        return read
 
     def session_id(self, path: Path) -> str:
         """Match rollout filenames to the thread UUID emitted by ``codex exec``."""
