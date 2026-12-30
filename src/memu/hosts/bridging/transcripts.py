@@ -45,17 +45,18 @@ def _iter_unstopped_paths(
     source: TranscriptSource,
     *,
     skip: set[str],
-    partial_keys: set[str],
+    manifest: dict[str, Any],
     stopped_regions: set[str],
-) -> Iterator[tuple[Path, str, str]]:
+) -> Iterator[tuple[Path, str, str, dict[str, object] | None]]:
     for path in source.discover():
         if source.session_id(path) in skip:
             continue
         key = source.key(path)
         region = source.scan_region(path)
-        if region in stopped_regions and key not in partial_keys:
+        previous = source.cursor_for(key, manifest)
+        if region in stopped_regions and not (previous and previous.get("partial") is True):
             continue
-        yield path, key, region
+        yield path, key, region, previous
 
 
 def _collect_candidate_windows(
@@ -68,19 +69,17 @@ def _collect_candidate_windows(
     skill_budget_bytes: int | None,
     include_prior_context: bool,
 ) -> tuple[list[list[PreparedWindow]], dict[str, dict[str, object]]]:
-    partial_keys = {key for key, value in manifest.items() if isinstance(value, dict) and value.get("partial") is True}
     sessions_windows: list[list[PreparedWindow]] = []
     observed: dict[str, dict[str, object]] = {}
     stopped_regions: set[str] = set()
     collected_windows = 0
 
-    for path, key, region in _iter_unstopped_paths(
+    for path, key, region, previous in _iter_unstopped_paths(
         source,
         skip=set(skip_sessions),
-        partial_keys=partial_keys,
+        manifest=manifest,
         stopped_regions=stopped_regions,
     ):
-        previous = manifest.get(key)
         try:
             read = source.read_incremental(path, previous)
         except TranscriptReadError as exc:
@@ -106,7 +105,7 @@ def _collect_candidate_windows(
             else:
                 observed[key] = {**read.cursor, "last_timestamp": tail_ts}
         elif not read.changed and previous is not None:
-            if key in partial_keys:
+            if previous.get("partial") is True:
                 observed[key] = {**read.cursor, "last_timestamp": previous.get("last_timestamp")}
             stopped_regions.add(region)
 
