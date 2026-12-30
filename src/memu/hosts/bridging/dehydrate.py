@@ -473,11 +473,13 @@ def build_prior_context_boundary(
     *,
     compaction_summary: str | None = None,
     max_bytes: int = 3072,
+    key: str | None = None,
+    session_id: str | None = None,
+    segment: str | None = None,
 ) -> str | None:
     """Build one read-only prologue marker for mid-session or post-compaction continuation."""
     summary_text = compaction_summary.strip() if isinstance(compaction_summary, str) else ""
-    if summary_text:
-        summary_text, _ = truncate_head_tail(summary_text, limit=1200, head=700, tail=400)
+    summary_text, _ = truncate_head_tail(summary_text, limit=1200, head=700, tail=400)
 
     selected_turns: list[Any] = []
     remaining = max_bytes - (len(summary_text.encode("utf-8")) if summary_text else 0)
@@ -508,6 +510,9 @@ def build_prior_context_boundary(
             "only mine the new turns below."
         ),
     }
+    if segment is not None:
+        payload.update(key=key, session_id=session_id, segment=segment)
+        payload["note"] += " Use only with the matching session_start segment."
     if summary_text:
         payload["compaction_summary"] = summary_text
     if selected_turns:

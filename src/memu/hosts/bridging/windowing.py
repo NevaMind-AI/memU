@@ -83,7 +83,7 @@ class EmittedOutput:
     memory_lines: tuple[str, ...]
     skill_lines: tuple[str, ...]
     segments: tuple[PreparedWindow, ...]
-    prior_context: str | None = None
+    prior_contexts: tuple[str | None, ...]
 
     @property
     def memory_bytes(self) -> int:
@@ -399,11 +399,11 @@ def _append_to_tracks(
         skill_out.append(line)
 
 
-def _window_boundary_marker(window: PreparedWindow, *, idx: int, total: int, is_coalesced: bool) -> str | None:
-    if is_coalesced:
+def _window_boundary_marker(window: PreparedWindow, *, segment: str | None) -> str | None:
+    if segment is not None:
         return build_session_boundary(
             boundary="session_start",
-            segment=f"{idx}/{total}",
+            segment=segment,
             key=window.key,
             session_id=window.session_id,
             timestamp=window.last_timestamp,
@@ -425,15 +425,17 @@ def _window_boundary_marker(window: PreparedWindow, *, idx: int, total: int, is_
 def _render_group(group: list[PreparedWindow], *, include_prior_context: bool) -> EmittedOutput:
     mem_out: list[str] = []
     skill_out: list[str] = []
-    prior_parts: list[str] = []
+    prior_contexts: list[str | None] = []
     is_coalesced = len(group) > 1
 
     for idx, window in enumerate(group, start=1):
         has_mem = bool(window.memory_lines)
         has_skill = bool(window.skill_lines)
-        marker = _window_boundary_marker(window, idx=idx, total=len(group), is_coalesced=is_coalesced)
+        segment = f"{idx}/{len(group)}" if is_coalesced else None
+        marker = _window_boundary_marker(window, segment=segment)
         _append_to_tracks(mem_out, skill_out, marker, has_mem=has_mem, has_skill=has_skill)
 
+        prior_marker = None
         if (
             include_prior_context
             and (has_mem or has_skill)
@@ -443,9 +445,12 @@ def _render_group(group: list[PreparedWindow], *, include_prior_context: bool) -
                 window.prior_memory_lines,
                 compaction_summary=window.prior_compaction_summary,
                 max_bytes=PRIOR_CONTEXT_MAX_BYTES,
+                key=window.key,
+                session_id=window.session_id,
+                segment=segment,
             )
-            if prior_marker:
-                prior_parts.append(prior_marker)
+        # Keep the slot even when a new session has no history.
+        prior_contexts.append(prior_marker)
 
         mem_out.extend(window.memory_lines)
         skill_out.extend(window.skill_lines)
@@ -454,7 +459,7 @@ def _render_group(group: list[PreparedWindow], *, include_prior_context: bool) -
         memory_lines=tuple(mem_out),
         skill_lines=tuple(skill_out),
         segments=tuple(group),
-        prior_context="\n".join(prior_parts) if prior_parts else None,
+        prior_contexts=tuple(prior_contexts),
     )
 
 
@@ -527,7 +532,8 @@ def serialize_windows_metadata(outputs: list[EmittedOutput]) -> str:
             }
             for seg in output.segments
         ]
-        if output.prior_context and entries:
-            entries[0]["prior_context"] = output.prior_context
+        for entry, context in zip(entries, output.prior_contexts, strict=True):
+            if context is not None:
+                entry["prior_context"] = context
         payload[str(idx)] = entries
     return json.dumps(payload, indent=2)
