@@ -485,11 +485,15 @@ def build_prior_context_boundary(
         trimmed_raw = raw.strip()
         if not trimmed_raw:
             continue
-        cost = len(trimmed_raw.encode("utf-8"))
-        if selected_turns and cost > remaining:
-            break
-        if not selected_turns and cost > remaining and remaining > 256:
-            trimmed_raw, _ = truncate_head_tail(trimmed_raw, limit=remaining, head=remaining // 2, tail=remaining // 3)
+        encoded = trimmed_raw.encode("utf-8")
+        cost = len(encoded)
+        if cost > remaining:
+            if selected_turns or remaining <= 256:
+                break
+            # The budget is in bytes but truncate_head_tail counts characters.
+            head = len(encoded[: remaining // 2].decode("utf-8", "ignore"))
+            tail = len(encoded[-(remaining // 3) :].decode("utf-8", "ignore"))
+            trimmed_raw, _ = truncate_head_tail(trimmed_raw, limit=head + tail, head=head, tail=tail)
         parsed = _load_dict(trimmed_raw)
         selected_turns.append(parsed if parsed is not None else trimmed_raw)
         remaining -= cost
