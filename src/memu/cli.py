@@ -101,6 +101,11 @@ def _print_json(payload: Any) -> None:
     print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
 
 
+def _load_json_file(path: pathlib.Path) -> Any:
+    # Given bytes, json detects the byte order mark Windows PowerShell writes (UTF-8 or UTF-16).
+    return json.loads(path.read_bytes())
+
+
 async def _cmd_retrieve(args: argparse.Namespace) -> int:
     backend = _build_backend(args)
     result = await backend.progressive_retrieve(args.query)
@@ -152,7 +157,7 @@ async def _cmd_commit(args: argparse.Namespace) -> int:
         if not path.exists():
             print(f"error: no such file: {path}", file=sys.stderr)
             return 2
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = _load_json_file(path)
     backend = _build_backend(args)
     result = await backend.commit_results(
         recall_files=payload.get("recall_files"),
@@ -213,7 +218,7 @@ def _read_memorize_input(payload: str) -> MemorizeInput:
         if not path.exists():
             msg = f"no such file: {path}"
             raise FileNotFoundError(msg)
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _load_json_file(path)
     return MemorizeInput.model_validate(data)
 
 
