@@ -438,6 +438,64 @@ def test_codex_prepare_sanitizes_output_without_changing_cursor(tmp_path: pathli
     }
 
 
+def test_codex_verified_answer_reaches_memory_once(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / "sessions"
+    root.mkdir()
+    session = root / "rollout-test.jsonl"
+    source = CodexTranscriptSource(root)
+    out, manifest, pending = tmp_path / "out", tmp_path / "manifest.json", tmp_path / "pending.json"
+    session.write_text(_codex_user("Reports in Spanish") + "\n", encoding="utf-8")
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 1
+    pending.replace(manifest)
+
+    pairs = [{"question": "Report language?", "answer": "English"}, {"question": "格式", "answer": "表格"}]
+    answer = {
+        "type": "retained_context",
+        "ordinal": 10,
+        "payload": {
+            "type": "verified_answer",
+            "turn_id": "private-turn",
+            "call_id": "input-1",
+            "acceptance_order": 2,
+            "questions": [*pairs, None, {"question": "Skipped?", "answer": "  "}],
+        },
+    }
+    tool = {
+        "type": "response_item",
+        "payload": {"type": "function_call_output", "call_id": "input-1", "output": '{"answers":["English"]}'},
+    }
+    with session.open("a", encoding="utf-8") as stream:
+        stream.write(_line(answer) + "\n" + _line(tool) + "\n")
+
+    assert prepare_transcripts(source, out, manifest, 10, pending, include_prior_context=True) == 1
+    assert json.loads((out / "1.jsonl").read_text(encoding="utf-8")) == {
+        "type": "retained_context",
+        "payload": {"type": "verified_answer", "questions": pairs},
+    }
+    assert json.loads((out / "1_full.jsonl").read_text(encoding="utf-8")) == tool
+    assert json.loads(pending.read_text(encoding="utf-8"))[session.name]["lines"] == 3
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 10, pending) == 0
+
+
+def test_codex_verified_answer_requires_a_retained_question_and_answer() -> None:
+    source = CodexTranscriptSource()
+    pair = {"question": "Language?", "answer": "English"}
+    payload = {"type": "verified_answer", "questions": [pair]}
+    assert source.classify(_line({"type": "response_item", "payload": payload})) is RecordKind.OTHER
+    for questions in (
+        None,
+        pair,
+        [],
+        [None],
+        [{"answer": "English"}],
+        [{**pair, "answer": 1}],
+        [{**pair, "answer": " "}],
+    ):
+        raw = _line({"type": "retained_context", "payload": {**payload, "questions": questions}})
+        assert source.classify(raw) is RecordKind.OTHER
+
+
 # ── Claude Code ────────────────────────────────────────────────────────────────
 
 

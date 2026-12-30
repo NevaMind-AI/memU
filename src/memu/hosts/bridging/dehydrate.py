@@ -369,6 +369,9 @@ def _project_function_call_family(
         return clean
 
     typ = body.get("type")
+    # Codex already includes the corresponding function call and output in the skill transcript.
+    if track == "skill" and typ == "verified_answer" and entry.get("type") == "retained_context":
+        return None
     if track == "memory" and typ in ("function_call", result_type):
         return None
 

@@ -48,6 +48,21 @@ def _injected(payload: dict) -> bool:
     return bool(texts) and all(isinstance(text, str) and text.lstrip().startswith(_INJECTED_PREFIXES) for text in texts)
 
 
+def _verified_questions(payload: dict) -> list[dict[str, str]]:
+    """Keep the accepted answers paired with their prompts, without tool or turn metadata."""
+    questions = payload.get("questions")
+    if not isinstance(questions, list):
+        return []
+    pairs = []
+    for item in questions:
+        if not isinstance(item, dict):
+            continue
+        question, answer = item.get("question"), item.get("answer")
+        if isinstance(question, str) and question.strip() and isinstance(answer, str) and answer.strip():
+            pairs.append({"question": question, "answer": answer})
+    return pairs
+
+
 class CodexTranscriptSource(TranscriptSource):
     """Codex writes one JSON object per line, each wrapping a ``payload``.
 
@@ -57,7 +72,9 @@ class CodexTranscriptSource(TranscriptSource):
     markers, and AGENTS.md instructions as ordinary user messages, so a user
     record whose every content item opens with a known injection marker is
     dropped (any item of real prose keeps the record; an unknown future marker
-    leaks rather than costing a real message). A payload is a tool record when
+    leaks rather than costing a real message). Codex also records a user's
+    choice as a retained ``verified_answer`` with the original question.
+    A payload is a tool record when
     its ``type`` is a function call or a function-call output. Everything else —
     session metadata, reasoning traces — is noise the mining jobs should never
     see.
@@ -96,6 +113,14 @@ class CodexTranscriptSource(TranscriptSource):
 
         payload = entry.get("payload")
         if isinstance(payload, dict):
+            if entry.get("type") == "retained_context" and payload.get("type") == "verified_answer":
+                return json.dumps(
+                    {
+                        "type": "retained_context",
+                        "payload": {"type": "verified_answer", "questions": _verified_questions(payload)},
+                    },
+                    ensure_ascii=False,
+                )
             for field in _PAYLOAD_PRIVATE_FIELDS:
                 if field in payload:
                     del payload[field]
@@ -108,7 +133,8 @@ class CodexTranscriptSource(TranscriptSource):
 
     def classify(self, record: str) -> RecordKind:
         try:
-            payload = json.loads(record).get("payload")
+            entry = json.loads(record)
+            payload = entry.get("payload")
         except (json.JSONDecodeError, AttributeError):
             return RecordKind.OTHER
         if not isinstance(payload, dict):
@@ -117,6 +143,8 @@ class CodexTranscriptSource(TranscriptSource):
         kind = payload.get("type")
         if kind == "message" and payload.get("role") in _MESSAGE_ROLES:
             return RecordKind.OTHER if _injected(payload) else RecordKind.MESSAGE
+        if kind == "verified_answer" and entry.get("type") == "retained_context":
+            return RecordKind.MESSAGE if _verified_questions(payload) else RecordKind.OTHER
         if kind in _TOOL_TYPES:
             return RecordKind.TOOL
         return RecordKind.OTHER
