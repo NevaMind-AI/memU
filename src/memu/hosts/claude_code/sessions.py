@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptSource, TranscriptTrack
+from memu.hosts.base import RecordKind, TranscriptRead, TranscriptSource, TranscriptTrack
 from memu.hosts.bridging.dehydrate import project_message_envelope
 from memu.hosts.claude_records import classify_claude_record
 
@@ -88,6 +88,11 @@ class ClaudeCodeTranscriptSource(TranscriptSource):
 
     def __init__(self, session_dir: str | Path = SESSION_DIR) -> None:
         self._root = Path(os.path.expanduser(str(session_dir)))
+
+    def read_for_prepare(self, path: Path, manifest: dict[str, dict[str, object]]) -> TranscriptRead:
+        from memu.hosts.claude_code.forks import exclude_inherited
+
+        return exclude_inherited(path, super().read_for_prepare(path, manifest), manifest, self)
 
     def root(self) -> Path:
         return self._root

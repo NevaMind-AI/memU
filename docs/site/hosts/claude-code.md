@@ -16,6 +16,8 @@ Context fits a budget of 9,500 UTF-16 units, including its prefix and JSON. The 
 
 The background-memory hook also runs on submit. Its detached worker uses admission checks, locking and cooldown; hook registration does not prove processing completed. Keep recording and retrieval on the same backend and review user-managed historical schedules for duplicates.
 
+When you use `--fork-session`, memU treats copied messages as read-only context if their IDs and contents match a committed conversation prefix in the same project directory. New turns remain eligible even if you repeat an earlier preference.
+
 ## Activate and verify {#verify}
 
 ```sh

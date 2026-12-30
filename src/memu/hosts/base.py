@@ -208,6 +208,10 @@ class TranscriptSource(ABC):
             prior_compaction_summary=last_compaction,
         )
 
+    def read_for_prepare(self, path: Path, manifest: dict[str, dict[str, object]]) -> TranscriptRead:
+        """Read the session delta. Some hosts copy committed history between sessions."""
+        return self.read_incremental(path, manifest.get(self.key(path)))
+
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
         """Read a session and interpret its cursor; append-only lines are the default."""
         start = previous.get("lines", 0) if previous else 0
