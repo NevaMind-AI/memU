@@ -19,6 +19,7 @@ from uuid import uuid4
 from memu.hosts import hooks
 from memu.hosts.bridging import Layout, self_sessions
 from memu.hosts.hooks import admission, worker
+from memu.hosts.pi.pending import PiHookSource, pending_dir, remember_session
 
 
 @contextlib.contextmanager
@@ -70,10 +71,14 @@ def launch_background(args: argparse.Namespace, event: dict[str, Any]) -> Path:
         "--log-path",
         str(log_path),
     ]
+    selected: dict[str, str] = {}
     for name in ("provider", "model"):
         value = event.get(name)
         if isinstance(value, str) and value.strip():
+            selected[name] = value
             argv.extend([f"--{name}", value])
+    directory = pending_dir(layout.base, session_file.parent, selected.get("provider"), selected.get("model"))
+    remember_session(directory, session_file)
     subprocess.Popen(  # noqa: S603
         argv,
         cwd=layout.base,
@@ -128,7 +133,12 @@ def main() -> int:
     for name in ("provider", "model"):
         if value := getattr(args, name):
             argv.extend([f"--{name}", value])
-    spec = replace(SPEC, hook=replace(SPEC.hook, agent=hooks.HeadlessAgent(tuple(argv))))
+    layout = Layout.default("pi", args.base_dir)
+    project = Path(args.session_dir)
+    source = PiHookSource(project, pending_dir(layout.base, project, args.provider, args.model))
+    spec = replace(
+        SPEC, source_factory=lambda _: source, hook=replace(SPEC.hook, agent=hooks.HeadlessAgent(tuple(argv)))
+    )
     code = 1
     with (
         Path(args.log_path).open("a", encoding="utf-8", buffering=1) as log,
@@ -141,7 +151,10 @@ def main() -> int:
                 spec,
                 ["hook-run", "--base-dir", args.base_dir, "--session-dir", args.session_dir, "--agent", args.agent],
             )
+            if code == 0:
+                source.acknowledge(layout.session_manifest)
         except Exception:
+            code = 1
             traceback.print_exc()
         if code:
             print("=== MEMORIZE status=failed ===", flush=True)
