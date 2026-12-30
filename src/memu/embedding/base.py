@@ -24,6 +24,14 @@ def _embeddings_in_input_order(entries: list[tuple[int | None, list[float]]]) ->
     return [indexed[index] for index in range(len(entries))]
 
 
+def _extend_embedding_batch(output: list[list[float]], vectors: list[list[float]], expected: int) -> None:
+    """Check each request before concatenating responses can hide a count mismatch."""
+    if len(vectors) != expected:
+        msg = f"Expected {expected} embeddings, got {len(vectors)}"
+        raise ValueError(msg)
+    output.extend(vectors)
+
+
 class EmbeddingClient:
     """Base interface for embedding clients."""
 

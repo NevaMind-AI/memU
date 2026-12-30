@@ -396,6 +396,44 @@ async def test_sdk_embed_empty_and_batched_inputs(inputs: list[str]) -> None:
         assert raw is None
 
 
+@pytest.mark.parametrize("backend", ["httpx", "sdk"])
+@pytest.mark.parametrize("first_count", [1, 3])
+async def test_embedding_count_is_checked_per_request(
+    monkeypatch: pytest.MonkeyPatch, backend: str, first_count: int
+) -> None:
+    """A short response and a long one can still add up to the right total."""
+    posted: list[list[str]] = []
+
+    async def respond(self: httpx.AsyncClient, request: httpx.Request, **kwargs: object) -> httpx.Response:
+        posted.append(json.loads(request.content)["input"])
+        count = first_count if len(posted) == 1 else 3 - first_count
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "object": "list",
+                "model": "m",
+                "data": [{"object": "embedding", "index": index, "embedding": [0.1]} for index in range(count)],
+                "usage": {"prompt_tokens": 2, "total_tokens": 2},
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    client = build_embedding_client(
+        EmbeddingConfig(
+            client_backend=backend, embed_batch_size=2, base_url="https://embedding.test/v1", api_key="test"
+        )
+    )
+    try:
+        with pytest.raises(ValueError, match=f"Expected 2 embeddings, got {first_count}"):
+            await client.embed(["a", "b", "c"])
+    finally:
+        if isinstance(client, OpenAIEmbeddingSDKClient):
+            await client.client.close()
+
+    assert posted == [["a", "b"]]
+
+
 @pytest.mark.parametrize("indices", [[0, 0], [0, 2], [None, 1], [False, 1]])
 def test_backend_rejects_invalid_embedding_indices(indices: list[int | None]) -> None:
     data = {"data": [{"index": index, "embedding": [0.1]} for index in indices]}
