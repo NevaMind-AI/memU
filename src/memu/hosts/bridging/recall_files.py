@@ -8,6 +8,7 @@ agent left behind.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import tempfile
@@ -59,7 +60,12 @@ def recall_file_path(base_dir: Path, subdir: str, name: str) -> Path:
     file's path to the agent) agree by construction rather than by comment.
     """
     # Only the mirror path substitutes hyphens for spaces. Commits use the name in frontmatter.
-    return base_dir / subdir / f"{name.replace(' ', '-')}.md"
+    filename = f"{name.replace(' ', '-')}.md"
+    # Budget for the extension as well as multibyte names. Reserve the digest
+    # format so even a literal legacy name cannot shadow a shortened mirror.
+    if len(filename.encode("utf-8")) > 255 or re.fullmatch(r"memu_[0-9a-f]{64}\.md", filename, re.IGNORECASE):
+        filename = f"memu_{hashlib.sha256(name.encode('utf-8')).hexdigest()}.md"
+    return base_dir / subdir / filename
 
 
 def write_recall_file(base_dir: Path, subdir: str, recall_file: dict[str, Any]) -> Path | None:
