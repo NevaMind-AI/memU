@@ -108,7 +108,7 @@ Concurrent retrieval and later `prepare` runs leave drafts intact. When the back
 | Automatic run time | `MEMU_MEMORIZE_BATCH_BUDGET_SECONDS` defaults to 1,200 seconds (20 minutes). When the budget expires, the current batch commits and the next run picks up the rest |
 
 ::: details What does each file pair contain?
-- `<idx>.jsonl` keeps conversational text for memory jobs. It strips reasoning traces, tool calls and results, binary media, and transport tags.
+- `<idx>.jsonl` keeps conversational text for memory jobs. It strips reasoning traces, tool calls and results, binary media, and transport tags. For Claude Code, it keeps the question and the user’s selected answer when the result matches an `AskUserQuestion` call.
 - `<idx>_full.jsonl` also strips reasoning traces and binary media but retains tool calls for skill jobs. Long arguments and outputs keep their beginning and end.
 
 Each pair generates two job instructions, plus one resource verification job per nonempty run. The default limit allows up to 21 instructions. A `session_start` delimiter separates combined sessions. For continuations, prior context and compaction summaries appear only as read-only references in the instructions. A `partial: true` cursor keeps unfinished sessions eligible even when newer sessions arrive.
