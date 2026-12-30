@@ -15,11 +15,11 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from memu.hosts.bridging.dehydrate import extract_record_cwd, is_user_message_record
 
@@ -221,6 +221,10 @@ class TranscriptSource(ABC):
             return self._read_incremental_stream(path, start)
         records = self.read_records(path)
         return TranscriptRead(records=records, start=start, cursor={"lines": len(records)})
+
+    def branch_start(self, path: Path, records: list[str], manifest: Mapping[str, Any]) -> int:
+        """Return leading records already covered by a processed parent session."""
+        return 0
 
     def timestamp(self, record: str) -> str | None:
         """The record's timestamp, if it carries one. Recorded in the cursor file."""

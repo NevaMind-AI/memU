@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Collection, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,10 @@ def _collect_candidate_windows(
         previous = manifest.get(key)
         try:
             read = source.read_incremental(path, previous)
+            if previous is None and read.start == 0:
+                inherited = source.branch_start(path, read.records, manifest)
+                if inherited > 0:
+                    read = replace(read, start=inherited)
         except TranscriptReadError as exc:
             logger.warning("skipping unreadable transcript %s: %s", key, exc.cause)
             continue
