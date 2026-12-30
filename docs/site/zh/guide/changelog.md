@@ -2,6 +2,15 @@
 
 `memu-cli` 稳定版按 PyPI 首次上传日期（UTC）倒序排列。[下载、完整公告和预发布版](https://github.com/NevaMind-AI/memU/releases) · [旧版 `memu-py`](#memu-py)
 
+## 0.11.0 · <time>2026-12-30</time>
+
+[PyPI](https://pypi.org/project/memu-cli/0.11.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.11.0) · [SKILL.md](https://docs.memu.pro/skills/0.11.0/SKILL.md)
+
+- **从 0.10.0 升级？** 宿主的 `docs` 命令组已移除。请刷新缓存的 `SKILL.md` 并更新脚本：以 Codex 为例，将 `memu-codex docs install` 改为 `memu-codex install`，将 `memu-codex docs uninstall` 改为 `memu-codex uninstall`。新命令会直接修改宿主设置，请先用 `--help` 查看选项。
+- Codex、Claude Code、pi、Hermes、Cursor、OpenClaw 和 WorkBuddy 均支持直接安装。安装程序会复用已有配置，或提示填写 Cloud API 密钥或 Local 数据库和嵌入服务配置。
+- 后台记忆抽取会分批处理长会话。若中途失败，下次运行将从最后一个成功提交的批次之后继续。
+- 安装指南 `SKILL.md` 现按版本发布。点击上方链接即可查看 0.11.0 对应的指南。
+
 ## 0.10.0 · <time>2026-08-05</time>
 
 [PyPI](https://pypi.org/project/memu-cli/0.10.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.10.0) · [SKILL.md](https://docs.memu.pro/skills/0.10.0/SKILL.md)

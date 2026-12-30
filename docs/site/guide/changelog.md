@@ -2,6 +2,15 @@
 
 Stable `memu-cli` releases by first PyPI upload (UTC). [Downloads, announcements and pre-releases](https://github.com/NevaMind-AI/memU/releases) · [Legacy `memu-py`](#memu-py)
 
+## 0.11.0 · <time>2026-12-30</time>
+
+[PyPI](https://pypi.org/project/memu-cli/0.11.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.11.0) · [SKILL.md](https://docs.memu.pro/skills/0.11.0/SKILL.md)
+
+- **Upgrading from 0.10.0?** The host `docs` command group is gone. Refresh cached `SKILL.md` copies and update scripts: for Codex, replace `memu-codex docs install` with `memu-codex install` and `memu-codex docs uninstall` with `memu-codex uninstall`. These commands change host settings. Use `--help` to inspect options first.
+- Direct installation now covers Codex, Claude Code, pi, Hermes, Cursor, OpenClaw and WorkBuddy. The installer reuses existing settings or prompts for a Cloud API key or Local database and embedding settings.
+- Background memorization processes long sessions in batches. After a failure, the next run resumes after the last successfully committed batch.
+- Each release now has a versioned `SKILL.md`. Use the link above for the 0.11.0 instructions.
+
 ## 0.10.0 · <time>2026-08-05</time>
 
 [PyPI](https://pypi.org/project/memu-cli/0.10.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.10.0) · [SKILL.md](https://docs.memu.pro/skills/0.10.0/SKILL.md)
