@@ -416,6 +416,56 @@ def _project_hermes_content(entry: dict[str, Any], role: Any) -> bool:
     return True
 
 
+def _compact_hermes_call(call: dict[str, Any], limit: int) -> dict[str, Any]:
+    """Compact the arguments inside a call, preserving their original encoding."""
+    function = call.get("function", call)
+    raw = function.get("arguments") if isinstance(function, dict) else None
+    args = _load_dict(raw) if isinstance(raw, str) else raw
+    if not isinstance(args, dict):
+        trimmed: dict[str, Any] = compact_tool_mapping(call, field_limit=limit)[0]
+        return trimmed
+    compacted, _ = compact_tool_mapping(args, field_limit=limit)
+    if limit == 0:
+        anchors = {k: v for k, v in compacted.items() if k in _ANCHOR_ARG_KEYS}
+        if anchors and len(anchors) < len(compacted):
+            compacted = {**anchors, "_truncated": True}
+    if isinstance(raw, str):
+        compacted = json.dumps(compacted, ensure_ascii=False, separators=(",", ":"))
+    updated = {**function, "arguments": compacted}
+    return updated if function is call else {**call, "function": updated}
+
+
+def _compact_hermes_calls(raw: str) -> tuple[str, bool]:
+    """Keep complete calls within the skill budget, shrinking payloads before dropping calls."""
+    if len(raw) <= TOOL_ARG_JSON_LIMIT:
+        return raw, False
+    try:
+        calls = json.loads(raw)
+    except json.JSONDecodeError:
+        return compact_tool_arguments_string(raw)
+    if not isinstance(calls, list) or not all(isinstance(call, dict) for call in calls):
+        return compact_tool_arguments_string(raw)
+
+    for limit in (TOOL_ARG_FIELD_LIMIT, 200, 80, 0):
+        kept: list[str] = []
+        size = 2  # Array brackets.
+        for call in calls:
+            encoded = json.dumps(_compact_hermes_call(call, limit), ensure_ascii=False, separators=(",", ":"))
+            size += len(encoded) + (1 if kept else 0)
+            if size > TOOL_ARG_JSON_LIMIT:
+                break
+            kept.append(encoded)
+        else:
+            return "[" + ",".join(kept) + "]", True
+
+    while True:
+        marker = json.dumps({"_truncated": len(calls) - len(kept)})
+        encoded = "[" + ",".join([*kept, marker]) + "]"
+        if len(encoded) <= TOOL_ARG_JSON_LIMIT:
+            return encoded, True
+        kept.pop()
+
+
 def project_hermes_record(clean: str, track: TranscriptTrack) -> str | None:
     """Project a Hermes SQLite row JSON record onto ``memory`` or ``skill``."""
     entry = _load_dict(clean)
@@ -431,7 +481,7 @@ def project_hermes_record(clean: str, track: TranscriptTrack) -> str | None:
         del entry["tool_calls"]
         changed = True
     elif track == "skill" and isinstance(entry.get("tool_calls"), str):
-        entry["tool_calls"], changed = compact_tool_arguments_string(entry["tool_calls"])
+        entry["tool_calls"], changed = _compact_hermes_calls(entry["tool_calls"])
 
     changed |= _project_hermes_content(entry, role)
     has_content = bool(str(entry.get("content") or "").strip())
