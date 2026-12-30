@@ -111,6 +111,8 @@ Concurrent retrieval and later `prepare` runs leave drafts intact. When the back
 - `<idx>.jsonl` keeps conversational text for memory jobs. It strips reasoning traces, tool calls and results, binary media, and transport tags.
 - `<idx>_full.jsonl` also strips reasoning traces and binary media but retains tool calls for skill jobs. Long arguments and outputs keep their beginning and end.
 
+When short sessions share a memory transcript, memU orders turns by the time of each user message and keeps replies with that turn. A repeated `session_start` with the same segment number resumes that session. Skill transcripts stay grouped by session. If turn times are missing, lack a time zone, go backwards within a session, or the extra markers would exceed the memory budget, memU keeps the original grouping.
+
 Each pair generates two job instructions, plus one resource verification job per nonempty run. The default limit allows up to 21 instructions. A `session_start` delimiter separates combined sessions. For continuations, prior context and compaction summaries appear only as read-only references in the instructions. A `partial: true` cursor keeps unfinished sessions eligible even when newer sessions arrive.
 :::
 

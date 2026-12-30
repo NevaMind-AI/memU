@@ -7,11 +7,14 @@ import os
 import pathlib
 from typing import Any
 
+import pytest
+
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging.instructions import MEMORY_JOB_TEMPLATE, SKILL_JOB_TEMPLATE, prepare_instruction_jobs
 from memu.hosts.bridging.transcripts import prepare_transcripts
 from memu.hosts.claude_code.desktop_sessions import ClaudeDesktopTranscriptSource
 from memu.hosts.claude_code.sessions import ClaudeCodeTranscriptSource
+from memu.hosts.codex.sessions import CodexTranscriptSource
 from memu.hosts.pi.sessions import PiTranscriptSource
 
 
@@ -216,6 +219,109 @@ def test_coalesce_small_sessions_adds_boundaries_while_isolating_large_windows(t
     assert [m["segment"] for m in markers] == ["1/3", "2/3", "3/3"]
     assert [m["cwd"] for m in markers] == ["/proj/1", "/proj/2", "/proj/3"]
     assert [m["session_id"] for m in markers] == ["small1", "small2", "small3"]
+
+
+def _codex_message(text: str, timestamp: str | None, role: str = "user") -> str:
+    return _j({
+        "type": "response_item",
+        "timestamp": timestamp,
+        "payload": {
+            "type": "message",
+            "role": role,
+            "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}],
+        },
+    })
+
+
+def test_coalesced_memory_orders_user_turns_without_reordering_skills(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    a, b = root / "a.jsonl", root / "b.jsonl"
+    out, manifest, pending = tmp_path / "out", tmp_path / "manifest", tmp_path / "pending"
+    source = CodexTranscriptSource(root)
+    for first, second, expected in [
+        ("10:00:00+08:00", "02:05:00Z", ["Spanish", "OK", "English", "12 + 3?", "7 + 5?"]),
+        ("02:05:00Z", "10:00:00+08:00", ["English", "Spanish", "OK", "12 + 3?", "7 + 5?"]),
+    ]:
+        # The last activity in each session stays fixed while the two preferences switch order.
+        a.write_text(
+            _codex_message("Spanish", f"2026-06-01T{first}")
+            + "\n"
+            + _codex_message("OK", "2026-06-01T02:06:00Z", "assistant")
+            + "\n"
+            + _codex_message("7 + 5?", "2026-06-01T02:10:00Z")
+            + "\n",
+            encoding="utf-8",
+        )
+        b.write_text(
+            _codex_message("English", f"2026-06-01T{second}")
+            + "\n"
+            + _codex_message("12 + 3?", "2026-06-01T02:08:00Z")
+            + "\n",
+            encoding="utf-8",
+        )
+        os.utime(a, (200, 200))
+        os.utime(b, (100, 100))
+        assert prepare_transcripts(source, out, manifest, 10, pending, coalesce_small_sessions=True) == 1
+        rows = [json.loads(line) for line in (out / "1.jsonl").read_text(encoding="utf-8").splitlines()]
+        owners = {"Spanish": "a", "OK": "a", "7 + 5?": "a", "English": "b", "12 + 3?": "b"}
+        active = None
+        for row in rows:
+            if "memu_boundary" in row:
+                active = row["session_id"]
+                assert row["key"] == f"{active}.jsonl"
+                assert row["segment"] == ("1/2" if active == "b" else "2/2")
+            else:
+                assert owners[row["payload"]["content"][0]["text"]] == active
+        messages = [row for row in rows if "payload" in row]
+        assert [row["payload"]["content"][0]["text"] for row in messages] == expected
+        assert all("timestamp" not in row for row in messages)
+        skill = [json.loads(line) for line in (out / "1_full.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert [row["payload"]["content"][0]["text"] for row in skill if "payload" in row] == [
+            "English",
+            "12 + 3?",
+            "Spanish",
+            "OK",
+            "7 + 5?",
+        ]
+        cursors = json.loads(pending.read_text(encoding="utf-8"))
+        assert {key: value["lines"] for key, value in cursors.items()} == {"a.jsonl": 3, "b.jsonl": 2}
+    pending.replace(manifest)
+    assert prepare_transcripts(source, out, manifest, 10, pending, coalesce_small_sessions=True) == 0
+
+
+@pytest.mark.parametrize("stamp", [None, "unknown", "2026-06-01T02:01:00", "2026-06-01T02:21:00Z"])
+def test_coalesced_memory_preserves_grouping_when_turn_order_is_unreliable(
+    tmp_path: pathlib.Path, stamp: str | None
+) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    a, b = root / "a.jsonl", root / "b.jsonl"
+    a.write_text(
+        _j({"type": "session_meta", "timestamp": "2026-06-01T02:00:00Z"})
+        + "\n"
+        + _codex_message("A1", stamp)
+        + "\n"
+        + _codex_message("A2", "2026-06-01T02:20:00Z")
+        + "\n",
+        encoding="utf-8",
+    )
+    b.write_text(_codex_message("B1", "2026-06-01T02:10:00Z") + "\n", encoding="utf-8")
+    os.utime(a, (200, 200))
+    os.utime(b, (100, 100))
+    out = tmp_path / "out"
+    assert (
+        prepare_transcripts(
+            CodexTranscriptSource(root),
+            out,
+            tmp_path / "manifest",
+            10,
+            tmp_path / "pending",
+            coalesce_small_sessions=True,
+        )
+        == 1
+    )
+    assert (out / "1.jsonl").read_bytes() == (out / "1_full.jsonl").read_bytes()
 
 
 def test_streamed_skip_read_and_zero_turn_compaction_gate(tmp_path: pathlib.Path) -> None:
