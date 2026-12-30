@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 import pathlib
+from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -54,6 +56,46 @@ def test_hit_joins_text_to_bootstrapped_source_path(tmp_path: pathlib.Path, monk
         "resources": [{"path": "notes/onboarding.md", "caption": "notes"}],
     }
     assert out_path.read_text(encoding="utf-8").endswith("No sugar.")
+
+
+def test_mirror_error_only_inlines_the_affected_source(tmp_path: pathlib.Path, monkeypatch, caplog) -> None:
+    monkeypatch.setenv("MEMU_MIRROR_DIR", str(tmp_path))
+    (tmp_path / "memory").write_text("occupied", encoding="utf-8")
+    result = _result()
+    result["files"][0]["content"] = "No sugar.\nBlack coffee."
+    result["files"][0]["updated_at"] = datetime(2026, 12, 15, 10, 30)
+    result["files"].append({"id": "f2", "name": "deploy", "track": "skill", "content": "Ship it."})
+    result["segments"].append({"recall_file_id": "f2", "text": "Deploy", "score": 0.2})
+
+    shaped = retrieval._shape_for_agent(result)
+    failed, orphan, mirrored = shaped["hits"]
+    assert failed["content"] == "No sugar.\nBlack coffee."
+    assert failed["text"] == "No sugar."
+    assert failed["updated_at"] == "2026-12-15 10:30:00"
+    assert "path" not in failed
+    assert orphan["text"] == "orphan"
+    assert mirrored["path"] == str(tmp_path / "skill" / "deploy.md")
+    assert "content" not in mirrored
+    assert shaped["resources"][0]["path"] == "notes/onboarding.md"
+    assert "mirror" in caplog.text
+    assert "Black coffee" not in caplog.text
+
+
+def test_mirror_warning_identifies_directory_without_exposing_source(
+    tmp_path: pathlib.Path, monkeypatch, caplog
+) -> None:
+    monkeypatch.setenv("MEMU_MIRROR_DIR", str(tmp_path))
+    error = PermissionError(13, "private error detail", str(tmp_path / "memory" / "coffee-preferences.md"))
+    monkeypatch.setattr(retrieval, "write_recall_file", Mock(side_effect=error))
+
+    retrieval._shape_for_agent(_result())
+
+    assert str(tmp_path / "memory") in caplog.text
+    assert "PermissionError" in caplog.text
+    assert "private error detail" not in caplog.text
+    assert "coffee preferences" not in caplog.text
+    assert "coffee-preferences.md" not in caplog.text
+    assert "No sugar." not in caplog.text
 
 
 def test_bootstrap_overwrites_a_stale_mirror(tmp_path: pathlib.Path, monkeypatch) -> None:
