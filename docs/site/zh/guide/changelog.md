@@ -2,6 +2,20 @@
 
 `memu-cli` 稳定版按 PyPI 首次上传日期（UTC）倒序排列。[下载、完整公告和预发布版](https://github.com/NevaMind-AI/memU/releases) · [旧版 `memu-py`](#memu-py)
 
+## 0.11.0 · <time>2026-12-30</time>
+
+[PyPI](https://pypi.org/project/memu-cli/0.11.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.11.0) · [SKILL.md](https://docs.memu.pro/skills/0.11.0/SKILL.md)
+
+- Codex、Claude Code、pi、Hermes、Cursor、OpenClaw 和 WorkBuddy 共用一份按版本发布的安装指南。Agent 会识别当前宿主，默认复用共享后端，仅在配置不全时才询问你选择 Cloud 还是 Local。
+- 后台记忆抽取会逐批保存长会话。若第二批失败，第一批已经保存，下次从第二批继续。
+- 若 `~/.memu/config.toml` 不存在，memU 会在首次使用时自动迁移 `config.env` 并保留原文件。迁移后请编辑 TOML 文件。
+- Codex、Claude Code 和 pi 的钩子默认只用提示词的前 800 个字符检索。如需让宿主模型从 801–32,000 个字符的提示词中提取查询，请在 `config.toml` 的 `[retrieval]` 下设置 `extract_query = true`。这可能产生模型调用费用。
+
+**破坏性变更：宿主 CLI 已移除 `docs` 命令组。** 0.10.0 的 `docs install` 和 `docs uninstall` 只打印指南。升级前请检查调用这些命令的自动化脚本。升级无需先卸载。
+
+- **只查说明**：请阅读 0.11.0 的 `SKILL.md` 并更新本地缓存。以 Codex 为例，可用 `memu-codex install --help` 或 `memu-codex uninstall --help` 查看选项。
+- **确认要修改宿主设置时**，运行 `memu-codex install` 安装 Codex 集成，或运行 `memu-codex uninstall` 移除该集成。
+
 ## 0.10.0 · <time>2026-08-05</time>
 
 [PyPI](https://pypi.org/project/memu-cli/0.10.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.10.0) · [SKILL.md](https://docs.memu.pro/skills/0.10.0/SKILL.md)

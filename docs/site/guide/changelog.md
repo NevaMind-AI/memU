@@ -2,6 +2,20 @@
 
 Stable `memu-cli` releases by first PyPI upload (UTC). [Downloads, announcements and pre-releases](https://github.com/NevaMind-AI/memU/releases) · [Legacy `memu-py`](#memu-py)
 
+## 0.11.0 · <time>2026-12-30</time>
+
+[PyPI](https://pypi.org/project/memu-cli/0.11.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.11.0) · [SKILL.md](https://docs.memu.pro/skills/0.11.0/SKILL.md)
+
+- Codex, Claude Code, pi, Hermes, Cursor, OpenClaw and WorkBuddy share one versioned setup guide. Your agent identifies its host and reuses the shared backend by default. It asks you to choose Cloud or Local only if settings are missing.
+- Background memorization saves long sessions one batch at a time. If batch 2 fails, batch 1 stays saved and the next run starts with batch 2.
+- If `~/.memu/config.toml` doesn’t exist, memU migrates `config.env` on first use and keeps the original. Edit the TOML file after migration.
+- Codex, Claude Code and pi hooks use up to the first 800 characters of each prompt for retrieval by default. To let the host model extract a query from prompts of 801–32,000 characters, set `extract_query = true` under `[retrieval]` in `config.toml`. This can incur model charges.
+
+**Breaking change: host CLIs no longer have a `docs` command group.** In 0.10.0, `docs install` and `docs uninstall` only printed guides. Review scripts that call them before upgrading. Upgrading does not require uninstalling.
+
+- **To read instructions**, refresh cached guides with the 0.11.0 `SKILL.md`. For Codex options, run `memu-codex install --help` or `memu-codex uninstall --help`.
+- **To change host settings**, run `memu-codex install` to set up the integration or `memu-codex uninstall` to remove it.
+
 ## 0.10.0 · <time>2026-08-05</time>
 
 [PyPI](https://pypi.org/project/memu-cli/0.10.0/) · [GitHub Release](https://github.com/NevaMind-AI/memU/releases/tag/memu-cli-v0.10.0) · [SKILL.md](https://docs.memu.pro/skills/0.10.0/SKILL.md)
