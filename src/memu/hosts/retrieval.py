@@ -27,7 +27,7 @@ from typing import Any
 
 from memu import events
 from memu.env import LONG_QUERY_CHARS, QueryKind, build_agentic_memory_backend_from_env, retrieval_min_score
-from memu.hosts.bridging.layout import BASE_DIR, MIRROR_DIR_ENV, TRACK_DIRS
+from memu.hosts.bridging.layout import BASE_DIR, MIRROR_DIR_ENV, TRACK_DIRS, database_mirror_root
 from memu.hosts.bridging.recall_files import write_recall_file
 
 CONTEXT_PREFIX = (
@@ -85,9 +85,8 @@ async def retrieve(
 
 
 def _mirror_base() -> Path:
-    if override := os.environ.get(MIRROR_DIR_ENV, "").strip():
-        return Path(os.path.expanduser(override))
-    return Path(os.path.expanduser(BASE_DIR))
+    root = os.environ.get(MIRROR_DIR_ENV, "").strip() or BASE_DIR
+    return database_mirror_root(Path(os.path.expanduser(root)))
 
 
 def _project_source(record: dict[str, Any], *keys: str) -> dict[str, Any]:

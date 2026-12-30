@@ -66,12 +66,13 @@ memU 为每个会话记录已提交到哪里，这个位置叫作**游标**。`p
 
 ## 去哪里查看文件和进度？ {#workspace}
 
-默认目录中有两处 `memory/` 和 `skill/`。Agent 从共享镜像读取已有内容，只在本次运行的工作区写草稿。
+本地模式下，使用同一数据库的宿主共享只读镜像。每个数据库都有自己的镜像目录，避免另一个数据库的召回覆盖当前任务仍需读取的文件。Agent 只在本次运行的工作区写草稿。
 
 ```text
 ~/.memu/
-├── memory/                     # 共享只读镜像
-├── skill/                      # 共享只读镜像
+├── mirrors/<store>/            # 本地数据库的只读镜像
+│   ├── memory/
+│   └── skill/
 ├── runs/run-<id>/              # 本次运行的工作区
 │   ├── sessions/               # 会话片段
 │   ├── jobs/                   # 任务指令
@@ -82,6 +83,8 @@ memU 为每个会话记录已提交到哪里，这个位置叫作**游标**。`p
 └── hosts/<host>/
     └── .session_manifest.<host>.json  # 已确认的会话进度
 ```
+
+请使用召回结果中返回的文件路径。升级后，`prepare` 和 `retrieve` 会按需填充新镜像，旧镜像文件保留在原处。云端模式仍直接使用镜像根目录下的 `memory/` 和 `skill/`。
 
 每个宿主还单独保存活跃运行指针、自身会话列表、锁、冷却时间和日志。可用 `MEMU_MIRROR_DIR` 和 `MEMU_RUNS_DIR` [更改镜像及工作区位置](../reference/configuration.md#environment)。
 
