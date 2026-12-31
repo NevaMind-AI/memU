@@ -85,6 +85,8 @@ If OpenClaw plugin or hook files have uncertain ownership, stop before removal. 
 
 Exit 0 covers this host's managed integration only. Preserve shared configuration, memory, session cursors, logs and other hosts. Keep the package while any host, worker or job needs it. Report what was removed, retained or unresolved.
 
+For OpenClaw, a successful removal can leave directories containing user files. Report these paths and leave them intact. In `uninstall --json`, `retained` lists those directories and `removed` counts plugins and hooks.
+
 ## Apply the change
 
 Start a fresh session to load or unload hooks. For pi use `/reload` or reopen pi. For OpenClaw, restart the gateway (`openclaw gateway restart`) with permission.
