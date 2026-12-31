@@ -21,7 +21,7 @@ OpenClaw 构建提示词前，插件响应 `before_prompt_build` 事件，使用
 
 `agent_end` 事件可启动[后台记忆提取](memorize.md)。新记忆提交后即可检索。
 
-安装程序会清理可识别的旧版 memU 检索指令和旧版内部钩子。升级成功后，请移除 OpenClaw 中旧的 memU 专用 cron 任务。
+安装程序会清理可识别的旧版 memU 检索指令。如果[根据标记](#uninstall)认出旧版内部钩子，安装程序会先清除 `openclaw.json` 中的 `hooks.internal.entries.memu`，再删除钩子文件，保留其他文件。升级成功后，请移除 OpenClaw 中旧的 memU 专用 cron 任务。
 
 ## 激活与验证 {#verify}
 
@@ -31,3 +31,14 @@ memu-openclaw retrieve "一个已保存的主题"
 ```
 
 这些命令用于检查后端。要验证插件是否生效，请在网关重启后询问同一主题，检查 OpenClaw 是否收到已保存的上下文。
+
+## 卸载 {#uninstall}
+
+使用与安装时相同的 `OPENCLAW_STATE_DIR` 运行 `memu-openclaw uninstall`，成功后重启网关。卸载也会移除旧版 memU 检索指令块和 `memu-retrieve` 技能，保留共享记忆和后端设置。
+
+`uninstall` 和 `remove-hook` 都会先停用识别出的插件和钩子，再删除文件。旧版本也适用以下规则。
+
+- 在 `extensions/memu/` 中，`index.js` 首行须为 memU 插件标记，且 `openclaw.plugin.json` 须声明 `"id": "memu"`。只删除这两个文件和 `package.json`。
+- 在 `hooks/memu/` 中，`handler.js` 首行须为 memU 钩子标记，或者 `HOOK.md` 须与原始三行完全一致。只删除 `handler.js` 和 `HOOK.md`。
+
+两条命令都会跳过未识别的目录和符号链接，只删除空目录。`uninstall --json` 中的 `removed` 统计移除的插件和钩子数。目录内还有其他文件时会保留目录，仍算移除成功，`retained` 会列出这些路径。若无法停用，两条命令都会保留文件并以 1 退出，JSON 结果的 `error` 会说明原因。
