@@ -34,7 +34,7 @@ These commands check the backend. To test the plugin, ask about the same topic a
 
 ## Uninstall {#uninstall}
 
-Run `memu-openclaw uninstall` with the same `OPENCLAW_STATE_DIR` you used for installation. Restart the gateway after success. This also removes the legacy memU retrieval block and `memu-retrieve` skill. Shared memory and backend settings stay in place.
+Run `memu-openclaw uninstall` with the same `OPENCLAW_STATE_DIR` you used for installation. Restart the gateway after success. The command also removes the legacy memU retrieval block and `memu-retrieve` skill. Shared memory and backend settings stay in place.
 
 Both `uninstall` and `remove-hook` disable recognized plugins and hooks before deleting files. The same rules apply to older versions:
 
