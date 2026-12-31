@@ -1,5 +1,8 @@
 ---
 layout: home
+title: "memU Docs: Open-Source Memory for AI Agents"
+titleTemplate: false
+description: Install and configure memU, open-source long-term memory shared by Codex, Claude Code, Cursor, OpenClaw and other AI agents.
 hero:
   image:
     src: /memu-logo.png

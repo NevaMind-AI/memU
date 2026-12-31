@@ -12,7 +12,7 @@
 | [WorkBuddy](workbuddy.md) | `memu-workbuddy` |
 | [pi](pi.md) | `memu-pi` |
 
-想让自己常用的 Coding Agent 也用上 memU？欢迎贡献新的宿主适配器，PR is welcome！开始前可以参考[贡献指南](https://github.com/XnneHangLab-Mirror/memU/blob/main/CONTRIBUTING.md)。
+想让自己常用的 Coding Agent 也用上 memU？欢迎贡献新的宿主适配器，PR is welcome！开始前可以参考[贡献指南](https://github.com/NevaMind-AI/memU/blob/main/CONTRIBUTING.md)。
 
 ## 从 Cola 或 generic 升级
 

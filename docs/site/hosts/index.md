@@ -12,7 +12,7 @@ Host adapters connect a desktop or coding agent to the shared memory backend. Ch
 | [WorkBuddy](workbuddy.md) | `memu-workbuddy` |
 | [pi](pi.md) | `memu-pi` |
 
-Want to bring memU to your favorite coding agent? New host adapters are welcome—PRs welcome! See the [contribution guide](https://github.com/XnneHangLab-Mirror/memU/blob/main/CONTRIBUTING.md) to get started.
+Want to bring memU to your favorite coding agent? New host adapters are welcome—PRs welcome! See the [contribution guide](https://github.com/NevaMind-AI/memU/blob/main/CONTRIBUTING.md) to get started.
 
 ## Upgrading from Cola or generic
 

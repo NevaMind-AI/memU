@@ -30,6 +30,8 @@ It organizes information from your conversations into an evolving wiki of memori
 
 Whether you're exploring a new subject, writing a novel, or building software, you can pick up where you left off.
 
+memU is not related to MEmu, the Android emulator for PC.
+
 ## Why memU?
 
 | Feature | Description |
@@ -40,6 +42,15 @@ Whether you're exploring a new subject, writing a novel, or building software, y
 | 🔄 **Cross-Agent Memory** | Share memories and skills across supported agents through a common backend. |
 | ⚡ **Agent-Driven Architecture** | Use your existing agent to curate memories, with an embedding-only local memory service. |
 | 🏠 **Flexible Storage** | Choose managed Cloud storage or your own SQLite or PostgreSQL database. |
+
+## When to use memU
+
+| Your situation | Good fit |
+| --- | --- |
+| You switch between several coding agents and want one shared memory | memU |
+| You build an app with many end users, each with their own memory | Mem0 or a similar memory API |
+| You need to know which facts were true at which time | A temporal graph such as Graphiti |
+| You use one coding agent on one machine | Its built-in memory |
 
 ## Use Cases
 
