@@ -1,5 +1,8 @@
 ---
 layout: home
+title: memU 文档：AI Agent 的开源记忆
+titleTemplate: false
+description: 安装和配置 memU：开源的长期记忆，供 Codex、Claude Code、Cursor、OpenClaw 等 AI Agent 共用。
 hero:
   image:
     src: /memu-logo.png

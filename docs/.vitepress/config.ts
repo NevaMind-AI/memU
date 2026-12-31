@@ -1,6 +1,6 @@
 import { defineConfig } from 'vitepress'
 
-const repository = 'https://github.com/XnneHangLab-Mirror/memU'
+const repository = 'https://github.com/NevaMind-AI/memU'
 
 export default defineConfig({
   title: 'memU',
@@ -9,6 +9,7 @@ export default defineConfig({
   srcExclude: ['public/skills/**'],
   head: [['link', { rel: 'icon', type: 'image/png', href: '/memu-icon.png' }]],
   lastUpdated: true,
+  sitemap: { hostname: 'https://docs.memu.pro' },
   locales: {
     root: {
       label: 'English',

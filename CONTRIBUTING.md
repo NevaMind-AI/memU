@@ -255,7 +255,7 @@ By contributing to MemU, you agree that:
 
 | Channel | Best For |
 |---------|----------|
-| 💬 [Discord](https://discord.gg/memu) | Real-time chat, quick questions |
+| 💬 [Discord](https://discord.com/invite/hQZntfGsbJ) | Real-time chat, quick questions |
 | 🗣️ [GitHub Discussions](https://github.com/NevaMind-AI/MemU/discussions) | Feature discussions, Q&A |
 | 🐛 [GitHub Issues](https://github.com/NevaMind-AI/MemU/issues) | Bug reports, feature requests |
 | 📧 [Email](mailto:contact@nevamind.ai) | Private inquiries |
