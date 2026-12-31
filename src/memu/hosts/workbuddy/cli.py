@@ -27,7 +27,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="WorkBuddy",
-    package="memu.hosts.workbuddy",
     task_name="memu-bridging-workbuddy",
     source_factory=WorkBuddyTranscriptSource,
     session_dir=SESSION_DIR,

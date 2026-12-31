@@ -6,6 +6,7 @@ export default defineConfig({
   title: 'memU',
   description: 'Memory across sessions and agents',
   srcDir: 'site',
+  srcExclude: ['public/skills/**'],
   head: [['link', { rel: 'icon', type: 'image/png', href: '/memu-icon.png' }]],
   lastUpdated: true,
   locales: {
@@ -16,7 +17,10 @@ export default defineConfig({
         nav: [
           { text: 'Guide', link: '/guide/getting-started' },
           { text: 'Config', link: '/reference/configuration' },
+          { text: 'Changelog', link: '/guide/changelog' },
+          { text: 'SKILL.md', link: '/skills/' },
           { text: 'Contribute', link: '/development/documentation' },
+          { text: 'memu.pro', link: 'https://memu.pro/' },
         ],
         sidebar: [
           { text: 'Start here', items: [
@@ -39,7 +43,8 @@ export default defineConfig({
             { text: 'Writing documentation', link: '/development/documentation' },
             { text: 'Architecture decisions', link: `${repository}/tree/main/docs/adr` },
             { text: 'Community tasks', link: `${repository}/blob/main/docs/community/tasks.en.md` },
-            { text: 'Changelog', link: `${repository}/blob/main/CHANGELOG.md` },
+            { text: 'Changelog', link: '/guide/changelog' },
+            { text: 'SKILL.md', link: '/skills/' },
           ] },
         ],
       },
@@ -52,7 +57,10 @@ export default defineConfig({
         nav: [
           { text: '指南', link: '/zh/guide/getting-started' },
           { text: '配置', link: '/zh/reference/configuration' },
+          { text: '更新日志', link: '/zh/guide/changelog' },
+          { text: 'SKILL.md', link: '/zh/skills/' },
           { text: '参与贡献', link: '/zh/development/documentation' },
+          { text: '官网', link: 'https://memu.pro/' },
         ],
         sidebar: [
           { text: '开始使用', items: [
@@ -75,7 +83,8 @@ export default defineConfig({
             { text: '文档维护', link: '/zh/development/documentation' },
             { text: '架构决策', link: `${repository}/tree/main/docs/adr` },
             { text: '社区任务', link: `${repository}/blob/main/docs/community/tasks.md` },
-            { text: '更新日志', link: `${repository}/blob/main/CHANGELOG.md` },
+            { text: '更新日志', link: '/zh/guide/changelog' },
+            { text: 'SKILL.md', link: '/zh/skills/' },
           ] },
         ],
         outline: { label: '本页目录' },

@@ -37,7 +37,6 @@ def test_task_names_are_declared_once_per_host() -> None:
     assert {spec.host: (spec.task_name, spec.former_task_names) for spec in SPECS} == EXPECTED_TASK_NAMES
     for spec in SPECS:
         assert spec.all_task_names == (spec.task_name, *spec.former_task_names)
-        assert spec.task_doc_name == f"create-{spec.task_name}-task"
         assert len(set(spec.all_task_names)) == len(spec.all_task_names)
 
 
@@ -48,19 +47,6 @@ def test_host_spec_rejects_invalid_task_names() -> None:
         dataclasses.replace(CLAUDE, former_task_names=(CLAUDE.task_name,))
     with pytest.raises(ValueError, match="duplicates"):
         dataclasses.replace(CLAUDE, former_task_names=("old", "old"))
-
-
-def test_claude_task_guide_uses_host_spec_tokens() -> None:
-    task_source = (files("memu.hosts.claude_code") / "BRIDGING_TASK.md").read_text(encoding="utf-8")
-    install_source = (files("memu.hosts.claude_code") / "INSTALL.md").read_text(encoding="utf-8")
-    task_doc = CLAUDE.render_doc(task_source)
-    install_doc = CLAUDE.render_doc(install_source)
-
-    assert task_doc == ""
-    assert CLAUDE.task_name in install_doc
-    assert all(name in install_doc for name in CLAUDE.former_task_names)
-    assert windows.TASK_PATH not in task_doc and windows.TASK_PATH not in install_doc
-    assert "{{" not in task_doc and "{{" not in install_doc
 
 
 def test_legacy_task_script_is_limited_to_the_given_task(tmp_path: Path) -> None:
@@ -126,53 +112,18 @@ def test_cleanup_script_escapes_single_quotes_in_paths() -> None:
     assert "O''Brien" in windows.cleanup_script(HERMES, Layout.default(HERMES.host, Path("C:\\O'Brien")), remove=False)
 
 
-def test_all_bridging_task_docs_are_disabled() -> None:
-    for spec in SPECS:
-        assert (files(spec.package) / "BRIDGING_TASK.md").read_text(encoding="utf-8") == ""
-
-
-def test_hermes_guides_point_to_hooks_and_legacy_cleanup() -> None:
-    hermes_install = (files("memu.hosts.hermes") / "INSTALL.md").read_text(encoding="utf-8")
-    hermes_uninstall = (files("memu.hosts.hermes") / "UNINSTALL.md").read_text(encoding="utf-8")
-    assert "memu-hermes install" in hermes_install
-    assert "memu-hermes docs task" not in hermes_install
-    assert "memu-hermes schedule uninstall" in hermes_install
-    assert "memu-hermes uninstall" in hermes_uninstall
-
-
-def test_workbuddy_guides_point_to_hooks() -> None:
-    workbuddy_install = (files("memu.hosts.workbuddy") / "INSTALL.md").read_text(encoding="utf-8")
-    workbuddy_uninstall = (files("memu.hosts.workbuddy") / "UNINSTALL.md").read_text(encoding="utf-8")
-    assert "memu-workbuddy install" in workbuddy_install
-    assert "settings.json" in workbuddy_install
-    assert "memu-workbuddy uninstall" in workbuddy_uninstall
-    assert "automation_update" not in workbuddy_install
-    assert "automation_update" not in workbuddy_uninstall
-
-
-def test_cursor_guides_point_to_hooks() -> None:
-    cursor_install = (files("memu.hosts.cursor") / "INSTALL.md").read_text(encoding="utf-8")
-    cursor_uninstall = (files("memu.hosts.cursor") / "UNINSTALL.md").read_text(encoding="utf-8")
-    assert "memu-cursor install" in cursor_install
-    assert "hooks.json" in cursor_install
-    assert "memu-cursor uninstall" in cursor_uninstall
-
-
-def test_openclaw_guides_point_to_hooks() -> None:
-    openclaw_install = (files("memu.hosts.openclaw") / "INSTALL.md").read_text(encoding="utf-8")
-    openclaw_uninstall = (files("memu.hosts.openclaw") / "UNINSTALL.md").read_text(encoding="utf-8")
-    assert "memu-openclaw install" in openclaw_install
-    assert "extensions/memu" in openclaw_install
-    assert "memu-openclaw uninstall" in openclaw_uninstall
-    assert ".cron_job.openclaw.json" not in openclaw_install
-    assert ".cron_job.openclaw.json" not in openclaw_uninstall
-
-
-def test_claude_preflight_never_treats_task_presence_as_current() -> None:
-    doc = (files("memu.hosts.claude_code") / "INSTALL.md").read_text(encoding="utf-8")
-    assert "memu-claude-code install --non-interactive" in doc
-    assert "memu-claude-code schedule install" not in doc
-    assert "memu-claude-code docs task" not in doc
+@pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.host)
+def test_host_commands_replace_packaged_guides(spec: HostSpec) -> None:
+    parser = build_parser(spec)
+    for verb in ("install", "uninstall", "prepare", "commit"):
+        assert callable(parser.parse_args([verb]).handler)
+    for topic in ("install", "uninstall", "task"):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(["docs", topic])
+        assert exc.value.code == 2
+    package = files(f"memu.hosts.{spec.host.replace('-', '_')}")
+    for name in ("INSTALL.md", "UNINSTALL.md", "BRIDGING_TASK.md"):
+        assert not (package / name).is_file()
 
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.host)

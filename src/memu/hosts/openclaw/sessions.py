@@ -332,6 +332,16 @@ class OpenClawTranscriptSource(TranscriptSource):
     def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
         return project_message_envelope(clean, track)
 
+    def compaction_summary(self, record: str) -> str | None:
+        try:
+            entry = json.loads(record)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(entry, dict) or entry.get("type") != "compaction":
+            return None
+        summary = entry.get("summary")
+        return summary if isinstance(summary, str) else ""
+
     def classify(self, record: str) -> RecordKind:
         try:
             entry = json.loads(record)

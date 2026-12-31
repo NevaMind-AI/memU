@@ -12,8 +12,6 @@ Usage:
     memu-claude-code commit                # submit what the agent produced back to memU
     memu-claude-code doctor                # check config + store before relying on them
     memu-claude-code cowork verify         # verify Cowork discovery and composition
-    memu-claude-code docs install          # print the agent-facing install guide
-    memu-claude-code docs uninstall        # print the agent-facing removal guide
 """
 
 from __future__ import annotations
@@ -90,7 +88,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="Claude Code",
-    package="memu.hosts.claude_code",
     task_name="memu-bridging-claude-code",
     former_task_names=("memu-remember-claude-code",),
     source_factory=ClaudeDesktopTranscriptSource,

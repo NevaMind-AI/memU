@@ -31,4 +31,4 @@ memu-hermes retrieve "a known saved topic"
 
 Open a fresh session, send two prompts in sequence on a known saved topic (or enable `MEMU_HERMES_RECALL_SYNC=true` for single-turn sync injection), and inspect `~/.memu/hosts/hermes/log/hooks/retrieve/` (or your custom `--base-dir`). Check `status` (`prefetch_scheduled`, `prefetched_context_returned`, or `context_returned`), `recall_sync`, `counts`, and `turn_id`. Restart running Hermes processes if a legacy memU plugin was removed.
 
-See [Configuration](../reference/configuration.md) and `memu-hermes docs install` for profile, lifecycle, and migration details.
+See [Configuration](../reference/configuration.md) and `memu-hermes install --help` for setup options.

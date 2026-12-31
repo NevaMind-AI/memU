@@ -25,4 +25,4 @@ memu-pi retrieve "a known saved topic"
 
 Reload the extension, send a real prompt, and inspect `~/.memu/hosts/pi/log/hooks/retrieve/` (or a custom base directory). Look for the query source, status and returned context. The injected message has `display: false`, so absence of a visible chat message is expected; verify actual context use and diagnostics. Treat trace contents as private.
 
-See [Configuration](../reference/configuration.md) and `memu-pi docs install` for setup details.
+See [Configuration](../reference/configuration.md) and `memu-pi install --help` for setup details.

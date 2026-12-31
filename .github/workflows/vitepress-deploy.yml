@@ -1,0 +1,93 @@
+name: VitePress Deploy
+
+on:
+  workflow_run:
+    # Releases created with GITHUB_TOKEN do not trigger a release workflow.
+    workflows: [publish-memu-cli]
+    types: [completed]
+  pull_request:
+    paths:
+      - 'SKILL.md'
+      - 'docs/**'
+      - '.github/scripts/archive_skills.py'
+      - '.github/scripts/release_cli.py'
+      - '.github/workflows/vitepress-deploy.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'SKILL.md'
+      - 'docs/**'
+      - '.github/scripts/archive_skills.py'
+      - '.github/scripts/release_cli.py'
+      - '.github/workflows/vitepress-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize release snapshots with deployment so an older build cannot roll back aliases.
+concurrency:
+  group: vitepress-${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') && 'gh-pages' || github.run_id }}
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: docs/package.json
+          cache: true
+          cache_dependency_path: docs/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.13'
+      - name: Archive CLI skills and preview
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: uv run .github/scripts/archive_skills.py
+      - run: pnpm build
+      - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
+        with:
+          name: vitepress-site
+          path: docs/.vitepress/dist
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: >-
+      github.repository == 'NevaMind-AI/memU' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: vitepress-site
+          path: docs/.vitepress/dist
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: docs/.vitepress/dist
+          cname: docs.memu.pro
+      - name: Request Pages build for the GITHUB_TOKEN push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/pages/builds"

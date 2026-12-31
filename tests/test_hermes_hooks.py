@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from memu import config_file
-from memu.hosts import installation, instruction, templates
+from memu.hosts import installation, instruction
 from memu.hosts.hermes import hook_install, install
 from memu.hosts.hermes.cli import main
 
@@ -235,15 +235,3 @@ def test_hook_readback_mismatch_fails_install(machine, monkeypatch):
     monkeypatch.setattr(hook_install, "command", mismatch)
     with pytest.raises(RuntimeError, match="readback failed"):
         asyncio.run(install._stage(3, argparse.Namespace(base_dir=base)))
-
-
-@pytest.mark.parametrize("doc", ["INSTALL.md", "UNINSTALL.md"])
-@pytest.mark.parametrize(
-    "marker", ["", "<!-- memu-hermes-install: plugin-v2 -->", "<!-- memu-hermes-install: soul-v1 -->"]
-)
-def test_guides_reject_older_install_docs(marker, doc):
-    tokens = (
-        "<!-- {{task_name}} | {{former_task_names}} | {{all_task_names}} -->\n<!-- memu-cleanup: owned-artifacts -->"
-    )
-    assert not templates._valid_host_doc("hermes", doc, marker + "\n" + tokens)
-    assert templates._valid_host_doc("hermes", doc, "<!-- memu-hermes-install: hook-v1 -->\n" + tokens)

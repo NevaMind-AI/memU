@@ -36,4 +36,4 @@ memu-claude-code retrieve "a known saved topic"
 
 Start a fresh Claude session, send a relevant message, and inspect `~/.memu/hosts/claude-code/log/hooks/retrieve/` (or a custom base directory). Check status, `additional_context`, budget and omission counts. Local settings read-back proves registration only; observing context delivery verifies host execution. Model-request authentication checks are separate from installation success.
 
-See [Configuration](../reference/configuration.md) and `memu-claude-code docs install` for setup details.
+See [Configuration](../reference/configuration.md) and `memu-claude-code install --help` for setup details.

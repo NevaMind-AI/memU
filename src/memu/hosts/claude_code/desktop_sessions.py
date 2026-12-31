@@ -48,6 +48,9 @@ class ClaudeDesktopTranscriptSource(TranscriptSource):
     def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
         return self._code.project_track(clean, track)
 
+    def compaction_summary(self, record: str) -> str | None:
+        return self._code.compaction_summary(record)
+
     def timestamp(self, record: str) -> str | None:
         return self._code.timestamp(record)
 
