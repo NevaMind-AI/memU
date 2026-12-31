@@ -83,6 +83,8 @@ Report live retrieval, background recording and Claude's `cli_request_verified` 
 
 If OpenClaw plugin or hook files have uncertain ownership, stop before removal. Run `<your-binary> uninstall` once with the installed CLI for the target host. If the command is unavailable or fails, stop and report the redacted diagnostic. Do not install or upgrade to remove an integration.
 
+Claude Code legacy schedules require separate cleanup. On Windows, run `memu-claude-code schedule status` with the original `--base-dir` if customized. Exit 0 means absent. Exit 3 means registered. With permission, run `memu-claude-code schedule uninstall` with the same directory to remove them. On either command, stop on exit 1 or 2, report the redacted diagnostic and keep the CLI for retry.
+
 Exit 0 covers this host's managed integration only. Preserve shared configuration, memory, session cursors, logs and other hosts. Keep the package while any host, worker or job needs it. Report what was removed, retained or unresolved.
 
 ## Apply the change

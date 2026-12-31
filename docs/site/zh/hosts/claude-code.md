@@ -18,14 +18,18 @@
 
 ## Windows 旧计划任务 {#windows-schedules}
 
-运行 `memu-claude-code schedule status` 可以只读检查 Claude Code 的旧计划任务。如果安装时改过默认目录，两条命令都要加上原来的 `--base-dir <目录>`。
+普通的 `memu-claude-code uninstall` 会保留旧计划任务。移除命令行工具前，先运行 `memu-claude-code schedule status`，只读检查 `memu-bridging-claude-code` 和 `memu-remember-claude-code`。如果安装时改过默认目录（`~/.memu/hosts/claude-code`），两条计划任务命令都要加上原来的 `--base-dir <目录>`。
 
-- 退出码为 0 表示 `absent`（未注册），无需再移除任务。
-- 退出码为 3 表示 `registered`（已注册），接着运行 `memu-claude-code schedule uninstall` 移除任务。命令确认 `absent` 后才删除生成的文件，保留 `bridge.log`。
-- 退出码为 2 表示无法检查。
-- 退出码为 1 时，查看 `reason` 和 `errors`。如果原因为 `running`，命令已停用后续触发，请等当前任务自然结束后重试。
+两条命令各输出一个 JSON 对象。`registrations` 列出任务状态、账户、动作和工作目录。
 
-完整步骤见 `memu-claude-code docs uninstall`。
+- 退出码 0 表示 `absent`（未注册），重复移除成功时也是如此。
+- `schedule status` 退出码 3 表示 `registered`（已注册），接着运行 `memu-claude-code schedule uninstall` 移除任务。命令核对归属，确认两个名称都未注册后才删除 `memu-bridge.ps1`、`bridge-prompt.txt` 和 `.schedule.claude-code.json`，保留 `bridge.log`。
+- 退出码 2 表示无法检查（`inspect_failed`）。
+- 退出码 1 表示 `unrecognized_action`、`running` 或 `remove_failed`。如果原因为 `running`，命令已停用后续触发，请等当前任务自然结束后重试。其他账户或 SYSTEM 名下的任务会保留。
+
+退出码为 1 或 2 时，停止操作并报告 `reason` 和 `errors`。保留命令行工具，不要手动处理计划任务文件。无法确认任务已移除时，命令会保留重试所需的文件。
+
+**其他平台**　在 macOS 上，依次运行 `memu-claude-code schedule status` 和 `memu-claude-code schedule uninstall` 清理旧计划任务，任一命令失败就停止。macOS 上的状态检查在 `absent` 和 `registered` 时都以 0 退出。若平台不支持自动清理或清理未完成，仍有任务依赖命令行工具时请保留它。
 
 ## 激活与验证 {#verify}
 

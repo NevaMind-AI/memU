@@ -18,14 +18,18 @@ The background-memory hook also runs on submit. Its detached worker uses admissi
 
 ## Legacy Windows tasks {#windows-schedules}
 
-Run `memu-claude-code schedule status` to check for legacy Claude Code tasks without changing them. Use the original `--base-dir <directory>` with both commands if you changed the default directory.
+Plain `memu-claude-code uninstall` leaves legacy schedules alone. Before removing the CLI, run `memu-claude-code schedule status` to check for `memu-bridging-claude-code` and `memu-remember-claude-code` without changing them. If you changed the default directory (`~/.memu/hosts/claude-code`), pass the original `--base-dir <directory>` to both schedule commands.
 
-- Exit 0 means `absent`. No tasks remain to remove.
-- Exit 3 means `registered`. Run `memu-claude-code schedule uninstall` to remove the tasks. It verifies `absent` before deleting the generated files and keeps `bridge.log`.
-- Exit 2 means inspection failed.
-- On exit 1, check `reason` and `errors`. If the reason is `running`, future triggers have been disabled. Wait for the task to finish and retry.
+Each command prints one JSON object. Check `registrations` for the task state, account, action and working directory.
 
-See `memu-claude-code docs uninstall` for the full procedure.
+- Exit 0 means `absent`, including after a repeat removal.
+- Exit 3 from `schedule status` means `registered`. Run `memu-claude-code schedule uninstall` to remove the tasks. It checks ownership and confirms both names are absent before deleting `memu-bridge.ps1`, `bridge-prompt.txt` and `.schedule.claude-code.json`. It keeps `bridge.log`.
+- Exit 2 means inspection failed (`inspect_failed`).
+- Exit 1 means `unrecognized_action`, `running` or `remove_failed`. For `running`, future triggers have been disabled. Wait for the current run to finish and retry. Tasks under another account or SYSTEM are left in place.
+
+On exit 1 or 2, stop and report `reason` and `errors`. Keep the CLI and leave scheduler files alone. The CLI preserves retry files if it cannot confirm removal.
+
+**Other platforms.** On macOS, run `memu-claude-code schedule status` followed by `memu-claude-code schedule uninstall` to clean up legacy schedules. Stop if either command fails. macOS status exits 0 for both `absent` and `registered`. Where automatic cleanup is unsupported or incomplete, keep the CLI while any registration needs it.
 
 ## Activate and verify {#verify}
 
