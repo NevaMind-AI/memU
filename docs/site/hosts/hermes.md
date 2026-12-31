@@ -21,6 +21,8 @@ In both modes, Hermes injects hook output only into the outgoing API payload cop
 
 The `on_session_end` shell hook starts a detached memory worker after a completed, non-failed, non-interrupted turn. A shared workspace lock and 30-minute cooldown gate processing. Worker session IDs are excluded from later callbacks and scans; background processing depends on working headless Hermes model access. This hook records memory rather than injecting retrieval context.
 
+When Hermes marks turns as withdrawn after `/undo` or `/rewind`, subsequent memory and skill jobs skip those turns. Compacted history remains eligible for extraction. Undoing a turn does not remove memories already saved by earlier jobs.
+
 ## Activate and verify {#verify}
 
 ```sh

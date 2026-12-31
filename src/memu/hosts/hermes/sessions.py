@@ -17,9 +17,8 @@ session row plays the role a session *file* plays elsewhere, and each message ro
 is serialized to one JSON record so :meth:`classify` still sees one record at a
 time.
 
-The line-count cursor stays sound: messages are append-only per session, and
-sessions are discovered most-recently-active first, so the scan's early stop at
-the first unchanged session cannot hide newer content.
+The line-count cursor counts physical rows, including turns that Hermes marks
+inactive after a rewind. Keep their positions without exposing their contents.
 """
 
 from __future__ import annotations
@@ -125,16 +124,24 @@ class HermesTranscriptSource(TranscriptSource):
     def read_records(self, path: Path) -> list[str]:
         """One session's message rows, in insertion order, as JSON lines."""
         with self._connect() as conn:
+            columns = {info[1] for info in conn.execute("PRAGMA table_info(messages)")}
+            rewound = "active = 0" if "active" in columns else "0"
+            if "compacted" in columns:
+                # Compaction also retires rows, but the original conversation is still valid.
+                rewound += " AND compacted = 0"
             rows = conn.execute(
-                f"SELECT {', '.join(_ROW_COLUMNS)} FROM messages WHERE session_id = ? ORDER BY id",  # noqa: S608
+                f"SELECT {rewound}, {', '.join(_ROW_COLUMNS)} FROM messages WHERE session_id = ? ORDER BY id",  # noqa: S608
                 (path.name,),
             ).fetchall()
+        # Filtering in WHERE would shift saved offsets past the user's replacement turn.
         return [
-            json.dumps(
+            "{}"
+            if is_rewound
+            else json.dumps(
                 {column: value for column, value in zip(_ROW_COLUMNS, row, strict=True) if value is not None},
                 ensure_ascii=False,
             )
-            for row in rows
+            for is_rewound, *row in rows
         ]
 
     def classify(self, record: str) -> RecordKind:
