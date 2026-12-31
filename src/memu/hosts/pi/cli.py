@@ -23,15 +23,13 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="pi",
-    package="memu.hosts.pi",
     task_name="memu-bridging-pi",
     source_factory=PiTranscriptSource,
     session_dir=SESSION_DIR,
     session_help="pi v3 JSONL session directory (one directory per encoded cwd)",
     instruction_path=AGENTS_MD,
     skills_dir=SKILLS_DIR,
-    schedule_backend="os",
-    schedule_command="pi -p {prompt}",
+    schedule_backend="hook",
     session_id_env="PI_SESSION_ID",
     hook=hooks.HookSpec(
         agent=hooks.HeadlessAgent(

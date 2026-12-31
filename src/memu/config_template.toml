@@ -71,6 +71,5 @@ recall_sync = true
 # roots = ["/path/to/session/directory"]
 
 [sources]
-# Empty URLs disable remote refresh.
-# docs = "https://memu.pro/sdk/docs"
+# An empty URL disables remote refresh.
 # templates = "https://memu.pro/sdk/instructions"

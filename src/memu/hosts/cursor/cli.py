@@ -24,7 +24,6 @@ def _register_extra(sub: Any) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="Cursor",
-    package="memu.hosts.cursor",
     task_name="memu-bridging-cursor",
     source_factory=CursorTranscriptSource,
     session_dir=SESSION_DIR,

@@ -23,7 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
-from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_message_envelope
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,9 @@ class CursorTranscriptSource(TranscriptSource):
         if composer_id is not None:
             return self._read_composer_records(composer_id)
         return super().read_records(path)
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_message_envelope(clean, track)
 
     def timestamp(self, record: str) -> str | None:
         try:

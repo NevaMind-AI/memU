@@ -32,7 +32,7 @@ service = MemoryService(
 
 `list_all_recall_files` 返回跨 track 的一页结果，沿 `next_cursor` 读取直到其为 `None`；`limit` 必须大于零。`progressive_retrieve` 拒绝空白查询，通过 Embedding 对文件片段和资源排序；文件列表由命中片段汇总得到。
 
-`commit_results` 接受准备好的 recall file（`name`、`track`、`description`、`content`）和资源（`path`、`description`）。注意输入关键字为单数 `resource`，输出键为复数 `resources`。Recall file 由用户 scope、track 和 name 共同确定身份。
+`commit_results` 接受准备好的 recall file（`name`、`track`、`description`、`content`）和资源（`path`、`description`）。注意输入关键字为单数 `resource`，输出键为复数 `resources`。同一用户作用域和 track 内，`name` 去除首尾空白后精确匹配；同一批次中同名条目以最后一项为准。
 
 ## 提交、检索和列举
 

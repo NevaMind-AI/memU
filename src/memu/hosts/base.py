@@ -14,10 +14,16 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
+
+from memu.hosts.bridging.dehydrate import extract_record_cwd, is_user_message_record
+
+TranscriptTrack = Literal["memory", "skill"]
 
 
 class RecordKind(Enum):
@@ -55,10 +61,21 @@ class TranscriptRead:
     records: list[str]
     start: int
     cursor: dict[str, object]
+    offset: int = 0
+    prior_records: tuple[str, ...] = ()
+    prior_compaction_summary: str | None = None
+
+    @property
+    def total_lines(self) -> int:
+        return self.offset + len(self.records)
+
+    @property
+    def new_start(self) -> int:
+        return max(0, self.start - self.offset)
 
     @property
     def changed(self) -> bool:
-        return len(self.records) > self.start
+        return self.total_lines > self.start
 
 
 class TranscriptSource(ABC):
@@ -85,6 +102,35 @@ class TranscriptSource(ABC):
         """Rewrite one kept record before it enters a prepared transcript."""
         return record
 
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        """Project a sanitized record onto the ``memory`` or ``skill`` track.
+
+        Defaults to keeping ``clean`` unchanged so custom sources stay compatible;
+        returning ``None`` omits a record that carries no signal for ``track``.
+        """
+        return clean
+
+    def compaction_summary(self, record: str) -> str | None:
+        """Return summary text when ``record`` is a compaction boundary, else ``None``.
+
+        Hosts that log a structural marker without inline summary text return ``""``
+        so callers can still recognize the compaction boundary.
+        """
+        del record
+        return None
+
+    def is_compaction_boundary(self, record: str) -> bool:
+        """True when ``record`` marks an upstream conversation compaction boundary."""
+        return self.compaction_summary(record) is not None
+
+    def is_turn_start(self, record: str) -> bool:
+        """True when ``record`` begins a user turn suitable as a split boundary."""
+        return self.classify(record) is RecordKind.MESSAGE and is_user_message_record(record)
+
+    def cwd(self, record: str) -> str | None:
+        """Extract workspace ``cwd`` metadata from a raw record when present."""
+        return extract_record_cwd(record)
+
     def exists(self) -> bool:
         """Whether the host has a session log here at all — the prepare gate.
 
@@ -107,9 +153,8 @@ class TranscriptSource(ABC):
         files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         return files
 
-    def read_records(self, path: Path) -> list[str]:
-        """Read a session in order, reporting an unreadable file as ``TranscriptReadError``."""
-        records: list[str] = []
+    def _iter_jsonl_records(self, path: Path) -> Iterator[str]:
+        """Stream one JSONL file record-by-record with incomplete-EOF tolerance."""
         try:
             with path.open("rb") as handle:
                 for chunk in handle:
@@ -125,20 +170,56 @@ class TranscriptSource(ABC):
                             # The writer may still be appending this record. Leave it out of the line cursor.
                             continue
                         if record:
-                            records.append(record)
+                            yield record
                     if not chunk.endswith(b"\n"):
                         # This read reached EOF. A later read might see only the appended suffix.
                         break
         except (OSError, UnicodeDecodeError) as exc:
             raise TranscriptReadError(path, exc) from exc
-        return records
+
+    def read_records(self, path: Path) -> list[str]:
+        """Read a session in order, reporting an unreadable file as ``TranscriptReadError``."""
+        return list(self._iter_jsonl_records(path))
+
+    def _read_incremental_stream(self, path: Path, start: int) -> TranscriptRead:
+        """Skip already-committed lines without holding huge history in memory."""
+        tail: list[str] = []
+        prior_ring: deque[str] = deque(maxlen=16)
+        last_compaction: str | None = None
+        total = 0
+        for record in self._iter_jsonl_records(path):
+            if total < start:
+                if (summary := self.compaction_summary(record)) is not None:
+                    last_compaction = summary
+                elif self.classify(record) is RecordKind.MESSAGE:
+                    if len(record) <= 65_536:
+                        prior_ring.append(record)
+                    elif projected := self.project_track(self.sanitize(path, record), "memory"):
+                        prior_ring.append(projected)
+            else:
+                tail.append(record)
+            total += 1
+        return TranscriptRead(
+            records=tail,
+            start=start,
+            cursor={"lines": total},
+            offset=start,
+            prior_records=tuple(prior_ring),
+            prior_compaction_summary=last_compaction,
+        )
 
     def read_incremental(self, path: Path, previous: dict[str, object] | None) -> TranscriptRead:
         """Read a session and interpret its cursor; append-only lines are the default."""
-        records = self.read_records(path)
         start = previous.get("lines", 0) if previous else 0
-        if not isinstance(start, int):
+        if not isinstance(start, int) or start < 0:
             start = 0
+        if (
+            start > 0
+            and type(self).read_records is TranscriptSource.read_records
+            and "read_records" not in self.__dict__
+        ):
+            return self._read_incremental_stream(path, start)
+        records = self.read_records(path)
         return TranscriptRead(records=records, start=start, cursor={"lines": len(records)})
 
     def timestamp(self, record: str) -> str | None:

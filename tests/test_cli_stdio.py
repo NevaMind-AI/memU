@@ -1,7 +1,7 @@
 """Both CLI entries force UTF-8 stdio before anything prints.
 
 Piped stdio on Windows falls back to the ANSI code page (gbk on zh-CN, cp1252
-on en-US), which cannot encode the packaged guides' ✅ or stored memory content
+on en-US), which cannot encode installer progress or stored memory content
 — and agents read every command through a pipe. These tests hand each entry the
 exact stream a Chinese-locale Windows pipe provides and expect UTF-8 bytes out;
 like the rest of the CLI tests, they never construct a MemoryService.
@@ -10,10 +10,13 @@ like the rest of the CLI tests, they never construct a MemoryService.
 from __future__ import annotations
 
 import io
+import json
 import sys
+from typing import Any
 
 import pytest
 
+from memu import cli
 from memu.cli import main
 from memu.hosts.claude_code.cli import SPEC
 from memu.hosts.host_cli import run
@@ -24,12 +27,15 @@ def _gbk_pipe() -> tuple[io.TextIOWrapper, io.BytesIO]:
     return io.TextIOWrapper(buffer, encoding="gbk"), buffer
 
 
-def test_host_docs_install_survives_gbk_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Without the entry-point reconfigure this is the field failure: the guide's
-    # first ✅ raises UnicodeEncodeError and the agent gets zero lines of it.
+def test_host_progress_survives_gbk_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def progress(spec, args):
+        print("✅")
+        return 0
+
+    monkeypatch.setattr("memu.hosts.host_cli._cmd_doctor", progress)
     stdout, buffer = _gbk_pipe()
     monkeypatch.setattr(sys, "stdout", stdout)
-    assert run(SPEC, ["docs", "install"]) == 0
+    assert run(SPEC, ["doctor"]) == 0
     stdout.flush()
     assert "✅" in buffer.getvalue().decode("utf-8")
 
@@ -45,6 +51,23 @@ def test_memu_entry_reconfigures_both_streams(monkeypatch: pytest.MonkeyPatch) -
     assert stderr.encoding == "utf-8"
     stderr.flush()
     assert "no such file" in err_buffer.getvalue().decode("utf-8")
+
+
+@pytest.mark.parametrize("encoding", ["gbk", "cp1252"])
+def test_memu_commit_reads_a_piped_payload_as_utf8(monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:
+    recall_files = [{"name": "偏好", "track": "memory", "content": "用户喜欢咖啡 ✅ café"}]
+    payload = json.dumps({"recall_files": recall_files}, ensure_ascii=False).encode("utf-8")
+    committed: list[Any] = []
+
+    class Backend:
+        async def commit_results(self, **kwargs: Any) -> dict[str, Any]:
+            committed.append(kwargs["recall_files"])
+            return {}
+
+    monkeypatch.setattr(cli, "_build_backend", lambda args: Backend())
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload), encoding=encoding))
+    assert main(["commit", "-"]) == 0
+    assert committed == [recall_files]
 
 
 def test_interrupt_during_host_error_reporting_exits_cleanly(monkeypatch, capsys):

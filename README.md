@@ -4,7 +4,7 @@
 
 # memU
 
-### Personal memory, stored as Wiki
+### Personal memory for AI agents.
 
 **Across Sessions. Across Agents. Across Devices.**
 
@@ -16,209 +16,89 @@
 
 <a href="https://trendshift.io/repositories/17374" target="_blank"><img src="https://trendshift.io/api/badge/repositories/17374" alt="NevaMind-AI%2FmemU | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
+[Get Started](https://docs.memu.pro/guide/getting-started.html) · [Documentation](https://docs.memu.pro/) · [中文文档](https://docs.memu.pro/zh/) · [memU Cloud](https://memu.so)
+
 </div>
 
 ---
 
-memU is a lightweight, agent-driven memory system that gives users a shared LLM wiki across sessions, agents, and devices. It automatically distills your own reusable skills from your agent history. Its core memory logic is only 500 lines — compact enough to inspect, understand, and adapt.
+## What is memU?
 
-## Documentation
+**memU is an open-source personal memory system that helps AI agents remember your preferences, accumulate knowledge, and learn from experience.**
 
-Read the guides in [English](docs/site/index.md) or [简体中文](docs/site/zh/index.md).
-They cover setup, host adapters, configuration, the service API, and troubleshooting.
-To browse the site locally:
+It organizes information from your conversations into an evolving wiki of memories and reusable skills. Agents connected to the same memory backend can draw on what you've learned across sessions, tools, and devices.
 
-```sh
-pnpm --dir docs install --frozen-lockfile
-pnpm --dir docs dev
-```
+Whether you're exploring a new subject, writing a novel, or building software, you can pick up where you left off.
 
-Requires Node.js 22.12+ and pnpm 11.15.1. Production build and preview commands are in the
-[documentation guide](docs/site/development/documentation.md).
+## Why memU?
 
-## Quick start
+| Feature | Description |
+| --- | --- |
+| 🧠 **Long-term Memory** | Retain personal preferences, experiences, knowledge, and decisions beyond individual conversations. |
+| 📚 **Memory as a Wiki** | Organize and refine knowledge over time as new information becomes available. |
+| 🛠️ **Skill Extraction** | Turn successful workflows and past experience into reusable Markdown skills. |
+| 🔄 **Cross-Agent Memory** | Share memories and skills across supported agents through a common backend. |
+| ⚡ **Agent-Driven Architecture** | Use your existing agent to curate memories, with an embedding-only local memory service. |
+| 🏠 **Flexible Storage** | Choose managed Cloud storage or your own SQLite or PostgreSQL database. |
 
-memU works with Codex, Claude Code, Cursor, OpenClaw, Hermes, WorkBuddy, and pi. See [Host adapters](#host-adapters-memory-for-desktop-coding-agents).
+## Use Cases
 
-**Cross-device · Free · Unlimited · [View online](https://memu.so)**
+- **Personal AI Assistants** — Remember your interests, routines, preferences, and ongoing plans.
+- **Learning & Research** — Build on previous discussions, connect related concepts, and keep track of open questions.
+- **Creative Writing** — Maintain character backgrounds, narrative decisions, and writing preferences across drafts.
+- **Software Engineering** — Carry architecture decisions, debugging experience, and development workflows across coding agents.
 
-Get your API key from [memu.so](https://memu.so), then send this message to your agent:
+## 🚀 Quick Start
 
-> Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md), follow its instructions to install and configure memU, API Key is memu_•••••••••(get Api Key from memu.so).
+Integrate memU with your preferred AI agent. Follow the [installation guide](https://docs.memu.pro/guide/getting-started.html) for agent-assisted or manual setup.
 
-## Agent support
+**Supported Agents**
 
-This matrix lists the currently tested memU integrations by operating system.
+[Codex](https://docs.memu.pro/hosts/codex.html) · [Claude Code](https://docs.memu.pro/hosts/claude-code.html) · [Cursor](https://docs.memu.pro/hosts/cursor.html) · [OpenClaw](https://docs.memu.pro/hosts/openclaw.html) · [Hermes](https://docs.memu.pro/hosts/hermes.html) · [WorkBuddy](https://docs.memu.pro/hosts/workbuddy.html) · [pi](https://docs.memu.pro/hosts/pi.html)
 
-- **Memorize** — capture useful session knowledge through a scheduled background task and turn it into reusable memory.
-- **Retrieve** — bring relevant memory into a future task.
-- **⚠️** — supported with an important limitation; see the user note.
+| Backend | Storage | Best for |
+| --- | --- | --- |
+| ☁️ **Cloud** | Managed by memU | Getting started quickly and sharing memories across devices |
+| 🏠 **Local** | SQLite or PostgreSQL | Managing your own storage and choosing a local or hosted embedding provider |
 
-### macOS
+## How It Works
 
-| Agent | Mode | Memorize | Retrieve | User note |
-| --- | --- | :---: | :---: | --- |
-| ChatGPT | ChatGPT(Work mode), codex and VS Code extension | ✅ | ✅ | |
-| ChatGPT | Chat | ❌ | ❌ | Chat mode is not currently supported. Please use Work mode. |
-| Claude Code | Desktop and CLI | ✅ | ✅ | If the selected model declines the setup steps, retry with **Opus** or another model. Sonnet 5 can occasionally do this. |
-| Claude | Chat and Cowork | ❌ | ❌ | |
-| Cursor | — | ✅ | ✅ | |
-| OpenClaw | — | ✅ | ✅ | Retrieve support has not yet been verified. |
-| Hermes Agent | — | ✅ | ✅ | |
-| WorkBuddy | — | ✅ | ✅ | |
+memU builds long-term memory around two complementary concepts: **Memory** and **Skill**.
 
-### Windows
+| | Memory | Skill |
+| --- | --- | --- |
+| **Purpose** | What to remember | How to do something |
+| **Personal** | Your dietary preferences | How to prepare your weekly meal plan |
+| **Writing** | Your preferred writing style | How to revise a draft in that style |
+| **Research** | Your research interests and findings | How to evaluate and organize sources |
+| **Engineering** | Your project's architecture decisions | How to perform a safe database migration |
 
-| Agent | Mode | Memorize | Retrieve | User note |
-| --- | --- | :---: | :---: | --- |
-| ChatGPT | ChatGPT(Work mode), codex and VS Code extension | ✅ | ✅ | |
-| ChatGPT | Chat | ❌ | ❌ | Chat mode is not currently supported. Please use Work mode. |
-| Claude Code | Desktop and CLI | ✅ | ✅ | If the selected model declines the setup steps, retry with **Opus** or another model. Sonnet 5 can occasionally do this. |
-| Claude | Chat and Cowork | ❌ | ❌ | |
-| Cursor | — | ✅ | ✅ | |
-| OpenClaw | — | ✅ | ✅ | |
-| Hermes Agent | — | ✅ | ⚠️ | Use a memU version with Windows `HERMES_HOME` support; older versions may retrieve from the wrong files. |
-| WorkBuddy | — | ✅ | ✅ | With Hy3, retrieval may fail. Retry with another model if this happens. |
+### Agent-driven Memory
 
-### Linux
+Your agent handles the reasoning. memU handles the memory infrastructure.
 
-| Agent | Mode | Memorize | Retrieve | User note |
-| --- | --- | :---: | :---: | --- |
-| Codex | VS Code extension | ❌ | ✅ | |
-| Claude Code | CLI | ✅ | ✅ | |
-| OpenClaw | 4.23 / 7.1 | ✅ | ✅ | |
+- **Memorize** — Your agent reviews recent conversations and organizes relevant information into memories and skills.
+- **Retrieve** — memU finds relevant memories and skills for your agent to use in future interactions.
+- **Refine** — Your agent can update existing knowledge as preferences, decisions, and experience evolve.
 
-Support status reflects the current release and may change as host integrations evolve.
-
-## How it works
+The local `MemoryService` handles storage, embeddings, and retrieval without requiring a separate chat model for generation.
 
 ![memU memory system architecture](assets/structure-v2.png)
 
-## Automatic skill extraction
+[Memorization](https://docs.memu.pro/hosts/memorize.html) · [Retrieval](https://docs.memu.pro/hosts/retrieval.html) · [Configuration](https://docs.memu.pro/reference/configuration.html)
 
-Once the scheduled bridging task is installed, memU can turn useful agent history into reusable Markdown skills automatically.
+## For Developers
 
-![How memU turns agent history into reusable skills](assets/skill-extraction.png)
-
-1. **Capture new sessions.** The host adapter reads new session history, including messages and tool calls.
-2. **Prepare self-evolve jobs.** `prepare` slices each session into a self-contained job with the paths and context the agent needs.
-3. **Let the agent decide.** The agent reads related existing skills, then chooses to do nothing, patch an existing skill, or create a new one.
-4. **Write readable skill Markdown.** Each skill has a name, description, and reusable workflow, including useful branches, edge cases, and pitfalls.
-5. **Commit and index.** `commit` submits changed skill files through `commit_results`; memU embeds the skill name and description and stores it under the `skill` track.
-6. **Retrieve it later.** On a similar future task, memU returns the relevant skill so any connected agent can use the learned workflow.
-
-The judgment and synthesis stay inside the agent. `MemoryService` makes no LLM or chat calls; it stores, embeds, and retrieves the skill Markdown the agent prepared.
-
-## Self-hosted
-
-**Private · Single-device · Embedding key required**
-
-To run memU locally with your own storage and embedding provider, send this message to your agent:
-
-> Read [https://raw.githubusercontent.com/NevaMind-AI/MemU/main/SKILL.md](https://raw.githubusercontent.com/NevaMind-AI/MemU/main/SKILL.md) and follow it to install memU.
-
-## Upgrading from Cola or generic
-
-The Cola and generic adapters, including `memu-cola` and `memu-agent`, have been
-removed. **Before upgrading**, use the previous installation to print the guide
-for each integration you installed:
-
-```sh
-memu-cola docs uninstall
-memu-agent docs uninstall
-```
-
-Follow the applicable guide to disable and remove that integration's scheduled
-tasks and managed retrieval instructions/skills. Verify ownership before deleting
-files or scheduler entries, and preserve user-edited or unrelated content. Keep
-the shared memory store, `~/.memu/config.env`, and tooling needed by other hosts.
-Upgrading the package does not clean up integrations; leftover tasks and retrieval
-instructions will call commands that no longer exist. If already upgraded, restore
-your previous package version to complete cleanup first.
-
-## Uninstall
-
-To uninstall memU, send this message to your agent:
-
-> Read [https://memu.pro/SKILL.md](https://memu.pro/SKILL.md) and follow its instructions to uninstall memU.
-
-By default, uninstalling removes the host integration and tooling while keeping your memory store and `~/.memu/config.env`, so a later reinstall can resume where you left off. Memory is erased only when you explicitly ask for it.
-
-## Host adapters: memory for desktop coding agents
-
-memU runs as a sidecar to a desktop agent, one binary per host. Each binds two seams:
-
-- **record** — a scheduled bridging task slices new session logs into self-contained job files; the agent itself distills them into memory/skill Markdown; `commit` submits whatever the agent left on disk back through `commit_results`.
-- **inject** — a standing instruction in the host's instruction file tells the agent to run `<binary> retrieve` (→ `progressive_retrieve`) before answering.
-
-| Host | Binary | Session log it mines | Instruction file it patches |
-| --- | --- | --- | --- |
-| Codex | `memu-codex` | `~/.codex/sessions/**/*.jsonl` | `~/.codex/AGENTS.md` |
-| Claude Code | `memu-claude-code` | `~/.claude/projects/<project>/<session>.jsonl` | `~/.claude/CLAUDE.md` |
-| Cursor (Agent/CLI) | `memu-cursor` | `~/.cursor/projects/<project>/agent-transcripts/**.jsonl` | `./AGENTS.md` (per project) |
-| OpenClaw | `memu-openclaw` | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (SQLite, read-only) + legacy `<agentId>/sessions/*.jsonl` | `~/.openclaw/workspace/AGENTS.md` |
-| Hermes Agent | `memu-hermes` | `~/.hermes/state.db` (SQLite, read-only) | `~/.hermes/SOUL.md` |
-| WorkBuddy | `memu-workbuddy` | `~/.workbuddy/projects/<project>/<session>.jsonl` | `~/.workbuddy/SOUL.md` |
-| pi | `memu-pi` | `~/.pi/agent/sessions/<encoded-cwd>/<session>.jsonl` | `~/.pi/agent/AGENTS.md` |
-
-Hosts not listed above are currently unsupported for new installations.
-
-All hosts share one configured memory backend via `~/.memu/config.env` — local
-or MemU Cloud. What one host's sessions taught memU, another host retrieves.
-
-Installation is the one-message setup in [Quick start](#quick-start) or [Self-hosted](#self-hosted). [SKILL.md](SKILL.md) is the routing skill it hands your agent: identify your supported host, install the package, print that host's packaged install guide (`<binary> docs install`), and follow it — configure the memory backend, register the scheduled bridging task, patch the instruction file, each step behind a verify gate — then report which seams (memorization / retrieval) are now active.
-
-Afterwards `<binary> doctor` proves the whole loop resolves: config, selected
-mode, and a live retrieval.
-
-Adding another host means implementing one `TranscriptSource` (where its session logs live, how its records are shaped) plus a `HostSpec`-sized CLI — the pipeline, verbs, and instruction text are shared.
-
-## Developer integration
-
-Use `memu memorize` to turn application-owned conversations into memory and skills.
-
-## CLI
-
-With memU Cloud, sign in at [memu.so](https://memu.so) to view your memory files. With a local installation, memory lives in the shared store configured by `MEMU_DB` in `~/.memu/config.env` — typically `~/.memu/memu.sqlite3` for local SQLite, or a Postgres DSN.
-
-Once installed, your agent retrieves relevant memory automatically before answering.
-To retrieve manually, run the adapter for your host:
-
-```bash
-memu-codex retrieve "What should I remember about this project?"
-# or: memu-claude-code / memu-cursor / memu-openclaw / memu-hermes / memu-workbuddy / memu-pi
-```
-
-For pi installation, extension activation, background memory behavior, and the compact
-retrieval output, see [Host adapters](docs/site/hosts/index.md).
-
-Install or invoke the CLI directly:
-
-```bash
-uv tool install memu-cli     # isolated CLI install; uv manages Python
-npx memu-cli --help          # CLI via npm launcher (engine: PyPI package memu-cli)
-uvx --from memu-cli memu     # CLI via uv, no install
-```
-
-## Configuration
-
-Values resolve in order: process env → `~/.memu/config.toml` → default. Host adapters
-share the configured Local or Cloud backend. See [Configuration](docs/site/reference/configuration.md)
-for backend selection, environment variables, embedding settings, and storage options.
-Run `<binary> doctor` to verify the connection.
-
-For direct Python integration, see [MemoryService](docs/site/reference/service.md).
+- **Host Integrations** — Connect AI agents through [host adapters](https://docs.memu.pro/hosts/).
+- **CLI** — Build custom memorization workflows with `memu memorize`.
+- **Python API** — Integrate [MemoryService](https://docs.memu.pro/reference/service.html) into your own applications.
 
 ## Community contributions
 
-Explore the community tasks ([English](docs/community/tasks.en.md) / [简体中文](docs/community/tasks.md)) and claim a task in
-[issue #790](https://github.com/NevaMind-AI/memU/issues/790). Each task has a stable
-link, a difficulty rating, and acceptance criteria. See [CONTRIBUTING.md](CONTRIBUTING.md)
-for development and PR guidelines.
+Explore [community tasks](docs/community/tasks.en.md) ([简体中文](docs/community/tasks.md)) and claim one in [issue #790](https://github.com/NevaMind-AI/memU/issues/790). See [CONTRIBUTING.md](CONTRIBUTING.md) for development and PR guidelines.
 
 ## License
 
-Apache-2.0
-
+[Apache-2.0](LICENSE.txt)
 
 <sub>Partnership Community: <a href="https://linux.do">LINUX DO</a></sub>

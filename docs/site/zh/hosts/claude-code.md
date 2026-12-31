@@ -25,4 +25,4 @@ memu-claude-code retrieve "已保存的主题"
 
 开启新 Claude 会话，发送相关消息，再检查 `~/.memu/hosts/claude-code/log/hooks/retrieve/`（或自定义 base 目录）。核对状态、`additional_context`、预算和省略数量。本地 settings 回读只能证明注册；观察上下文投递才能验证宿主执行。模型请求认证验证与安装成功分别检查。
 
-配置见[配置参考](../reference/configuration.md)，安装细节通过 `memu-claude-code docs install` 查看。
+配置见[配置参考](../reference/configuration.md)，安装细节通过 `memu-claude-code install --help` 查看。

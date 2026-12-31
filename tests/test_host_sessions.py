@@ -624,6 +624,43 @@ def test_claude_code_prepare_sanitizes_output_without_changing_cursor(tmp_path: 
     }
 
 
+@pytest.mark.parametrize("has_followup", [False, True])
+def test_claude_code_prepare_skips_compaction_summary(tmp_path: pathlib.Path, has_followup: bool) -> None:
+    session = tmp_path / "session.jsonl"
+    manifest = tmp_path / "manifest.json"
+    pending = tmp_path / "pending.json"
+    out_dir = tmp_path / "out"
+    followup: dict[str, object] = {
+        "type": "user",
+        "message": {"role": "user", "content": "Use PostgreSQL for Orion instead."},
+    }
+    records: list[dict[str, object]] = [
+        {"type": "user", "message": {"role": "user", "content": "Use SQLite for Orion."}},
+        {"type": "system", "subtype": "compact_boundary"},
+        {
+            "type": "user",
+            "isCompactSummary": True,
+            "isVisibleInTranscriptOnly": True,
+            "message": {"role": "user", "content": "Summary of the previous conversation."},
+        },
+    ]
+    if has_followup:
+        records.append(followup)
+    session.write_text("\n".join(_line(record) for record in records) + "\n", encoding="utf-8")
+    manifest.write_text(json.dumps({session.name: {"lines": 1}}), encoding="utf-8")
+
+    prepared = prepare_transcripts(ClaudeCodeTranscriptSource(tmp_path), out_dir, manifest, 10, pending)
+
+    assert prepared == int(has_followup)
+    assert json.loads(pending.read_text(encoding="utf-8"))[session.name]["lines"] == len(records)
+    if has_followup:
+        for name in ("1.jsonl", "1_full.jsonl"):
+            lines = (out_dir / name).read_text(encoding="utf-8").splitlines()
+            assert [json.loads(line) for line in lines] == [followup]
+    else:
+        assert not list(out_dir.glob("*.jsonl"))
+
+
 # ── Cursor ─────────────────────────────────────────────────────────────────────
 
 

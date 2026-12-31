@@ -1,6 +1,6 @@
 [project]
 name = "memu-cli"
-version = "3.0.0-beta.0"
+version = "0.11.0b5.dev0"
 authors = [
     {name = "MemU Team", email = "contact@nevamind.ai"},
 ]
@@ -163,7 +163,7 @@ branch = true
 source = ["memu"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", ".github/scripts"]
 log_cli = true
 log_cli_level = "INFO"
 asyncio_mode = "auto"

@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import ClassVar
 
 from memu.env import env_declared
-from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource
+from memu.hosts.base import RecordKind, TranscriptReadError, TranscriptSource, TranscriptTrack
+from memu.hosts.bridging.dehydrate import project_message_envelope
 from memu.hosts.claude_records import classify_claude_record
 
 _AUDIT_DIR = "local-agent-mode-sessions"
@@ -161,6 +162,9 @@ class CoworkTranscriptSource(TranscriptSource):
 
     def classify(self, record: str) -> RecordKind:
         return classify_claude_record(record)
+
+    def project_track(self, clean: str, track: TranscriptTrack) -> str | None:
+        return project_message_envelope(clean, track)
 
     @staticmethod
     def _normalize(raw: str) -> str | None:

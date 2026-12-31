@@ -20,8 +20,6 @@ Usage:
     memu-codex verify-resources      # filter the touched-file log (run by a job)
     memu-codex commit                # submit what the agent produced back to memU
     memu-codex doctor                # check backend, standalone CLI and hook definitions
-    memu-codex docs install          # print the agent-facing install guide
-    memu-codex docs uninstall        # print the agent-facing removal guide
 """
 
 from __future__ import annotations
@@ -85,7 +83,6 @@ def _register_extra(sub: object) -> None:
 SPEC = HostSpec(
     host=HOST,
     display="Codex",
-    package="memu.hosts.codex",
     task_name="memu-bridging-codex",
     former_task_names=("memu-remember", "memu-bridging"),
     source_factory=CodexTranscriptSource,

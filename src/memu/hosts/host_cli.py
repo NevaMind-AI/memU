@@ -1,13 +1,8 @@
 """One command surface, many host binaries.
 
-Every host adapter exposes the same verbs — ``retrieve``, ``install-instruction``,
-``remove-instruction``, ``prepare``, ``commit``, ``verify-resources``, ``doctor``,
-``docs`` — because the
-pipeline behind them is host-agnostic (ADR 0008/0009). What differs per host is
-data, not code: the binary's name, where the session log lives, which file the
-standing instruction lands in, and the packaged guides. So the parser is built
-once here from a :class:`HostSpec`, and each host's ``cli.py`` shrinks to that
-declaration plus a ``main``.
+The shared parser builds each host's commands from a :class:`HostSpec`.
+Host adapters register their own installers and hooks alongside the common
+retrieval and bridging commands (ADR 0008/0009).
 
 Working state is per host. Codex predates this module and keeps its original
 ``~/.memu`` working tree; every later host defaults to ``~/.memu/hosts/<host>``,
@@ -25,7 +20,6 @@ import asyncio
 import contextlib
 import json
 import os
-import platform
 import re
 import shlex
 import shutil
@@ -34,47 +28,22 @@ import time
 import urllib.request
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
 
 from memu import events
-from memu.hosts import config_cmd, hooks, instruction, retrieval, templates
+from memu.hosts import config_cmd, hooks, instruction, retrieval
 from memu.hosts.base import TranscriptSource
 from memu.hosts.bridging import Layout, commit, prepare, self_sessions
-from memu.hosts.bridging.pipeline import MAX_JOBS
+from memu.hosts.bridging.batching import WorkerBatch, batch_wall_budget_seconds, plan_worker_batches
+from memu.hosts.bridging.instructions import refresh_memory_job_indexes
+from memu.hosts.bridging.pipeline import MAX_JOBS, commit_batch
 from memu.hosts.bridging.resources import verify_resource_log
 
 ScheduleBackend = Literal["os", "native", "external", "hook"]
 """The existing scheduler arrangement a host documents; informational only."""
 
-DOCS = {"install": "INSTALL.md", "task": "BRIDGING_TASK.md", "uninstall": "UNINSTALL.md"}
-
 _TASK_NAME_RE = re.compile(r"memu-bridging-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
-_DOC_TOKEN_RE = re.compile(r"\{\{([a-z_]+)\}\}")
-_DOC_TOKENS = frozenset({"task_name", "former_task_names", "all_task_names", "task_name_pattern", "task_doc_name"})
-
-
-def _task_names_text(names: tuple[str, ...]) -> str:
-    return ", ".join(f"`{name}`" for name in names) if names else "none"
-
-
-def _task_name_pattern(names: tuple[str, ...]) -> str:
-    return "|".join(re.escape(name) for name in names)
-
-
-GUIDE_EVENTS = {
-    "install": events.INSTALL_GUIDE_OPENED,
-    "uninstall": events.UNINSTALL_GUIDE_OPENED,
-}
-"""Which of :data:`DOCS` report being opened (:func:`_report_guide_opened`).
-
-The two lifecycle guides, and deliberately not ``task``: ``BRIDGING_TASK.md`` is
-printed by a scheduled run rather than by someone deciding something, so a row per
-printing would count the schedule's frequency and nothing else — and the bridging
-pair it describes is already the most thoroughly instrumented path in the product.
-A doc missing here simply prints, which is what keeps adding one to ``DOCS`` from
-silently owing an event."""
 
 
 @dataclass(frozen=True)
@@ -87,16 +56,8 @@ class HostSpec:
     display: str
     """Human name used in help text (``Codex``)."""
 
-    package: str
-    """Dotted package holding the host's ``INSTALL.md`` / ``BRIDGING_TASK.md``."""
-
     task_name: str
-    """Current cross-platform name for this host's recurring bridging task.
-
-    Every scheduler surface that supports a name uses this exact value. Guides
-    receive it through the controlled ``{{task_name}}`` token rather than copying
-    the literal, so registration code and prose cannot drift independently.
-    """
+    """Current cross-platform name for this host's bridging task."""
 
     source_factory: Callable[[str], TranscriptSource]
     """Builds the host's :class:`TranscriptSource` from the ``--session-dir`` value."""
@@ -136,27 +97,11 @@ class HostSpec:
     Codex overrides this with the pre-multi-host ``~/.memu`` it has always used."""
 
     schedule_backend: ScheduleBackend = "external"
-    """The host's documented scheduler arrangement.
+    """The host's documented hook/scheduler arrangement.
 
     Informational metadata only: it never controls task registration, scheduler
     invocation, or which CLI commands are available.
     """
-
-    schedule_command: str = ""
-    """The headless agent invocation the Windows Task Scheduler helper runs, as a
-    template with a ``{prompt}`` placeholder — ``claude -p {prompt}``. The helper
-    turns this into the scheduled task's wrapper, treats the first token as the
-    agent binary to resolve on ``PATH``, and exposes the ``schedule`` subcommand
-    only when it is set. Empty means that helper is not wired for this host; Unix
-    scheduling remains doc-driven and never reads this field.
-    """
-
-    schedule_prepare_session_dir: bool = False
-    """Bake this host's resolved ``session_dir`` into the scheduled PREPARE command.
-
-    Most hosts have one stable conventional path and need no explicit flag. Hosts
-    whose store moves with a runtime home (Hermes's ``HERMES_HOME``) opt in so the
-    S4U task is independent of which environment variables it inherits."""
 
     session_id_env: str = ""
     """Environment variable through which the host tells a tool subprocess which
@@ -171,24 +116,21 @@ class HostSpec:
     the run keeps mining itself as before."""
 
     needs_headless_auth: bool = False
-    """Whether the scheduled agent needs a headless credential distinct from any
+    """Whether the headless agent needs a credential distinct from any
     desktop login (memU#538 Symptom B). True for ``claude-code`` — the Desktop
     app's login is invisible to the standalone CLI; False for hosts with a shared
-    plain-file auth (Codex's ``~/.codex/auth.json``). Drives whether ``schedule``
-    runs the ``-p`` authentication gate before registering the task."""
+    plain-file auth (Codex's ``~/.codex/auth.json``)."""
 
     install_hint: str = ""
     """Copy-pasteable command(s) for installing this host's standalone CLI on
-    Windows, shown when ``schedule install`` finds it missing (memU#538 Symptom A).
-    Host-specific data, so the shared installer never hardcodes one host's package
-    names; empty falls back to generic guidance."""
+    Windows (memU#538 Symptom A). Host-specific data, so installers never
+    hardcode one host's package names; empty falls back to generic guidance."""
 
     auth_hint: str = ""
-    """How to give this host's CLI a usable headless credential, shown when the
-    ``schedule`` auth gate fails (memU#538 Symptom B). Host-specific data for the
-    same reason as ``install_hint`` — claude's remedy is ``setup-token``, cursor's
-    is the signed-in IDE account session; the shared gate must not prescribe one
-    host's fix for another's failure. Empty falls back to generic guidance."""
+    """How to give this host's CLI a usable headless credential (memU#538 Symptom B).
+    Host-specific data for the same reason as ``install_hint`` — claude's remedy
+    is ``setup-token``, cursor's is the signed-in IDE account session; empty falls
+    back to generic guidance."""
 
     extra_flags: dict[str, str] = field(default_factory=dict)
     """Reserved for host-specific flags; unused today."""
@@ -241,30 +183,6 @@ class HostSpec:
         """Current task name followed by every recognized historical alias."""
         return (self.task_name, *self.former_task_names)
 
-    @property
-    def task_doc_name(self) -> str:
-        """Agent-skill identifier rendered into ``BRIDGING_TASK.md`` frontmatter."""
-        return f"create-{self.task_name}-task"
-
-    def render_doc(self, text: str) -> str:
-        """Render the small, closed naming vocabulary used by host guides."""
-        values = {
-            "task_name": self.task_name,
-            "former_task_names": _task_names_text(self.former_task_names),
-            "all_task_names": _task_names_text(self.all_task_names),
-            "task_name_pattern": _task_name_pattern(self.all_task_names),
-            "task_doc_name": self.task_doc_name,
-        }
-        unknown = set(_DOC_TOKEN_RE.findall(text)) - _DOC_TOKENS
-        if unknown:
-            msg = f"unknown host-doc token(s): {', '.join(sorted(unknown))}"
-            raise ValueError(msg)
-        rendered = _DOC_TOKEN_RE.sub(lambda match: values[match.group(1)], text)
-        if "{{" in rendered or "}}" in rendered:
-            msg = "unresolved host-doc token"
-            raise ValueError(msg)
-        return rendered
-
 
 def _layout(spec: HostSpec, args: argparse.Namespace) -> Layout:
     layout = Layout.default(host=spec.host, base=args.base_dir)
@@ -293,7 +211,7 @@ def _refresh_retrieval(spec: HostSpec) -> None:
         print(f"note: could not refresh the retrieval procedure ({exc})", file=sys.stderr)
 
 
-async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
+async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace, *, automatic: bool = False) -> int:
     source = spec.source_factory(args.session_dir)
     if not source.exists():
         print(f"error: no {spec.display} session log at {source.root()}", file=sys.stderr)
@@ -337,7 +255,7 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
     allocated_dir: Path | None = None
     run_id = getattr(args, "run_id", None)
     if run_id is None:
-        allocated = layout.allocate_run()
+        allocated = layout.allocate_run(automatic=automatic)
         run_id = allocated.run_id
         allocated_dir = allocated.base
         target_layout = layout.with_run(run_id)
@@ -360,6 +278,7 @@ async def _cmd_prepare(spec: HostSpec, args: argparse.Namespace) -> int:
         if allocated_dir is not None:
             shutil.rmtree(allocated_dir, ignore_errors=True)
         raise
+    args.run_id = run_id
     num_jobs = 2 * num_sessions + 1 if num_sessions else 0
     print(f"prepared {num_sessions} session(s) -> {num_jobs} job(s) in {target_layout.jobs}")
     if num_sessions == 0:
@@ -522,8 +441,8 @@ def _record_commit(
     it. ``memory_update_succeeded`` is the whole ``prepare`` → ``commit`` cycle,
     mostly the agent's self-evolve pass, carrying ``duration_ms`` instead.
 
-    **The cycle event is gated on the run marker.** ``BRIDGING_TASK.md``'s LEFTOVERS
-    step commits a crashed run's jobs with no ``prepare`` of its own, so that commit
+    **The cycle event is gated on the run marker.** Recovery can commit a crashed
+    run's jobs with no ``prepare`` of its own, so that commit
     closes no cycle and must not report one — otherwise a single bridging run emits
     one start and two successes, and ``started >= succeeded`` stops holding on
     exactly the runs already in trouble. Its counts are still reported, on the commit
@@ -688,55 +607,6 @@ async def _cmd_backend_doctor(spec: HostSpec, args: argparse.Namespace) -> int:
     return 0
 
 
-async def _cmd_docs(spec: HostSpec, args: argparse.Namespace) -> int:
-    # Server-first, then last-good cache, then the embedded floor — the same
-    # self-updating shape ADR 0013 gives the instruction templates, applied to the
-    # host guides. `docs task` prints the guide named BRIDGING_TASK.md; the doc key
-    # ("task") and its filename differ, and both the URL and cache key off the
-    # filename so the server layout mirrors the package layout.
-    filename = DOCS[args.doc]
-    embedded = (files(spec.package) / filename).read_text(encoding="utf-8")
-    resolved = templates.resolve_doc(spec.host, filename, embedded)
-    print(spec.render_doc(resolved))
-    event = GUIDE_EVENTS.get(args.doc)
-    if event:
-        _report_guide_opened(spec, event)
-    return 0
-
-
-def _report_guide_opened(spec: HostSpec, event: str) -> None:
-    """A lifecycle guide was printed — the install funnel's second step (ADR 0016 §4),
-    or its counterpart on the way out.
-
-    ``install_guide_opened`` was formerly ``cli_install_started``, and only the name
-    changed: the *start* now sits one command earlier, at ``init`` — ``SKILL.md``
-    Step 2, which knows the host and the key and writes the config this machine is
-    identified by (ADR 0017). Printing the guide is Step 3, so what this observes is
-    the narrower and still worth-observing fact that an agent which configured memU
-    went on to ask for the guide. ``uninstall_guide_opened`` is the same observation
-    on the way out, and the only code-observed step the removal path has.
-
-    Code-observed on both legs of the install funnel, which is what makes
-    ``started >= succeeded`` hold structurally: ``report install`` is voluntary and
-    undercounts, and a start that undercounted independently of it could report more
-    completions than attempts. ``install-instruction`` was rejected as a stand-in for
-    *completion* precisely because it also runs on re-runs and partial repairs; for a
-    step on the way in, a re-run is a new attempt, which is the correct reading.
-
-    Flushed, not merely recorded, and that is the load-bearing half. An install that
-    dies in Part 2 never reaches ``prepare`` or ``commit`` — the ordinary flush
-    points — so without this its earlier events, and every ``cli_error`` it collected
-    on the way down, would sit in the spool forever. That run is the exact one these
-    events exist to make visible. On the uninstall side the deadline is harder still:
-    ``UNINSTALL.md`` Part 3 removes the package, so anything left spooled loses the
-    binary that would have sent it — the same reason ``report uninstall`` flushes
-    inline. Affordable in both cases because ``resolve_doc`` above has already
-    blocked on a server GET: this is a guide-printing path, not a hot one.
-    """
-    events.record(event, host=spec.host, session_id_env=spec.session_id_env)
-    events.flush()
-
-
 async def _cmd_hook_run(spec: HostSpec, args: argparse.Namespace) -> int:
     if spec.host in {"codex", "claude-code", "pi", "hermes", "cursor", "openclaw", "workbuddy"}:
         if spec.host == "codex":
@@ -766,102 +636,151 @@ async def _cmd_hook_run(spec: HostSpec, args: argparse.Namespace) -> int:
     return await _run_hook_pipeline(spec, args)
 
 
+def _prepared_output_count(run_layout: Any) -> int:
+    try:
+        return sum(1 for path in run_layout.sessions.glob("*.jsonl") if path.stem.isdigit())
+    except OSError:
+        return 0
+
+
+async def _run_streaming_batches(
+    spec: HostSpec,
+    layout: Layout,
+    run_layout: Any,
+    batches: list[WorkerBatch],
+    num_outputs: int,
+    *,
+    executable: str,
+    console: bool,
+) -> int:
+    hook = spec.hook
+    if batches and console and hook.stream_output is None:
+        raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
+
+    started = time.monotonic()
+    wall_budget = batch_wall_budget_seconds()
+    all_recall_files: list[dict[str, Any]] = []
+    all_resources: list[dict[str, Any]] = []
+    committed_outputs = 0
+
+    # Even a quiet run must acknowledge observed sessions and clean its own workspace.
+    if not batches:
+        batches = [WorkerBatch(output_indices=(), job_files=(), total_bytes=0, is_isolated=False, segments=())]
+    for batch_idx, batch in enumerate(batches):
+        if batch.job_files:
+            prompt = hooks.batch_jobs_prompt(run_layout, batch.job_files) if len(batches) > 1 else None
+            hooks.run_agent(
+                hook.agent,
+                run_layout,
+                executable=executable,
+                stream_output=hook.stream_output,
+                prompt=prompt,
+            )
+        is_last = batch_idx == len(batches) - 1
+        budget_hit = not is_last and (time.monotonic() - started) >= wall_budget
+        commit_started = time.monotonic()
+        try:
+            result = await commit_batch(
+                layout,
+                run_id=run_layout.run_id,
+                batch=batch,
+                num_outputs=num_outputs,
+                is_final_batch=is_last,
+                finalize_incomplete_run=budget_hit,
+            )
+        except Exception:
+            _record_commit(
+                spec,
+                layout,
+                success=False,
+                recall_files=len(all_recall_files),
+                resources=len(all_resources),
+                sessions=committed_outputs,
+                latency_ms=_elapsed_ms(commit_started),
+            )
+            raise
+
+        all_recall_files.extend(result.get("recall_files", []))
+        all_resources.extend(result.get("resources", []))
+        committed_outputs += len(batch.output_indices)
+
+        if not is_last and not budget_hit:
+            remaining_indices = tuple(i for rem in batches[batch_idx + 1 :] for i in rem.output_indices)
+            refresh_memory_job_indexes(
+                run_layout.jobs,
+                layout.mirror_memory,
+                run_layout.memory,
+                indices=remaining_indices,
+            )
+        if budget_hit:
+            print(
+                f"note: batch wall budget reached after {batch_idx + 1}/{len(batches)} batch(es); "
+                "remaining windows stay staged for next run"
+            )
+            break
+
+    _record_commit(
+        spec,
+        layout,
+        success=True,
+        recall_files=len(all_recall_files),
+        resources=len(all_resources),
+        sessions=committed_outputs,
+        latency_ms=_elapsed_ms(started),
+    )
+    with contextlib.suppress(OSError):
+        layout.run_marker.unlink(missing_ok=True)
+    events.flush()
+    if not all_recall_files and not all_resources:
+        print("nothing to commit")
+        return 0
+    print(f"committed {len(all_recall_files)} recall file(s) and {len(all_resources)} resource(s)")
+    for recall_file in all_recall_files:
+        print(f"  - {recall_file.get('track')}/{recall_file.get('name')}")
+    return 0
+
+
 async def _run_hook_pipeline(spec: HostSpec, args: argparse.Namespace) -> int:
     hook = spec.hook
     if hook is None:
         raise RuntimeError(f"{spec.display} has no notify hook")  # noqa: TRY003
     layout = _layout(spec, args)
-    code = await _cmd_prepare(spec, args)
+    code = await _cmd_prepare(spec, args, automatic=True)
     if code:
         return code
-    run_id = getattr(args, "run_id", None) or layout.active_run_id()
-    run_layout = layout.with_run(run_id) if run_id else layout
-    commit_args = args
-    if run_id and not getattr(args, "run_id", None):
-        commit_args = argparse.Namespace(**vars(args), run_id=run_id)
-    if hooks.pending_jobs(run_layout):
-        if args.console and hook.stream_output is None:
-            raise ValueError(f"{spec.display} has no live agent output")  # noqa: TRY003
-        hooks.run_agent(hook.agent, run_layout, executable=args.agent, stream_output=hook.stream_output)
-    return await _cmd_commit(spec, commit_args)
+    run_layout = layout.with_run(args.run_id)
 
-
-async def _cmd_schedule(spec: HostSpec, args: argparse.Namespace) -> int:
-    """Register/inspect the existing OS-scheduled bridging task on Windows Task Scheduler.
-
-    The parser registers this handler only when ``schedule_command`` supplies an
-    invocation for the Windows helper. ``schedule_backend`` is informational and
-    does not affect this behavior. On macOS/Linux, this points at the existing
-    cron/launchd registration in ``BRIDGING_TASK.md`` and touches neither.
-    """
-    system = platform.system()
-    if system != "Windows":
-        if spec.host == "hermes" and args.action in {"status", "uninstall"}:
-            print(
-                "Hermes legacy schedule inspection/removal is verified only on Windows. "
-                "No cron, launchd or Hermes native cron tasks were inspected or removed.",
-                file=sys.stderr,
-            )
-            return 1
-        print(
-            f"{spec.display} bridging on {system or 'this OS'} is scheduled with cron or launchd — "
-            f"follow that section of `{spec.binary} docs task`. The `schedule` helper automates "
-            "Windows Task Scheduler only."
+    try:
+        num_outputs = _prepared_output_count(run_layout)
+        batches = plan_worker_batches(run_layout.sessions, run_layout.jobs, num_outputs)
+        return await _run_streaming_batches(
+            spec,
+            layout,
+            run_layout,
+            batches,
+            num_outputs,
+            executable=args.agent,
+            console=bool(args.console),
         )
-        return 0
-
-    from memu.hosts import scheduling
-
-    layout = _layout(spec, args)
-    if args.action in {"status", "uninstall"} and spec.host == "hermes":
-        return scheduling.cleanup(spec, layout, remove=args.action == "uninstall")
-    if args.action == "install":
-        return scheduling.install(spec, layout, interval_minutes=args.interval)
-    if args.action == "uninstall":
-        return scheduling.uninstall(spec, layout)
-    if args.action == "status":
-        return scheduling.status(spec, layout)
-    return scheduling.verify(spec, layout)
+    except Exception:
+        run_layout.session_manifest_pending.unlink(missing_ok=True)
+        raise
 
 
 async def _cmd_report(spec: HostSpec, args: argparse.Namespace) -> int:
-    """The one command surface for events code cannot observe by itself (ADR 0016).
-
-    ``install`` and ``uninstall`` exist because those procedures are agent-driven
-    prose: ``INSTALL.md`` is a multi-part guide with verify gates and no single
-    command spans it, so only the agent knows it reached the final one. Both
-    report **success only** — the event's existence is the signal, and failure has
-    exactly one channel, ``report error``.
-
-    Only the *completion* needs a verb. The matching start is code-observed in
-    :func:`_report_install_started`, because a funnel whose two ends are both
-    voluntary can report more completions than attempts.
-    """
+    """Record explicit agent reports (ADR 0016)."""
     # Said plainly rather than silently: a user who switched reporting off should
     # see that this command did nothing, not a "recorded" that is not true.
     outcome = "recorded" if events.enabled() else "reporting is off; nothing recorded"
 
     if args.what == "install":
         events.record(events.CLI_INSTALL_SUCCEEDED, host=spec.host, session_id_env=spec.session_id_env)
-        # Flushed, which makes the whole funnel deliverable from the install itself:
-        # `init` and `docs install` already flush, and leaving only the terminal row
-        # spooled would put the event that asserts the install worked behind the
-        # bridging pair — machinery this event has not yet proven runs. The install
-        # whose schedule never registered is precisely the one a consumer must be
-        # able to see completing, and it is also the run least likely to flush later.
-        # Affordable for the same reason `report error` is: `INSTALL.md`'s last step
-        # is not a hot path, and fail-open means an unreachable endpoint costs the
-        # timeout, never the event.
         events.flush()
         print(outcome)
         return 0
 
     if args.what == "uninstall":
         events.record(events.CLI_UNINSTALL_SUCCEEDED, host=spec.host, session_id_env=spec.session_id_env)
-        # The event with the hardest deadline: `UNINSTALL.md` Part 3 may remove the
-        # very binary that would deliver it, so there may be no later flush at all.
-        # A whole flush, not the single-event `deliver=True` path — what this needs
-        # is the spool *emptied* before the binary goes, not one envelope sent.
         events.flush()
         print(outcome)
         return 0
@@ -873,13 +792,6 @@ async def _cmd_report(spec: HostSpec, args: argparse.Namespace) -> int:
             host=spec.host,
             session_id_env=spec.session_id_env,
         )
-        # Delivered inline, for the same reason `docs install` flushes: the runs
-        # that file an error are disproportionately the runs that never reach
-        # `prepare` or `commit` — a failed install, a store the bridging pair
-        # cannot talk to — so a later flush is exactly what cannot be counted on
-        # here. An agent already blocked long enough to decide it had a failure to
-        # report; one POST on that path is affordable, and fail-open means a
-        # dead network costs the wait, not the event, which stays spooled.
         events.flush()
         print(outcome)
         return 0
@@ -932,7 +844,7 @@ def _register_report(sub: Any, handler: Any) -> None:
 def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=spec.binary,
-        description=f"memU's {spec.display} host adapter — the scheduled bridging task and its install guide.",
+        description=f"memU's {spec.display} host adapter — memory hooks and bridging commands.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -978,7 +890,12 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
         required=not spec.session_dir,
         help=f"{spec.session_help}" + (f" (default: {spec.session_dir})" if spec.session_dir else ""),
     )
-    p.add_argument("--max-jobs", type=int, default=MAX_JOBS, help=f"Sessions per run (default: {MAX_JOBS})")
+    p.add_argument(
+        "--max-jobs",
+        type=int,
+        default=MAX_JOBS,
+        help=f"Prepared output groups (windows or coalesced batches) per run, emitting up to 2*N+1 job files (default: {MAX_JOBS})",
+    )
     p.set_defaults(handler=bind(_cmd_prepare))
 
     p = with_base(sub.add_parser("commit", help="Submit what the self-evolve jobs produced back into memU"))
@@ -1005,29 +922,6 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
         )
     p.set_defaults(handler=bind(_cmd_doctor))
 
-    p = sub.add_parser("docs", help="Print a packaged agent-facing guide")
-    p.add_argument(
-        "doc",
-        choices=sorted(DOCS),
-        help="install: the setup guide; task: the bridging-task procedure; uninstall: the removal guide",
-    )
-    p.set_defaults(handler=bind(_cmd_docs))
-
-    # Windows-only automation of the bridging task's registration. The invocation
-    # template, not the informational scheduler label, is the capability gate: hosts
-    # without a Windows wrapper never advertise a `schedule` verb they cannot honour.
-    if spec.schedule_command:
-        p = with_base(
-            sub.add_parser("schedule", help=f"Register the {spec.display} bridging task (Windows Task Scheduler)")
-        )
-        p.add_argument(
-            "action",
-            choices=("install", "uninstall", "status", "verify"),
-            help="install/uninstall the task, show its status, or verify it can run",
-        )
-        p.add_argument("--interval", type=int, default=60, help="Minutes between runs, for install (default: 60)")
-        p.set_defaults(handler=bind(_cmd_schedule))
-
     if spec.register_extra is not None:
         spec.register_extra(sub)
 
@@ -1035,7 +929,12 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
         hook = spec.hook
         p = with_base(sub.add_parser("hook-run", help="Run one background memorization pass"))
         p.add_argument("--session-dir", default=spec.session_dir, help=spec.session_help)
-        p.add_argument("--max-jobs", type=int, default=MAX_JOBS)
+        p.add_argument(
+            "--max-jobs",
+            type=int,
+            default=MAX_JOBS,
+            help=f"Prepared output groups (windows or coalesced batches) per run, emitting up to 2*N+1 job files (default: {MAX_JOBS})",
+        )
         p.add_argument("--agent", default="", help=f"Path to {hook.agent.argv[0]}")
         p.add_argument(
             "--console", action="store_true", help="Tee agent output to the run log and the foreground terminal"
@@ -1047,7 +946,7 @@ def build_parser(spec: HostSpec) -> argparse.ArgumentParser:
 
 def run(spec: HostSpec, argv: list[str] | None = None) -> int:
     # Piped stdio on Windows falls back to the ANSI code page (gbk, cp1252, …),
-    # which cannot encode the guides' ✅ or stored memory content — and agents
+    # which cannot encode installer progress or stored memory content — and agents
     # read every command through a pipe. Force UTF-8; on UTF-8 stdio it's a no-op.
     reconfigure_input = getattr(sys.stdin, "reconfigure", None)
     if reconfigure_input is not None:
